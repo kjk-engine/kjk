@@ -414,7 +414,7 @@ impl Motion {
                 let objects =
                     instances.get_or_insert_with(|| sim::Instances::in_snapshot(level, snapshot));
                 match entity.kind {
-                    sim::Kind::Avatar(seat) => format!("player{}", seat.0),
+                    sim::Kind::Avatar(slot) => format!("player{}", slot.0),
                     _ => objects
                         .of_entity(entity)
                         .map_or_else(|| format!("#{}", entity.id.0), |o| o.tag.clone()),

@@ -431,7 +431,7 @@ fn named_item(template: &str, ground: &Ground) -> String {
 /// Who a character is, in words.
 pub fn who_words(who: &Who) -> String {
     match who {
-        Who::Player(seat) => format!("player {}", seat.0 + 1),
+        Who::Player(slot) => format!("player {}", slot.0 + 1),
         Who::Companion { npc, .. } | Who::Away { npc } => format!("companion {npc}"),
     }
 }

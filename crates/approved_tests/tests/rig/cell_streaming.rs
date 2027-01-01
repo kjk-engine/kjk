@@ -20,7 +20,7 @@ use sim::hooks::{
 };
 use sim::interest::AddedInterest;
 use sim::motion::AnimTable;
-use sim::{CellFrame, CellId, Kind, Level, Seat, StepReason, TickInput, Universe, WorldConfig};
+use sim::{CellFrame, CellId, Kind, Level, StepReason, TickInput, Universe, WorldConfig};
 use universe_host::host::{CellChange, Cells, HostEvent, UniverseHost, Used};
 
 const BAD_TICK: u64 = 3;
@@ -561,7 +561,7 @@ fn a_character_without_a_player_keeps_its_cell() {
     let second = first
         .entities
         .iter()
-        .find(|one| one.kind == Kind::Avatar(Seat(1)));
+        .find(|one| one.kind == Kind::Avatar(sim::PcSlot(1)));
     assert!(universe.rehome_entity(second.expect("the second character").id, A, B));
 
     let mut server = Server::new(config_of(2), LevelRequest::Stage(Level::arena().id()));

@@ -188,8 +188,8 @@ fn look(universe: &mut Universe) -> (BTreeMap<SimId, CellId>, BTreeMap<Seat, Cel
     for cell in universe.active_cell_ids() {
         for entity in crate::snapshot(universe, cell).entities {
             entities.insert(entity.id, cell);
-            if let Kind::Avatar(seat) = entity.kind {
-                seats.insert(seat, cell);
+            if let Kind::Avatar(slot) = entity.kind {
+                seats.insert(Seat(slot.0), cell);
             }
         }
     }

@@ -564,7 +564,8 @@ impl Fold {
     ) {
         fold_fields! { self, CampaignScriptState, base, cell, out;
             value: hints, pazaak_won, keep_stealth, summary_owed, return_button, button_mash,
-                subscreen, credits_started, seed_seen_datapads, load_from_save;
+                subscreen, credits_started, seed_seen_datapads, load_from_save, pc_saber_mirrored,
+                pc_robe_mirrored;
             map: left, careers, unspent, known, stealth_xp, hoards, transit, cost_multipliers;
             set: unescapable, spawned, seen_templates;
             list: levelling, movies;
@@ -662,7 +663,7 @@ impl Fold {
             cell,
             &mut out.personas,
             |fold, base, cell, out| {
-                fold.rows(base, cell, out, |persona| &persona.seat, Clone::clone_from);
+                fold.rows(base, cell, out, |persona| &persona.slot, Clone::clone_from);
             },
         );
         let cell = &world.resource::<Progressed>().0;

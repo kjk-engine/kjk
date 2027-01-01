@@ -67,7 +67,7 @@ pub const AVATARS: u32 = u32::MAX - crate::world::MAX_SEATS as u32;
 pub fn number(entity: &EntityState) -> Option<u32> {
     match entity.kind {
         Kind::Object(_, index) => Some(index),
-        Kind::Avatar(seat) => Some(AVATARS + u32::from(seat.0)),
+        Kind::Avatar(slot) => Some(AVATARS + u32::from(slot.0)),
         _ => None,
     }
 }
@@ -1672,7 +1672,7 @@ pub fn body_link_caps(
     };
     let instances = Instances::in_snapshot(level, snapshot);
     let (own_body, facts_sheet, is_avatar) = match me.kind {
-        Kind::Avatar(seat) => (None, None, Some(seat)),
+        Kind::Avatar(slot) => (None, None, Some(slot)),
         Kind::Object(_, index) => {
             let facts = instances.facts(index);
             (
@@ -1685,7 +1685,7 @@ pub fn body_link_caps(
     };
     let appearance = own_body.map(|body| body.appearance).or_else(|| {
         is_avatar
-            .and_then(|seat| crate::persona::of(&snapshot.personas, seat))
+            .and_then(|slot| crate::persona::of(&snapshot.personas, slot))
             .map(|persona| persona.appearance)
     });
     let sheet = me.sheet.as_ref().or(facts_sheet);

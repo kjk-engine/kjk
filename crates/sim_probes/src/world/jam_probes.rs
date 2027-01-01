@@ -59,7 +59,9 @@ impl Run {
         let other = start
             .entities
             .iter()
-            .find(|entity| entity.fighter.is_some() && entity.kind != Kind::Avatar(Seat(0)))
+            .find(|entity| {
+                entity.fighter.is_some() && entity.kind != Kind::Avatar(crate::PcSlot(0))
+            })
             .ok_or("no other character")?
             .id;
         if companion {

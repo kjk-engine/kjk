@@ -83,7 +83,11 @@ pub struct Options {
     /// Play every route in a 2-seat co-op session (`--coop`,
     /// `playthrough::coop`) with checkpoints kept under `<game>-coop/`.
     pub coop: bool,
-    /// Network conditions between host and guest under `--coop`.
+    /// Play every route in a 4-seat Multi-PC co-op session (`--multi-pc`,
+    /// `Guests::PartyPcs`, 1 host + 3 custom guest Co-PCs over `SimNet`) with
+    /// checkpoints kept under `<game>-multi-pc/`.
+    pub multi_pc: bool,
+    /// Network conditions between host and guests under `--coop` or `--multi-pc`.
     pub coop_netem: String,
     /// Play every route with the Classic KOTOR combat mod loaded, the
     /// party's fights alternating between classic real time with pause and
@@ -93,9 +97,12 @@ pub struct Options {
 }
 
 /// Where checkpoint `name` is kept for `options` (isolated under
-/// `<game>-coop/` for `--coop` and `<game>-hybrid/` for `--hybrid`).
+/// `<game>-coop/` for `--coop`, `<game>-multi-pc/` for `--multi-pc`, and
+/// `<game>-hybrid/` for `--hybrid`).
 fn checkpoint_for(options: &Options, name: &str) -> PathBuf {
-    if options.coop {
+    if options.multi_pc {
+        checkpoint(&format!("{}-multi-pc", options.game), name)
+    } else if options.coop {
         checkpoint(&format!("{}-coop", options.game), name)
     } else if options.hybrid {
         checkpoint(&format!("{}-hybrid", options.game), name)
@@ -306,7 +313,10 @@ fn arguments(route: &Route, chain_flags: &[String], options: &Options) -> Vec<St
     if options.droids {
         flags.extend(["--droids".to_string(), "chaos".to_string()]);
     }
-    if options.coop {
+    if options.multi_pc {
+        flags.push("--multi-pc".to_string());
+        flags.extend(["--coop-netem".to_string(), options.coop_netem.clone()]);
+    } else if options.coop {
         flags.push("--coop".to_string());
         flags.extend(["--coop-netem".to_string(), options.coop_netem.clone()]);
     }
@@ -920,7 +930,9 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         options.game,
         plan.chosen.len(),
         options.jobs,
-        if options.coop {
+        if options.multi_pc {
+            format!(", 4-player multi-pc ({})", options.coop_netem)
+        } else if options.coop {
             format!(", co-op ({})", options.coop_netem)
         } else if options.hybrid {
             ", hybrid combat".to_string()
@@ -1037,7 +1049,12 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         std::thread::sleep(Duration::from_millis(100));
     }
     folder.close(&plan, &done);
-    if (options.saves || !in_worktree()) && !options.droids && !options.coop && !options.hybrid {
+    if (options.saves || !in_worktree())
+        && !options.droids
+        && !options.coop
+        && !options.multi_pc
+        && !options.hybrid
+    {
         report_saves(&options.game);
     }
     let count = |ended: Ended| done.values().filter(|d| d.ended == ended).count();
@@ -1077,8 +1094,8 @@ pub fn run(discovery: &Discovery, options: &Options) -> ExitCode {
         }
     }
     let names: Vec<&str> = done.keys().map(|index| routes[*index].name.as_str()).collect();
-    let (coop_facts, coop_ok) = if options.coop {
-        let (summary, ok) = summarize_coop(&folder.root, &names);
+    let (coop_facts, coop_ok) = if options.coop || options.multi_pc {
+        let (summary, ok) = summarize_coop(&folder.root, &names, options.multi_pc);
         (Some(summary), ok)
     } else {
         (None, true)
@@ -1214,12 +1231,19 @@ fn summarize_hybrid(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
 /// Aggregates `facts["coop"]` across played routes, prints a summary, and
 /// reports whether zero snapshot hash mismatches and zero unexpected guest
 /// disconnects occurred.
-fn summarize_coop(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
+fn summarize_coop(root: &Path, names: &[&str], multi_pc: bool) -> (serde_json::Value, bool) {
     let mut seat0_goals = 0u64;
     let mut seat1_goals = 0u64;
+    let mut seat2_goals = 0u64;
+    let mut seat3_goals = 0u64;
     let mut turn_switches = 0u64;
+    let mut handovers = 0u64;
     let mut guest_companion_steps = 0u64;
+    let mut guest_pc_steps = 0u64;
+    let mut guest_hidden_steps = 0u64;
     let mut guest_droid_steps = 0u64;
+    let mut guest_level_ups = 0u64;
+    let mut multiclasses_picked = 0u64;
     let mut rebuilt_snapshots = 0u64;
     let mut checked_hashes = 0u64;
     let mut wrong_hashes = 0u64;
@@ -1228,6 +1252,7 @@ fn summarize_coop(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
     let mut save_copies_sent = 0u64;
     let mut save_copies_received = 0u64;
     let mut guest_ended = Vec::new();
+    let mut roster_violations = Vec::new();
     for &name in names {
         let Some(facts) = route_facts(root, name) else {
             continue;
@@ -1239,9 +1264,16 @@ fn summarize_coop(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
         let u = |key: &str| coop[key].as_u64().unwrap_or(0);
         seat0_goals += u("seat0_goals");
         seat1_goals += u("seat1_goals");
+        seat2_goals += u("seat2_goals");
+        seat3_goals += u("seat3_goals");
         turn_switches += u("turn_switches");
+        handovers += u("handovers");
         guest_companion_steps += u("guest_companion_steps");
+        guest_pc_steps += u("guest_pc_steps");
+        guest_hidden_steps += u("guest_hidden_steps");
         guest_droid_steps += u("guest_droid_steps");
+        guest_level_ups += u("guest_level_ups");
+        multiclasses_picked += u("multiclasses_picked");
         rebuilt_snapshots += u("rebuilt_snapshots");
         checked_hashes += u("checked_hashes");
         wrong_hashes += u("wrong_hashes");
@@ -1253,17 +1285,37 @@ fn summarize_coop(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
             guest_ended.push(json!({ "route": name, "reason": why }));
             eprintln!("coop: {name}: guest ended unexpectedly ({why})");
         }
+        if let Some(violations) = coop["roster_violations"].as_array()
+            && !violations.is_empty()
+        {
+            roster_violations.push(json!({ "route": name, "violations": violations }));
+            eprintln!("coop: {name}: roster violations: {violations:?}");
+        }
     }
-    println!(
-        "coop: seat0 goals {seat0_goals}, seat1 goals {seat1_goals}, switches {turn_switches}, companion steps {guest_companion_steps}, droid steps {guest_droid_steps}, rebuilt {rebuilt_snapshots}, checked {checked_hashes}, wrong {wrong_hashes}, ready {ready_checks_accepted}, talk requests {talk_requests_accepted}, save copies {save_copies_received}/{save_copies_sent}"
-    );
-    let ok = wrong_hashes == 0 && guest_ended.is_empty();
+    if multi_pc {
+        println!(
+            "multi-pc (4p): goals [P1={seat0_goals}, P2={seat1_goals}, P3={seat2_goals}, P4={seat3_goals}], switches {turn_switches}, passed on {handovers}, pc steps {guest_pc_steps}, hidden steps {guest_hidden_steps}, levels {guest_level_ups}, multiclasses {multiclasses_picked}, rebuilt {rebuilt_snapshots}, checked {checked_hashes}, wrong {wrong_hashes}, ready {ready_checks_accepted}, talk requests {talk_requests_accepted}, save copies {save_copies_received}/{save_copies_sent}"
+        );
+    } else {
+        println!(
+            "coop: seat0 goals {seat0_goals}, seat1 goals {seat1_goals}, switches {turn_switches}, companion steps {guest_companion_steps}, droid steps {guest_droid_steps}, rebuilt {rebuilt_snapshots}, checked {checked_hashes}, wrong {wrong_hashes}, ready {ready_checks_accepted}, talk requests {talk_requests_accepted}, save copies {save_copies_received}/{save_copies_sent}"
+        );
+    }
+    let ok = wrong_hashes == 0 && guest_ended.is_empty() && roster_violations.is_empty();
     let summary = json!({
+        "multi_pc": multi_pc,
         "seat0_goals": seat0_goals,
         "seat1_goals": seat1_goals,
+        "seat2_goals": seat2_goals,
+        "seat3_goals": seat3_goals,
         "turn_switches": turn_switches,
+        "handovers": handovers,
         "guest_companion_steps": guest_companion_steps,
+        "guest_pc_steps": guest_pc_steps,
+        "guest_hidden_steps": guest_hidden_steps,
         "guest_droid_steps": guest_droid_steps,
+        "guest_level_ups": guest_level_ups,
+        "multiclasses_picked": multiclasses_picked,
         "rebuilt_snapshots": rebuilt_snapshots,
         "checked_hashes": checked_hashes,
         "wrong_hashes": wrong_hashes,
@@ -1272,6 +1324,7 @@ fn summarize_coop(root: &Path, names: &[&str]) -> (serde_json::Value, bool) {
         "save_copies_sent": save_copies_sent,
         "save_copies_received": save_copies_received,
         "guest_ended": guest_ended,
+        "roster_violations": roster_violations,
     });
     (summary, ok)
 }
@@ -1319,9 +1372,12 @@ fn plain(game: &str, other_than: &Path) -> Option<PathBuf> {
             && facts["game"] == game
             && !commands.is_empty()
             && commands.iter().all(|route| {
-                !route["command"]
-                    .as_str()
-                    .is_some_and(|c| c.contains("--droids") || c.contains("--coop") || c.contains("--hybrid"))
+                !route["command"].as_str().is_some_and(|c| {
+                    c.contains("--droids")
+                        || c.contains("--coop")
+                        || c.contains("--multi-pc")
+                        || c.contains("--hybrid")
+                })
             })
     })
 }

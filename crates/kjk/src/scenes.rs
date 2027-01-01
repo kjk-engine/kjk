@@ -298,7 +298,7 @@ pub fn seat0(snapshot: &Snapshot) -> usize {
     snapshot
         .entities
         .iter()
-        .position(|entity| entity.kind == Kind::Avatar(Seat(0)))
+        .position(|entity| entity.kind == Kind::Avatar(sim::PcSlot(0)))
         .expect("seat 0 plays")
 }
 

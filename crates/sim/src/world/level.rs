@@ -782,6 +782,9 @@ impl Level {
             hasher.update(b"friendly fire");
             hasher.update(&[self.friendly_fire as u8]);
         }
+        // The scripts' part is the kept one too. A guest's rewind compares
+        // two levels each time, and hashing every voiced line's length
+        // again took a tenth of it.
         if let Some(scripts) = &digests.scripts {
             hasher.update(b"scripts");
             hasher.update(&scripts.whole);

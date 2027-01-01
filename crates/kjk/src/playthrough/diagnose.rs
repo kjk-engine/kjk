@@ -104,9 +104,29 @@ pub(super) fn diagnose(
             ));
         }
     }
+    // A conversation that holds a guest's character, or asks the host in,
+    // can keep the party waiting although it does not hold the player.
+    for talk in (snapshot.talk.conversations.iter()).filter(|talk| !talk.holds(ObjectId(me.id.0))) {
+        held.push(format!(
+            "{} at E{} without the player: owner #{}, PC #{}, listener #{}, joined {:?}, \
+             party {}, asking #{}, waits for #{}, {} replies{}{}",
+            talk.dialog,
+            talk.entry,
+            talk.owner.0,
+            talk.pc.0,
+            talk.listener.0,
+            talk.joined.iter().map(|body| body.0).collect::<Vec<_>>(),
+            talk.party,
+            talk.asking.0,
+            talk.waits_for.0,
+            talk.replies.len(),
+            if talk.paused { ", paused" } else { "" },
+            if talk.until_ms == u64::MAX { ", the line has ended" } else { "" },
+        ));
+    }
     // A paused conversation waits on whoever resumes it: every queue
     // with work in it.
-    if snapshot.talk.holding(ObjectId(me.id.0)).is_some() {
+    if !snapshot.talk.conversations.is_empty() {
         for (id, queue) in &world.script_state().actions {
             let Some(head) = queue.first() else {
                 continue;

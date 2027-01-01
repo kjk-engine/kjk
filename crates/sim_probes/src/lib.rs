@@ -45,6 +45,7 @@ pub use world::hold_probes;
 pub use world::jam_probes;
 pub use world::made_waypoint_probes;
 pub use world::medpac_hit_probes;
+pub use world::multi_pc_probes as multi_pc;
 pub use world::own_item_probes;
 pub use world::pace_probes;
 pub use world::pair_probes;
@@ -245,6 +246,12 @@ pub mod world {
     pub mod held_probes;
     pub mod hold_probes;
     pub mod medpac_hit_probes;
+
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "checks and traces set up their own cases on one machine"
+    )]
+    pub mod multi_pc_probes;
     pub mod own_item_probes;
     pub mod pace_probes;
     pub mod pair_probes;

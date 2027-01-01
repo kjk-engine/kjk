@@ -132,7 +132,7 @@ fn player_gender() -> Vec<Check> {
     let declared: std::collections::BTreeMap<String, Global> =
         [(crate::script::key(PLAYER_GENDER), Global::Boolean)].into();
     let persona = |gender| Persona {
-        seat: crate::input::Seat(0),
+        slot: crate::PcSlot(0),
         appearance: 0,
         gender,
         portrait: 0,

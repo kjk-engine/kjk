@@ -42,6 +42,7 @@ fn credentials(name: &str, mods: Mods, other: Option<(bool, Mods)>) -> Credentia
         games: [tsl(mods)].into_iter().chain(other).collect(),
         name: name.into(),
         reconnect: None,
+        player: 0,
         client_mods: ClientModsSummary::from_ids(client_mods),
         target: Default::default(),
     }
@@ -194,7 +195,7 @@ impl Lobby {
     fn joined(&self) -> Vec<(usize, String)> {
         (self.events.iter())
             .filter_map(|event| match event {
-                ServerEvent::LobbyJoined { slot, name } => Some((*slot, name.clone())),
+                ServerEvent::LobbyJoined { slot, name, .. } => Some((*slot, name.clone())),
                 _ => None,
             })
             .collect()

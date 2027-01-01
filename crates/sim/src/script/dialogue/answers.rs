@@ -400,6 +400,7 @@ impl Step<'_> {
         let before = std::mem::replace(&mut c.listener, user);
         if computer {
             c.asker = user;
+            c.initiator = user;
         }
         c.party = !computer && !c.runs_on;
         c.asking = ObjectId::INVALID;

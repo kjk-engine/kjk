@@ -156,8 +156,7 @@ fn close(at: [f32; 3], expected: [f32; 3]) -> bool {
 fn avatar(universe: &mut Universe, seat: Seat) -> SimId {
     let cell = universe.seat_cell(seat).expect("the seat is in a cell");
     let snapshot = snapshot(universe, cell);
-    let body = (snapshot.entities.iter()).find(|entity| entity.kind == sim::Kind::Avatar(seat));
-    body.expect("the seat has a body").id
+    snapshot.own(seat).expect("the seat has a body").id
 }
 
 /// Puts a commoner of faction 1 into `cell`, close to its origin.

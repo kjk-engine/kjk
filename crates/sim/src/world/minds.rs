@@ -466,6 +466,7 @@ pub(super) fn think(
         modes,
         inputs,
         personas,
+        slots,
         party_view,
         portal_neighbors,
     ): (
@@ -478,6 +479,7 @@ pub(super) fn think(
         Res<super::modes::ActiveSimModes>,
         Res<super::Inputs>,
         Res<super::Personas>,
+        Query<(&Id, &super::PcSlot)>,
         Option<Res<sim_world::UniversePartyView>>,
         Option<Res<sim_world::PortalNeighborView>>,
     ),
@@ -642,8 +644,7 @@ pub(super) fn think(
                         .and_then(|object| object.facts.as_ref())
                         .and_then(|facts| facts.body.as_ref());
                     let appearance = own_body.map(|body| body.appearance).or_else(|| {
-                        avatar
-                            .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
+                        super::co_pcs::persona_of(&personas, &slots, id.0)
                             .map(|persona| persona.appearance)
                     });
                     let rates = crate::walk::rates(
@@ -952,9 +953,7 @@ pub(super) fn think(
             .and_then(|object| object.facts.as_ref())
             .and_then(|facts| facts.body.as_ref());
         let appearance = own_body.map(|body| body.appearance).or_else(|| {
-            avatar
-                .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
-                .map(|persona| persona.appearance)
+            super::co_pcs::persona_of(&personas, &slots, id).map(|persona| persona.appearance)
         });
         let disguise = fighter
             .effects

@@ -47,7 +47,7 @@ fn name(objects: &Instances, entity: &sim::EntityState) -> String {
         Kind::Object(_, index) => objects
             .tag(index)
             .map_or_else(|| format!("#{index}"), |tag| format!("{tag}#{index}")),
-        Kind::Avatar(seat) => format!("player {}", seat.0),
+        Kind::Avatar(slot) => format!("player {}", slot.0),
         _ => format!("entity {}", entity.id.0),
     }
 }

@@ -63,7 +63,7 @@ fn seat_body_in(snap: &Snapshot, seat: Seat) -> Option<SimId> {
     snap.entities
         .iter()
         .find(|e| {
-            matches!(e.kind, Kind::Avatar(s) if s == seat)
+            matches!(e.kind, Kind::Avatar(slot) if slot.0 == seat.0)
                 || e.fighter.and_then(|f| f.mind.driver) == Some(seat)
         })
         .map(|e| e.id)
@@ -84,6 +84,7 @@ fn dummy_conversation(
         pc: ObjectId(pc.0),
         asker: ObjectId(listener.0),
         partner: ObjectId::INVALID,
+        initiator: ObjectId(listener.0),
         entry: 0,
         speaker: ObjectId(owner.0),
         replies: Vec::new(),

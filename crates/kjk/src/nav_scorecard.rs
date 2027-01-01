@@ -900,7 +900,7 @@ trait EntityPersonaExt {
 impl EntityPersonaExt for EntityState {
     fn seat_appearance(&self, personas: &[sim::persona::Persona]) -> Option<u16> {
         match self.kind {
-            Kind::Avatar(seat) => personas.iter().find(|p| p.seat == seat).map(|p| p.appearance),
+            Kind::Avatar(slot) => personas.iter().find(|p| p.slot == slot).map(|p| p.appearance),
             _ => None,
         }
     }

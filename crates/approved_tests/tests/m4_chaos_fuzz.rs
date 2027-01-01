@@ -345,13 +345,13 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
         let seat1_id = snap0
             .entities
             .iter()
-            .find(|e| e.kind == sim::Kind::Avatar(Seat(1)))
+            .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(1)))
             .map(|e| e.id)
             .expect("seat 1");
         let seat2_id = snap0
             .entities
             .iter()
-            .find(|e| e.kind == sim::Kind::Avatar(Seat(2)))
+            .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(2)))
             .map(|e| e.id)
             .expect("seat 2");
         assert!(u.rehome_entity(seat1_id, CellId(0), CellId(1)));
@@ -398,7 +398,8 @@ fn m4_18_deterministic_chaos_fuzz_2000_ticks_4_seats_3_cells() {
                         "M4-18: duplicate SimId {:?} across active cells at tick {tick}",
                         ent.id
                     );
-                    if let sim::Kind::Avatar(seat) = ent.kind {
+                    if let sim::Kind::Avatar(slot) = ent.kind {
+                        let seat = Seat(slot.0);
                         assert!(
                             seen_seats.insert(seat),
                             "M4-18: duplicate Avatar {:?} across active cells at tick {tick}",

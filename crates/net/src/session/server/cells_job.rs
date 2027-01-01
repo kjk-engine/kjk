@@ -503,6 +503,9 @@ impl<'a> Choice<'a> {
 /// another body.
 fn hides_player(there: &Snapshot, seat: Seat, hidden: &BTreeSet<SimId>) -> bool {
     !hidden.is_empty()
-        && (there.entities.iter())
-            .any(|entity| entity.kind == EntityKind::Avatar(seat) && hidden.contains(&entity.id))
+        && there.slot_for_seat(seat).is_some_and(|slot| {
+            (there.entities.iter()).any(|entity| {
+                entity.kind == EntityKind::Avatar(slot) && hidden.contains(&entity.id)
+            })
+        })
 }

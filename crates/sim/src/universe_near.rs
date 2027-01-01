@@ -80,7 +80,8 @@ copy_all_but_entities! {
     spawned visitors roster progress personas seats_held lost in_combat paused_by ready kept leading solo
     minigame pazaak explored visuals departing screens remotes standing puppets saber_rules
     targeted_blocks waiting damage_taken cheats combat_exchanges force_leaps mod_pause
-    world_conversations ai_styles mod_nav_goals mod_facing_goals link_crossings shared authority
+    world_conversations ai_styles mod_nav_goals mod_facing_goals link_crossings multi_pc pc_roster
+    seat_players shared authority
     ids next_cell active_sim_modes mode_epoch pending_mode_switch mod_components
     authority_components mod_kv authority_kv deferred_mod_events
 }

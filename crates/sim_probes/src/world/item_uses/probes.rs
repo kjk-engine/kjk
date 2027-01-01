@@ -157,7 +157,7 @@ pub fn hands_locked_probes() -> Checks {
     };
     world.set_script_state(state);
     world.set_persona(crate::persona::Persona {
-        seat: Seat(0),
+        slot: crate::PcSlot(0),
         appearance: 0,
         gender: crate::persona::MALE,
         portrait: 0,

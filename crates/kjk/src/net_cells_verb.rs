@@ -597,7 +597,7 @@ fn timed<T>(work: impl FnOnce() -> T) -> (f64, T) {
 /// The first player's body in a snapshot.
 fn player_of(snapshot: &Snapshot) -> Option<(Seat, &EntityState)> {
     (snapshot.entities.iter()).find_map(|body| match body.kind {
-        Kind::Avatar(seat) => Some((seat, body)),
+        Kind::Avatar(slot) => Some((Seat(slot.0), body)),
         _ => None,
     })
 }

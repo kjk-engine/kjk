@@ -133,7 +133,7 @@ pub fn feat_warned_k1() -> Result<String, String> {
     let catalog = Catalog::load(&discovery, vfs::Game::Kotor1)?;
     let ground = Ground::of(Some(&catalog));
     let mut session = sink();
-    let player = edit::Who::Player(sim::Seat(0));
+    let player = edit::Who::Player(sim::PcSlot(0));
     // Master Two-Weapon Fighting: needs the two lesser ranks first.
     session.apply(Change::GrantFeat(player, 85), &ground)?;
     let applied = session.changes.last().ok_or("not listed")?;
@@ -157,20 +157,21 @@ pub fn give_equipped() -> Result<String, String> {
     // Empty-handed first, as edit's own probe does: the sink's hands hold
     // weapons no item gives.
     for entity in &mut session.opened.save.snapshot.entities {
-        if let (sim::Kind::Avatar(sim::Seat(0)), Some(sheet)) = (entity.kind, entity.sheet.as_mut())
+        if let (sim::Kind::Avatar(sim::PcSlot(0)), Some(sheet)) =
+            (entity.kind, entity.sheet.as_mut())
         {
             sheet.weapons = [None; 2];
         }
     }
     session.edited = session.opened.save.clone();
-    let player = edit::Who::Player(sim::Seat(0));
+    let player = edit::Who::Player(sim::PcSlot(0));
     let holder = edit::holder_of(&session.edited, &player).ok_or("the player holds nothing")?;
     let avatar = session
         .edited
         .snapshot
         .entities
         .iter()
-        .find(|entity| entity.kind == sim::Kind::Avatar(sim::Seat(0)))
+        .find(|entity| entity.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .map(|entity| entity.id.0);
     if Some(holder) != avatar {
         return Err(format!("holder {holder:#x}, the avatar {avatar:?}"));

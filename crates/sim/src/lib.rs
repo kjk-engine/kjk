@@ -126,15 +126,16 @@ pub use sim_core::{
     frame_xform, id_space, within, world_origin_mm,
 };
 pub use sim_world::{
-    ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PortalNeighbor,
+    ActiveEntityEntry, CampaignIntent, CampaignOverlay, History, PcSlot, PortalNeighbor,
     PortalNeighborView, RehomedHistory, SeamEntityPose, UniversePartyView,
 };
 pub use snapshot::{
     AreaSound, Awaited, Busy, Census, Departing, Departure, EntityPart, EntityState, Fade,
-    Feedback, Going, Kill, Kind, ModPause, ObjectState, Parts, Place, Presented, PresentedEntity,
-    Progress, ReadyCheck, Redacted, RequestWait, RoomAnim, Screens, Snapshot, Spawned, Stash,
-    Stashed, Status, StatusKind, Track, Transit, Transition, WorldFadeIn, cannot_equip, lock, look,
-    pin, places, room_key, sound, trap,
+    Feedback, Going, Kill, Kind, ModPause, ObjectState, PLAYER_NAME_BYTES, Parts, PcDoing, PcEntry,
+    Place, PlayerId, Presented, PresentedEntity, Progress, ReadyCheck, Redacted, RequestWait,
+    RoomAnim, Screens, SeatPlayer, Snapshot, Spawned, Stash, Stashed, Status, StatusKind, Track,
+    Transit, Transition, WorldFadeIn, cannot_equip, lock, look, pin, places, player_name, room_key,
+    sound, trap,
 };
 pub use snapshot::{FORMAT as SNAPSHOT_FORMAT, OLDEST as SNAPSHOT_OLDEST};
 pub use universe::{StashedCell, Universe, UniverseStep};

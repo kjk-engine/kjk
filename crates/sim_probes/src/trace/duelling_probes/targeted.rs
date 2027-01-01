@@ -132,7 +132,7 @@ fn blows_at(text: &str, blocker: Kind) -> Result<(Vec<Snapshot>, Vec<Blow>), Str
 
 /// Every tick of `fight`, and every blow that met seat 1.
 fn blows(fight: Fight) -> Result<(Vec<Snapshot>, Vec<Blow>), String> {
-    blows_at(&fight.text(), Kind::Avatar(Seat(1)))
+    blows_at(&fight.text(), Kind::Avatar(crate::PcSlot(1)))
 }
 
 /// A fight and how its first aimed block (a perfect or an ordinary aimed
@@ -344,7 +344,7 @@ fn two_attackers() -> Result<String, String> {
         fighter(2, -22.5),
         pressing(0, 1, "b1=attack r1=-1 s1=0 b2=attack r2=1 s2=0", "t0=10")
     );
-    let (ticks, blows) = blows_at(&text, Kind::Avatar(Seat(0)))?;
+    let (ticks, blows) = blows_at(&text, Kind::Avatar(crate::PcSlot(0)))?;
     let seat = |n: u8| {
         ticks
             .last()
@@ -430,7 +430,10 @@ fn held_blow_keeps_its_move() -> Result<String, String> {
     let later = fighter(moved, 0).ok_or("no seat 0")?.saber.current_move;
     let side = |mv: Move| aim::swing_side(mv, them.view[1], me.view[1]);
     let kept = Snapshot::decode(&moved.encode()).is_ok_and(|again| again == *moved);
-    let (_, blows) = blows_at(&lagged(Some(moved.tick + 1)), Kind::Avatar(Seat(1)))?;
+    let (_, blows) = blows_at(
+        &lagged(Some(moved.tick + 1)),
+        Kind::Avatar(crate::PcSlot(1)),
+    )?;
     let blow = blows
         .iter()
         .find(|blow| blow.tick > held.tick)
@@ -804,7 +807,7 @@ fn lead_clears_turn() -> Result<String, String> {
         let entity = snapshot.entities.iter().find(|e| e.kind == kind);
         entity.and_then(|e| e.fighter).map(|f| f.saber)
     };
-    let own = Kind::Avatar(Seat(0));
+    let own = Kind::Avatar(crate::PcSlot(0));
     let led = first
         .entities
         .iter()

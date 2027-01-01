@@ -322,7 +322,7 @@ impl Stage {
             entity.sheet = Some(sheet);
         }
         snapshot.personas = Arc::new(vec![sim::persona::Persona {
-            seat: sim::Seat(0),
+            slot: sim::PcSlot(0),
             appearance: 0,
             gender: 0,
             portrait: 0,

@@ -978,6 +978,13 @@ impl Universe {
         if self.cells.contains_key(&cell_id) {
             return Ok(());
         }
+        // The roster of the players' own characters belongs to one world.
+        if self.cells.values().any(|cell| cell.sim().multi_pc()) {
+            return Err(format!(
+                "cannot activate cell {cell_id:?}: each player has a character of their own, \
+                 which needs a session of one cell"
+            ));
+        }
         let max = usize::from(self.mode.max_active_cells());
         if self.cells.len() >= max {
             return Err(format!(

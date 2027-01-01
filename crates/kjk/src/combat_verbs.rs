@@ -228,7 +228,7 @@ pub(crate) fn player_command(last: &Snapshot) -> sim::Command {
     let Some(me) = last
         .entities
         .iter()
-        .find(|e| matches!(e.kind, Kind::Avatar(Seat(0))))
+        .find(|e| matches!(e.kind, Kind::Avatar(sim::PcSlot(0))))
     else {
         return sim::Command::default();
     };
@@ -370,7 +370,7 @@ pub fn fight(
     let player = last
         .entities
         .iter()
-        .find(|e| matches!(e.kind, Kind::Avatar(Seat(0))))
+        .find(|e| matches!(e.kind, Kind::Avatar(sim::PcSlot(0))))
         .and_then(|e| e.fighter);
     outln!(
         "combat fight {module}: {seconds} s ({} ticks) stepped in {step_seconds:.2} s",
@@ -454,7 +454,7 @@ fn name(entity: &sim::EntityState, objects: &sim::Instances) -> String {
 
 fn label(entity: &sim::EntityState) -> String {
     match entity.kind {
-        Kind::Avatar(seat) => format!("player {}", seat.0),
+        Kind::Avatar(slot) => format!("player {}", slot.0),
         Kind::Object(_, index) => format!("creature #{index}"),
         _ => format!("entity {}", entity.id.0),
     }

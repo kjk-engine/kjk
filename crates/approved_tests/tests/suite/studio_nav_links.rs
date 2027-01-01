@@ -2843,6 +2843,9 @@ fn nav_links_coop_rollback_save_and_replay() {
         }],
         name: name.to_string(),
         reconnect: None,
+        player: name.bytes().fold(1u64, |acc, b| {
+            acc.wrapping_mul(31).wrapping_add(u64::from(b))
+        }),
         client_mods: ClientModsSummary {
             count: visual_mods,
             digest: [visual_mods as u8; 32],

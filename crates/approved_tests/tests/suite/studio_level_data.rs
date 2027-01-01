@@ -1239,6 +1239,7 @@ assets = true
                 }],
                 name: tag.into(),
                 reconnect: None,
+                player: 0,
                 client_mods: ClientModsSummary::default(),
                 target: Default::default(),
             }
@@ -1337,6 +1338,7 @@ assets = true
                     }],
                     name: peer.into(),
                     reconnect: None,
+                    player: 0,
                     client_mods: ClientModsSummary::default(),
                     target: Default::default(),
                 }
@@ -2528,6 +2530,7 @@ assets = true
             bake: None,
             combat_modes: approved_tests::combat_modes(),
             force_stand_in: false,
+            pcs: None,
         }
     }
 

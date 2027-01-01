@@ -121,7 +121,7 @@ fn probe_m4_9_ja_action_presentation_continuity() -> Result<String, String> {
     let avatar_id = step1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .map(|e| e.id)
         .ok_or_else(|| "missing seat 0 avatar".to_string())?;
     let pos_before = step1.snapshots[&CellId(0)]
@@ -239,13 +239,13 @@ fn probe_m4_10_classic_rtwp_continuity() -> Result<String, String> {
     let leader_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .map(|e| e.id)
         .ok_or_else(|| "missing seat 0".to_string())?;
     let companion_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(1)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(1)))
         .map(|e| e.id)
         .ok_or_else(|| "missing seat 1".to_string())?;
 

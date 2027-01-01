@@ -6,7 +6,7 @@
 //! player shows the disguise until it ends.
 
 use session::portraits::Refusal;
-use sim::Seat;
+use sim::PcSlot;
 use sim::persona::Persona;
 
 use crate::{Editor, Who};
@@ -18,7 +18,7 @@ impl Editor<'_> {
     /// scripts read the player's gender for romances and some dialogue. A
     /// companion is refused, because its look comes from its own template.
     pub fn set_portrait(&mut self, who: &Who, row: u16) -> Result<(), String> {
-        let Who::Player(seat) = *who else {
+        let Who::Player(slot) = *who else {
             return Err(
                 "Only a player's head can be changed. A companion's look comes from its own template."
                     .into(),
@@ -27,7 +27,7 @@ impl Editor<'_> {
         let portraits = self
             .portraits
             .ok_or("Changing a head needs the game's portraits, and no game install was given.")?;
-        let persona = self.persona(seat)?;
+        let persona = self.persona(slot)?;
         let class = self.first_class(who);
         let worn = portraits
             .worn(&persona, row, class)
@@ -52,10 +52,10 @@ impl Editor<'_> {
     /// was when the game's portraits are missing, or when the player's
     /// portrait is not a player portrait.
     pub fn body_warning(&self, who: &Who) -> Option<String> {
-        let Who::Player(seat) = *who else {
+        let Who::Player(slot) = *who else {
             return None;
         };
-        let persona = self.persona(seat).ok()?;
+        let persona = self.persona(slot).ok()?;
         let class = self.first_class(who)?;
         let Some(portraits) = self.portraits else {
             return Some(
@@ -73,13 +73,13 @@ impl Editor<'_> {
         }
     }
 
-    /// Player `seat` given the body that their portrait gives `class`, when
+    /// Player `slot` given the body that their portrait gives `class`, when
     /// the game's portraits are at hand and their portrait is one of them.
-    pub(crate) fn rebody(&mut self, seat: Seat, class: u8) {
+    pub(crate) fn rebody(&mut self, slot: PcSlot, class: u8) {
         let Some(portraits) = self.portraits else {
             return;
         };
-        let Ok(persona) = self.persona(seat) else {
+        let Ok(persona) = self.persona(slot) else {
             return;
         };
         if let Ok(dressed) = portraits.worn(&persona, persona.portrait, Some(class)) {
@@ -93,16 +93,16 @@ impl Editor<'_> {
         career.first().map(|(class, _)| *class)
     }
 
-    fn persona(&self, seat: Seat) -> Result<Persona, String> {
-        sim::persona::of(&self.save.snapshot.personas, seat)
+    fn persona(&self, slot: PcSlot) -> Result<Persona, String> {
+        sim::persona::of(&self.save.snapshot.personas, slot)
             .cloned()
-            .ok_or(format!("Player {} has no head in the save.", seat.0 + 1))
+            .ok_or(format!("Player {} has no head in the save.", slot.0 + 1))
     }
 
     fn put_persona(&mut self, persona: Persona) {
         if let Some(held) = std::sync::Arc::make_mut(&mut self.save.snapshot.personas)
             .iter_mut()
-            .find(|held| held.seat == persona.seat)
+            .find(|held| held.slot == persona.slot)
         {
             *held = persona;
         }

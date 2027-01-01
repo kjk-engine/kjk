@@ -11,7 +11,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use sim::action::Action;
-use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickInput};
+use sim::{CellFrame, CellId, Command, Portal, Seat, SimId, Snapshot, TickInput};
 
 use super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
@@ -738,11 +738,8 @@ impl CellClient {
     /// Where the player's character is in the newest snapshots, in metres. The
     /// classic form has one cell, whose number the client does not know.
     pub fn body(&self) -> Option<(Option<CellId>, [f32; 3])> {
-        let body = Kind::Avatar(self.seat?);
-        let place = |snapshot: &Snapshot| {
-            let mut entities = snapshot.entities.iter();
-            Some(entities.find(|entity| entity.kind == body)?.position)
-        };
+        let seat = self.seat?;
+        let place = |snapshot: &Snapshot| Some(snapshot.own(seat)?.position);
         if !self.switched {
             return Some((None, place(self.newest_classic()?)?));
         }

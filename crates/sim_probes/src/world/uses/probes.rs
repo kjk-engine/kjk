@@ -2596,7 +2596,7 @@ pub fn walk_and_choose_from(
         let ps = last
             .entities
             .iter()
-            .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))
             .and_then(|entity| entity.player)
             .ok_or("no player")?;
         let state = |number: u32| {
@@ -2780,7 +2780,7 @@ fn counter_scenario(x: f32) -> Result<Countered, String> {
             off = last
                 .entities
                 .iter()
-                .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+                .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))
                 .map(|entity| crate::math::flat_distance(entity.position, keeper));
         }
         talked |= notices
@@ -2858,7 +2858,7 @@ fn security_scenario(stand: [f32; 2], run_in: usize, scripted: bool) -> Result<U
         snapshot
             .entities
             .iter()
-            .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))
             .map(|entity| entity.position)
     };
     let (mut from, mut slid, mut said, mut open) = (None, 0.0_f32, Vec::new(), false);
@@ -2948,7 +2948,7 @@ fn door_scenario() -> Result<([f32; 2], bool, bool), String> {
             stood = last
                 .entities
                 .iter()
-                .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+                .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))
                 .map(|entity| entity.position);
         }
         opened = gate_state(last) != 0;
@@ -3263,7 +3263,7 @@ fn placeable_point_scenario() -> Result<(Option<usize>, bool, f32), String> {
             off = last
                 .entities
                 .iter()
-                .find(|entity| entity.kind == crate::Kind::Avatar(Seat(0)))
+                .find(|entity| entity.kind == crate::Kind::Avatar(crate::PcSlot(0)))
                 .map_or(f32::MAX, |entity| {
                     crate::math::flat_distance(entity.position, point)
                 });

@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use bevy::prelude::Resource;
 use sim::module::{ObjectData, ObjectKind};
-use sim::{Kind, Level, Seat, SimId, Snapshot};
+use sim::{Level, Seat, SimId, Snapshot};
 
 use crate::hardware_budget::{HardwareBudget, StreamingTier};
 use crate::lifecycle::Installer;
@@ -209,12 +209,7 @@ pub fn select_proximity_exit_with_intent(
         .leading
         .filter(|_| seat.0 == 0)
         .and_then(|id| snapshot.entities.iter().find(|e| e.id == id))
-        .or_else(|| {
-            snapshot
-                .entities
-                .iter()
-                .find(|e| matches!(e.kind, Kind::Avatar(s) if s == seat))
-        })?;
+        .or_else(|| snapshot.own(seat))?;
     let player_pos = actor.position;
     let vlen =
         (actor.velocity[0] * actor.velocity[0] + actor.velocity[1] * actor.velocity[1]).sqrt();

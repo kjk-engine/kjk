@@ -215,7 +215,8 @@ fn installs(probes: &mut Probes) {
 pub fn watch_others(rig: &mut Rig) {
     let worlds = [A, B].map(|cell| rig.world(cell).cloned());
     for player in &mut rig.players {
-        let own = Kind::Avatar(player.client.seat().expect("it plays"));
+        let seat = player.client.seat().expect("it plays");
+        let own = Kind::Avatar(sim::PcSlot(seat.0));
         let entities = worlds.iter().flatten().flat_map(|world| &world.entities);
         let others = entities.filter(|entity| entity.kind != own);
         player.drawn.watched = others.map(|entity| entity.id).collect();

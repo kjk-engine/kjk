@@ -264,6 +264,27 @@ pub trait Host {
         caller: ObjectId,
         args: Vec<Value>,
     ) -> Result<Value, String>;
+
+    /// Whether the host wants to be told of the counters its routines are
+    /// called with (`counted`). It is asked once as a run starts.
+    fn counts(&self) -> bool {
+        false
+    }
+
+    /// `routine` is about to run with one int argument, which the script has
+    /// just copied out of the variable `counter` names. The host may change
+    /// that variable: a loop that counts with it then goes round again. The
+    /// argument itself is copied already and stays as it is.
+    fn counted(&mut self, _routine: &Routine, _counter: Counter, _value: &mut i32) {}
+}
+
+/// The variable a routine's argument was copied from, and where.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Counter {
+    /// The call's place in the script.
+    pub call: u32,
+    /// The variable's place on the stack.
+    pub cell: usize,
 }
 
 /// A routine's parameters with their defaults resolved (OBJECT_SELF as
@@ -814,6 +835,29 @@ impl<'a> Machine<'a> {
         Ok(args)
     }
 
+    /// Tells the host of the variable the argument on top was copied from,
+    /// when `before`, the instruction before the call of `routine`, copied
+    /// it out of an int variable of the function that runs.
+    fn tell_counter(&mut self, before: Option<&Op>, routine: u16, host: &mut dyn Host) {
+        let Some(Op::CpTopSp { offset, size: 4 }) = before else {
+            return;
+        };
+        let Some(routine) = self.routines.catalog.routine_by_id(routine) else {
+            return;
+        };
+        // The offset counts from the top as it was before the copy.
+        let cell = self.cells(*offset).ok().and_then(|cells| {
+            let top = self.stack.len().checked_sub(1)?;
+            top.checked_sub(cells)
+        });
+        if let Some(cell) = cell
+            && let Some(Value::Int(value)) = self.stack.get_mut(cell)
+        {
+            let call = self.offset;
+            host.counted(routine, Counter { call, cell }, value);
+        }
+    }
+
     fn action(&mut self, routine: u16, count: u8, host: &mut dyn Host) -> Result<(), Fault> {
         let catalog = &*self.routines.catalog;
         let routine = catalog
@@ -849,6 +893,7 @@ impl<'a> Machine<'a> {
     fn execute(mut self, start: usize, host: &mut dyn Host) -> Result<Finished, Fault> {
         let program = self.program;
         let code = &program.ncs.code;
+        let counts = host.counts();
         let mut at = start;
         let mut executed = 0;
         loop {
@@ -904,7 +949,13 @@ impl<'a> Machine<'a> {
                     Const::Object(1) => Value::Object(ObjectId::INVALID),
                     Const::Object(v) => Value::Object(ObjectId(*v as u32)),
                 })?,
-                Op::Action { routine, args } => self.action(*routine, *args, host)?,
+                Op::Action { routine, args } => {
+                    if counts && *args == 1 {
+                        let before = at.checked_sub(1).and_then(|at| code.get(at));
+                        self.tell_counter(before.map(|before| &before.op), *routine, host);
+                    }
+                    self.action(*routine, *args, host)?;
+                }
                 Op::LogAnd => self.ints(|a, b| i32::from(a != 0 && b != 0))?,
                 Op::LogOr => self.ints(|a, b| i32::from(a != 0 || b != 0))?,
                 Op::IncOr => self.ints(|a, b| a | b)?,

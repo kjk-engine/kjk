@@ -973,8 +973,10 @@ impl Universe {
         for (&cid, parts) in &head.active_cells {
             let state = parts.decode_state().map_err(UniverseLoadError::Decode)?;
             for ent in &state.snapshot.entities {
-                if let Kind::Avatar(seat) = ent.kind {
-                    seat_cells.insert(seat, cid);
+                // Without the players' own characters, which need a session
+                // of one cell, a slot is its seat's number.
+                if let Kind::Avatar(slot) = ent.kind {
+                    seat_cells.insert(Seat(slot.0), cid);
                 }
             }
             decoded_cells.insert(cid, (state, parts));

@@ -206,7 +206,7 @@ fn s2_non_party_npc_full_rehome_migrates_object_index_and_script_state_zero_orph
         .snapshot()
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .unwrap()
         .id;
     assert!(u.rehome_entity(seat0_id, CellId(0), CellId(1)));
@@ -226,7 +226,7 @@ fn s3_crossing_guard_defers_during_force_leap_arc() {
     let seat0_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .unwrap()
         .id;
 
@@ -288,13 +288,13 @@ fn s4_ja_single_authority_portal_band_and_h9_cross_seam_ranged_effect() {
     let seat0_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .unwrap()
         .id;
     let seat1_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(1)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(1)))
         .unwrap()
         .id;
 

@@ -263,6 +263,8 @@ fn run_cast_global(
         combat_ai_replaced: false,
         delivery: sim::script::CastDelivery::RealTime,
         has_nav_links: false,
+        multi_pc: false,
+        co_pcs: &[],
         cell_id: sim::CellId::ROOT,
         party_view: None,
     };

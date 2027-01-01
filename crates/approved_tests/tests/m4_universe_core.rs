@@ -110,7 +110,7 @@ fn every_field_of_a_frame_is_saved_and_hashed() {
         };
         let first = step(&mut universe, 1);
         let player = (first.snapshots[&CellId(0)].entities.iter())
-            .find(|entity| entity.kind == Kind::Avatar(Seat(0)))
+            .find(|entity| entity.kind == Kind::Avatar(sim::PcSlot(0)))
             .expect("the player has a body");
         let at = player.position;
         let mut frame = CellFrame::at_mm(
@@ -269,13 +269,13 @@ fn s10_simultaneous_reciprocal_head_on_crossing_and_s16_history_rebase() {
     let seat0_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .unwrap()
         .id;
     let seat1_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(1)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(1)))
         .unwrap()
         .id;
 
@@ -437,13 +437,13 @@ fn s11_split_party_defeat_and_s1_ordered_campaign_intent_merge() {
     let seat0_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .unwrap()
         .id;
     let seat1_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(1)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(1)))
         .unwrap()
         .id;
     {

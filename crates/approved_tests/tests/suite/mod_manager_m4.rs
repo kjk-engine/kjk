@@ -1091,6 +1091,7 @@ pub(crate) mod game {
             bake: None,
             combat_modes: approved_tests::combat_modes(),
             force_stand_in: false,
+            pcs: None,
         }
     }
 

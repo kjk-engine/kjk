@@ -85,7 +85,7 @@ fn m4_12_oscillation_zero_drift_save_reload_full_and_isolated_replay() {
     let seat0_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(0)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(0)))
         .unwrap()
         .id;
 
@@ -302,7 +302,7 @@ fn s13_save_downgrade_and_split_party_refusal() {
     let seat1_id = s1.snapshots[&CellId(0)]
         .entities
         .iter()
-        .find(|e| e.kind == sim::Kind::Avatar(Seat(1)))
+        .find(|e| e.kind == sim::Kind::Avatar(sim::PcSlot(1)))
         .unwrap()
         .id;
     assert!(u_split.rehome_entity(seat1_id, CellId(0), CellId(1)));

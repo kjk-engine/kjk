@@ -1136,7 +1136,7 @@ fn shots_stop_as_drawn() -> Result<String, String> {
             (snapshot.entities.iter()).filter(|e| e.fighter.is_some_and(|fighter| fighter.alive()))
         };
         let named = |id: u32| match living().find(|e| e.id.0 == id).map(|e| e.kind) {
-            Some(Kind::Avatar(seat)) => format!("player {}", seat.0),
+            Some(Kind::Avatar(slot)) => format!("player {}", slot.0),
             Some(Kind::Object(_, index)) => (ground.level.placed().get(index as usize))
                 .map_or(format!("#{id}"), |facts| facts.tag.clone()),
             _ => format!("#{id}"),

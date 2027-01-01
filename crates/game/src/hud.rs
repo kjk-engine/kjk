@@ -945,7 +945,7 @@ fn show_parts(
         // template's.
         let played = swap
             .as_ref()
-            .filter(|_| entity.kind != sim::Kind::Avatar(own.0))
+            .filter(|_| !crate::co_pcs::is_own(snapshot, own.0, entity))
             .and_then(|swap| {
                 let instances = sim::Instances::in_snapshot(&swap.level, snapshot);
                 let facts = instances.of_entity(entity)?;
@@ -987,7 +987,7 @@ fn show_parts(
                 &most,
                 fighter,
                 (
-                    sim::persona::of(&snapshot.personas, own.0),
+                    sim::persona::of_seat(snapshot, own.0),
                     made.as_deref(),
                     played
                         .as_ref()

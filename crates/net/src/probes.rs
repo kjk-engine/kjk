@@ -477,6 +477,7 @@ pub fn wire_probes() -> Probes {
             proof: Some([13; PROOF_LEN]),
             credentials: Credentials {
                 reconnect: Some(8),
+                player: 9,
                 ..host_credentials()
             },
         },
@@ -899,6 +900,7 @@ fn host_credentials() -> Credentials {
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
         target: Default::default(),
+        player: 0,
     }
 }
 
@@ -1667,6 +1669,7 @@ pub fn handshake() -> Probes {
         sync_capable: false,
         name: "n".repeat(MAX_TEXT),
         reconnect: Some(u64::MAX),
+        player: u64::MAX,
         games: (0..MAX_GAMES).map(game).collect(),
         client_mods: crate::wire::ClientModsSummary::default(),
         target: Default::default(),
@@ -1743,6 +1746,7 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::Left => "left",
         Refusal::Password { .. } => "password",
         Refusal::InUse => "in use",
+        Refusal::SamePlayer => "same player",
         Refusal::Stances { .. } => "stances",
         Refusal::ClientMods { .. } => "client mods",
         Refusal::RulesEdition { .. } => "rules edition",

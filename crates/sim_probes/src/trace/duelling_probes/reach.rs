@@ -243,7 +243,7 @@ impl Run {
         let avatar = start
             .entities
             .iter_mut()
-            .find(|e| e.kind == Kind::Avatar(Seat(0)))
+            .find(|e| e.kind == Kind::Avatar(crate::PcSlot(0)))
             .ok_or("no seat 0")?;
         avatar.player = Some(MotionState::standing(
             [400.0, -300.0, target.origin[2]],
@@ -343,7 +343,7 @@ impl Run {
         let avatar = start
             .entities
             .iter_mut()
-            .find(|e| e.kind == Kind::Avatar(Seat(0)))
+            .find(|e| e.kind == Kind::Avatar(crate::PcSlot(0)))
             .ok_or("no seat 0")?;
         let yaw = avatar.player.map_or(180.0, |ps| ps.view[1]);
         let mut ps = MotionState::standing(at, yaw);

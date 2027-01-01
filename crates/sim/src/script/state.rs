@@ -404,6 +404,12 @@ pub struct State {
     /// Whether this cell never stops for a conversation (`TimeRule::Shared`;
     /// not saved, because the cell's frame says it).
     pub time_runs_on: bool,
+    /// Whether the guests' characters of a multi-PC session were given
+    /// copies of the first lightsaber and Jedi robe the protagonist got
+    /// that are no plot items (saved under `FEAT_MULTI_PC_COOP`). A
+    /// character made later starts with those copies.
+    pub pc_saber_mirrored: bool,
+    pub pc_robe_mirrored: bool,
 }
 
 /// Universe-global campaign partition of [`State`] (`PR 4.0a`).
@@ -457,6 +463,8 @@ pub struct CampaignScriptState {
     pub seen_templates: BTreeSet<String>,
     pub(crate) seed_seen_datapads: bool,
     pub load_from_save: bool,
+    pub pc_saber_mirrored: bool,
+    pub pc_robe_mirrored: bool,
 }
 
 /// Per-cell script state partition of [`State`] (`PR 4.0a`).
@@ -646,6 +654,8 @@ impl State {
             seen_templates,
             seed_seen_datapads,
             load_from_save,
+            pc_saber_mirrored,
+            pc_robe_mirrored,
             current_cell,
             time_runs_on,
         } = self;
@@ -695,6 +705,8 @@ impl State {
                 seen_templates,
                 seed_seen_datapads,
                 load_from_save,
+                pc_saber_mirrored,
+                pc_robe_mirrored,
             },
             CellScriptState {
                 locals,
@@ -799,6 +811,8 @@ impl State {
             seen_templates,
             seed_seen_datapads,
             load_from_save,
+            pc_saber_mirrored,
+            pc_robe_mirrored,
         } = campaign;
         let CellScriptState {
             locals,
@@ -942,6 +956,8 @@ impl State {
             seen_templates,
             seed_seen_datapads,
             load_from_save,
+            pc_saber_mirrored,
+            pc_robe_mirrored,
             current_cell,
             time_runs_on,
         }
@@ -1885,6 +1901,8 @@ impl State {
         for cell in &self.location_cells {
             out.u32(cell.0);
         }
+        let pc_flags = u8::from(self.pc_saber_mirrored) | (u8::from(self.pc_robe_mirrored) << 1);
+        out.u8(pc_flags);
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -2293,6 +2311,11 @@ impl State {
                 }
                 state.locals.insert((new_owner, kind, idx), val);
             }
+        }
+        if input.since(crate::since::save::FEAT_MULTI_PC_COOP) {
+            let pc_flags = input.u8()?;
+            state.pc_saber_mirrored = pc_flags & 1 != 0;
+            state.pc_robe_mirrored = pc_flags & 2 != 0;
         }
         Ok(state)
     }

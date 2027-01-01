@@ -512,11 +512,12 @@ impl CellAction {
 
 /// Refuses the actions that no client may send. `Action::route` returns the cell
 /// that an action names before it looks at the action inside, so no client may
-/// name one that way. And only the host knows which cells a client has.
+/// name one that way. Only the host knows which cells a client has, and only
+/// it says which player sits in which seat.
 fn not_for_clients(action: &Action) -> Result<(), ActionRefusal> {
     match action {
         Action::InCell { .. } => Err(ActionRefusal::Nested),
-        Action::CellReady { .. } => Err(ActionRefusal::HostOnly),
+        Action::CellReady { .. } | Action::Host(_) => Err(ActionRefusal::HostOnly),
         _ => Ok(()),
     }
 }

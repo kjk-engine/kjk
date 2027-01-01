@@ -284,7 +284,7 @@ fn run_chained_swing(style: Option<ModStyle>) -> Result<(u32, i32), String> {
         let entity = start
             .entities
             .iter_mut()
-            .find(|e| e.kind == Kind::Avatar(Seat(seat)))
+            .find(|e| e.kind == Kind::Avatar(crate::PcSlot(seat)))
             .ok_or("missing avatar seat")?;
         entity.player = Some(MotionState::standing(origin, yaw));
         let mut seat_sheet = sheet;
@@ -298,7 +298,7 @@ fn run_chained_swing(style: Option<ModStyle>) -> Result<(u32, i32), String> {
     if let Some(target) = start
         .entities
         .iter_mut()
-        .find(|e| e.kind == Kind::Avatar(Seat(1)))
+        .find(|e| e.kind == Kind::Avatar(crate::PcSlot(1)))
         .and_then(|e| e.fighter.as_mut())
     {
         target.stance_set = 1;

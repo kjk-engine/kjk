@@ -116,12 +116,14 @@ impl<'a> Named<'a> {
         let players: Vec<_> = (snapshot.entities.iter())
             .filter(|entity| hidden.has(entity.id))
             .filter_map(|entity| match entity.kind {
-                Kind::Avatar(seat) => Some(seat),
+                Kind::Avatar(slot) => Some(slot),
                 _ => None,
             })
             .collect();
         if !players.is_empty() {
-            (named.remotes.to_mut()).retain(|remote| !players.contains(&remote.seat));
+            (named.remotes.to_mut()).retain(|remote| {
+                (snapshot.slot_for_seat(remote.seat)).is_none_or(|slot| !players.contains(&slot))
+            });
         }
         hidden.leave_out(&mut named.puppets, |id| [*id]);
         hidden.leave_out(&mut named.waiting, |id| [*id]);
@@ -187,6 +189,7 @@ impl Hidden<'_> {
                 &mut told.asking,
                 &mut told.waits_for,
                 &mut told.dealt,
+                &mut told.initiator,
                 &mut told.listener_now,
                 &mut told.pair.0,
                 &mut told.pair.1,

@@ -51,7 +51,7 @@ use rules::progression::creation::{HIGHEST, LOWEST, POINTS, RAISE_COST};
 
 use crate::edit::EditBox;
 use crate::input::Key;
-use crate::intent::{CharacterDesc, GameAction, Intent, SessionIntent};
+use crate::intent::{CharacterDesc, GameAction, Intent, LobbyIntent, SessionIntent};
 use crate::keyboard::{Keyboard, Pressed, ShapedFor};
 use crate::paint::{Cell, CellLook, ControlState, Look};
 use crate::screen::{Grow, Screen, ScreenId, grown_extent};
@@ -291,6 +291,10 @@ enum Then {
         seats: u8,
         port: u16,
     },
+    /// Parallel character creation inside the co-op lobby.
+    Lobby,
+    /// Mid-game drop-in character creation.
+    MidGame,
     /// Not a new character: party member `who`, taking `level`.
     LevelUp {
         who: u32,
@@ -308,6 +312,9 @@ pub struct Chargen {
     done: usize,
     female: bool,
     class: u8,
+    /// Pending K1 Jedi or TSL Prestige class choices `(class_row, name)` while
+    /// levelling up (`LevelUpView::pending_tier > 0`).
+    multiclass: Vec<(u8, Vec<u8>)>,
     choices: Choices,
     kept: Choices,
     /// The description shown: the focused control's.
@@ -366,6 +373,14 @@ fn cost(score: u8) -> u8 {
     modifier(score).clamp(least, most) as u8
 }
 
+/// Whether a level offers no feats, and whether it offers no powers.
+fn offers_none(picks: &PicksView) -> (bool, bool) {
+    (
+        picks.feat_count == 0 || picks.feats.is_empty(),
+        picks.power_count == 0 || picks.powers.is_empty(),
+    )
+}
+
 /// The class buttons `vm` offers (KOTOR's before it has said).
 fn offered(vm: &ViewModel) -> &'static [Offer] {
     vm.chargen
@@ -416,6 +431,8 @@ impl Chargen {
                 seats: seats.parse().ok()?,
                 port: port.parse().ok()?,
             },
+            ["lobby"] => Then::Lobby,
+            ["midgame"] => Then::MidGame,
             _ => return None,
         };
         Some(Chargen {
@@ -426,6 +443,7 @@ impl Chargen {
             done: 0,
             female: false,
             class: 0,
+            multiclass: Vec::new(),
             choices: Choices::default(),
             kept: Choices::default(),
             described: None,
@@ -457,26 +475,33 @@ impl Chargen {
             name: EditBox::with(&fmt_odyssey::code_page(&me.name), NAME_LONGEST),
             ..Choices::default()
         };
+        let multiclass = if up.pending_tier > 0 && !up.multiclass_options.is_empty() {
+            up.multiclass_options.clone()
+        } else {
+            Vec::new()
+        };
         let mut chargen = Chargen {
             then: Then::LevelUp {
                 who: up.who,
                 level: up.level,
             },
             campaign: None,
-            step: Step::Path,
+            step: if multiclass.is_empty() {
+                Step::Path
+            } else {
+                Step::Class
+            },
             quick: false,
             done: 0,
             female: false,
             class: up.class,
+            multiclass,
             kept: choices.clone(),
             choices,
             described: None,
             floor: (up.abilities, up.skills),
             portrait_fixed: me.portrait,
-            offers_none: (
-                up.picks.feat_count == 0 || up.picks.feats.is_empty(),
-                up.picks.power_count == 0 || up.picks.powers.is_empty(),
-            ),
+            offers_none: offers_none(&up.picks),
             row: None,
             cell: 0,
             chosen: None,
@@ -961,7 +986,21 @@ impl Chargen {
             return;
         }
         if step == Step::Play {
-            out.push(self.session(vm).map_or(Intent::Close, Intent::Session));
+            match self.then {
+                Then::Lobby => {
+                    out.push(Intent::Lobby(LobbyIntent::SubmitCharacter(
+                        self.character_desc(vm),
+                    )));
+                    out.push(Intent::Close);
+                }
+                Then::MidGame => {
+                    out.push(Intent::Game(GameAction::CreateCharacter(
+                        self.character_desc(vm),
+                    )));
+                    out.push(Intent::Close);
+                }
+                _ => out.push(self.session(vm).map_or(Intent::Close, Intent::Session)),
+            }
             return;
         }
         self.kept = self.choices.clone();
@@ -1033,9 +1072,8 @@ impl Chargen {
         }
     }
 
-    /// The game to start as the character made; none levelling up.
-    fn session(&self, vm: &ViewModel) -> Option<SessionIntent> {
-        let character = Some(CharacterDesc {
+    fn character_desc(&self, vm: &ViewModel) -> CharacterDesc {
+        CharacterDesc {
             class: self.class,
             female: self.female,
             portrait: self.portrait(vm).unwrap_or(String::new()),
@@ -1046,7 +1084,12 @@ impl Chargen {
             // The game gives the character its number as the new game
             // starts.
             id: None,
-        });
+        }
+    }
+
+    /// The game to start as the character made; none levelling up.
+    fn session(&self, vm: &ViewModel) -> Option<SessionIntent> {
+        let character = Some(self.character_desc(vm));
         Some(match self.then {
             Then::Solo => SessionIntent::Solo {
                 save: None,
@@ -1060,13 +1103,16 @@ impl Chargen {
                 character,
                 campaign: self.campaign,
             },
-            Then::LevelUp { .. } => return None,
+            Then::Lobby | Then::MidGame | Then::LevelUp { .. } => return None,
         })
     }
 
     fn back_out(&mut self, out: &mut Vec<Intent>) {
         match self.step {
             Step::Class => {
+                if matches!(self.then, Then::Lobby) {
+                    out.push(Intent::Lobby(LobbyIntent::Creating(false)));
+                }
                 out.push(Intent::Close);
             }
             Step::QuickOrCustom => self.step = Step::Class,
@@ -1129,6 +1175,46 @@ impl Chargen {
     }
 
     fn class_state(&self, tag: &str, vm: &ViewModel) -> ControlState {
+        if !self.multiclass.is_empty() {
+            return match tag {
+                "LBL_CLASS" => ControlState {
+                    text: Some(self.class(vm).name),
+                    ..ControlState::default()
+                },
+                "LBL_DESC" => told(self.description(vm)),
+                tag if tag.starts_with("BTN_SEL") => {
+                    let at = TILES.iter().position(|(button, _)| *button == tag);
+                    match at.and_then(|i| self.multiclass.get(i)) {
+                        Some((_, label)) => ControlState {
+                            text: Some(label.clone()),
+                            look: Look {
+                                pulsing: at == self.lit,
+                                ..Look::default()
+                            },
+                            ..ControlState::default()
+                        },
+                        None => crate::screens::tab::hidden(),
+                    }
+                }
+                tag if tag.starts_with("3D_MODEL") => {
+                    let at = TILES.iter().position(|(_, view)| *view == tag);
+                    match at.and_then(|i| self.multiclass.get(i)) {
+                        Some((row, _)) => ControlState {
+                            scene: self
+                                .portrait_fixed
+                                .clone()
+                                .map(|portrait| SceneView::Class {
+                                    portrait,
+                                    class: *row,
+                                }),
+                            ..ControlState::default()
+                        },
+                        None => crate::screens::tab::hidden(),
+                    }
+                }
+                _ => ControlState::default(),
+            };
+        }
         match tag {
             "LBL_CLASS" => {
                 let mut text = vm.chargen.as_ref().map_or(Vec::new(), |chargen| {
@@ -1489,6 +1575,21 @@ impl Screen for Chargen {
             return;
         }
         match self.step {
+            Step::Class if !self.multiclass.is_empty() => {
+                if let Some((row, _)) = TILES
+                    .iter()
+                    .position(|(button, _)| *button == tag)
+                    .and_then(|i| self.multiclass.get(i))
+                {
+                    let row = *row;
+                    self.class = row;
+                    if let Then::LevelUp { who, .. } = self.then {
+                        out.push(Intent::Game(GameAction::PickMulticlass { who, class: row }));
+                    }
+                    self.multiclass.clear();
+                    self.step = Step::Path;
+                }
+            }
             Step::Class => {
                 if let Some(offer) = offer_at(vm, tag) {
                     self.choose_class(offer, vm);
@@ -1596,6 +1697,16 @@ impl Screen for Chargen {
     }
 
     fn focused(&mut self, tag: &str, vm: &ViewModel) {
+        if self.step == Step::Class && !self.multiclass.is_empty() {
+            if let Some((row, _)) = TILES
+                .iter()
+                .position(|(button, _)| *button == tag)
+                .and_then(|i| self.multiclass.get(i))
+            {
+                self.class = *row;
+            }
+            return;
+        }
         if self.step == Step::Class
             && let Some(offer) = offer_at(vm, tag)
         {
@@ -1645,6 +1756,11 @@ impl Screen for Chargen {
 
     fn window(&mut self, _: (f32, f32), vm: &ViewModel) {
         self.pad = vm.pad_playing;
+        // A Jedi or prestige class chosen on this screen changes what the
+        // level offers, once the game has made the character of that class.
+        if let Some(up) = vm.levelup.as_ref().filter(|_| self.levelling()) {
+            self.offers_none = offers_none(&up.picks);
+        }
     }
 
     /// The name step's layout is shaped again when a pad starts or stops

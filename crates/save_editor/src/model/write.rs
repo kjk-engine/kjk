@@ -137,7 +137,7 @@ fn follow_player(meta: &mut saves::Meta, session: &Session, portraits: Option<&P
     let player = |save: &sim::Save| {
         edit::characters(save, session.level.as_ref())
             .into_iter()
-            .find(|character| character.who == edit::Who::Player(sim::Seat(0)))
+            .find(|character| character.who == edit::Who::Player(sim::PcSlot(0)))
     };
     let (Some(was), Some(now)) = (player(&session.opened.save), player(&session.edited)) else {
         return;

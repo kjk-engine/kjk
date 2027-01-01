@@ -838,6 +838,7 @@ crates/sim/src/script/state.rs PICK_UP  # save tag
 crates/sim/src/script/state.rs PUT_DOWN  # save tag
 crates/sim/src/script/state.rs SOUND  # save tag
 crates/sim/src/script/minigame.rs ANSWERED  # the minigames' routines' names, a list
+crates/sim/src/script/party_walk.rs LAST_INDEX  # the index of the third party member, the last one the games' scripts ask for
 crates/sim/src/script/rare.rs NO_METAMAGIC  # the executables' metamagic byte before a cast
 crates/sim/src/script/rare.rs TABLE_SLOTS  # the party table's size
 crates/sim/src/script/rare.rs BASE_DAMAGE  # nwscript's DAMAGE_FLAG_BASE_DAMAGE bit
@@ -1427,6 +1428,16 @@ crates/combat_rtwp_types/src/rows.rs TSL  # bit flag in hud_flags indicating KOT
 crates/combat_rtwp_types/src/rows.rs VERSION  # schema version byte (1) of the rtwp_hud_sync binary layout
 crates/combat_rtwp_types/src/rows.rs WALK  # bit flag in Slot::flags marking a walking script move
 crates/sim_world/src/combat/sheet.rs UNARMED_WIELD  # KOTOR wield animation class number for bare hands (same as combat::rounds::UNARMED)
+crates/sim/src/action.rs CLAIM_PC  # a player action's wire tag
+crates/sim/src/action.rs CREATE_CHARACTER  # a player action's wire tag
+crates/sim/src/action.rs PICK_MULTICLASS  # a player action's wire tag
+crates/sim/src/action.rs WARP_TO_LEADER  # a player action's wire tag
+crates/sim/src/action.rs HOST  # a host order's wire tag
+crates/sim_world/src/step.rs MAX_PARTY_PCS  # the most custom Co-PCs in a co-op party roster
+crates/sim/src/snapshot.rs DOINGS  # a roster entry's states in wire order, a list
+crates/sim/src/snapshot.rs PLAYER_NAME_BYTES  # the longest player name a roster keeps, a buffer's size
+crates/sim/src/creation.rs K1_STARTING  # classes.2da rows: the classes K1's creation screen offers
+crates/sim/src/creation.rs TSL_STARTING  # classes.2da rows: the classes TSL's creation screen offers
 crates/mod_abi/src/wasm.rs EVENT_CTX_HAS_CELL_ACTORS  # bit flag in EventCtx::flags indicating populated cell_id and actor_cells
 crates/sim/src/action.rs IN_CELL  # wire discriminant tag for Action::InCell
 crates/sim/src/action.rs CELL_READY  # wire discriminant tag for Action::CellReady

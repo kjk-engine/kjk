@@ -2,8 +2,8 @@
 //! back as written, and a host's lobby with real clients joined to it by
 //! hand, in virtual time.
 
-use ::session::lobby::Pick;
 use ::session::lobby::probes::usual;
+use ::session::lobby::{LobbyCharacter, LobbyPc, Pick, Playing};
 use sim::{Level, Seat, SimWorld, TickInput, TickRate};
 
 use super::client::{Client, ClientConfig, ClientEvent};
@@ -32,6 +32,7 @@ fn credentials(name: &str, build: &str) -> Credentials {
         reconnect: None,
         client_mods: crate::wire::ClientModsSummary::default(),
         target: Default::default(),
+        player: 0,
     }
 }
 
@@ -281,9 +282,39 @@ impl Room {
 
 /// Each message read back as it was written.
 fn round_trips(probes: &mut Probes) {
-    let lobby = Box::new(usual(2));
+    let mut lobby = usual(2);
+    let sample_char = LobbyCharacter {
+        class: 0,
+        female: true,
+        portrait: "po_pfhc01".into(),
+        abilities: [14, 14, 12, 12, 10, 12],
+        skills: [2, 0, 0, 0, 2, 0, 0, 0],
+        name: "Kira".into(),
+        feats: vec![11],
+        class_name: b"Soldier".to_vec(),
+    };
+    lobby.set_multi_pc(
+        true,
+        true,
+        vec![LobbyPc {
+            slot: 1,
+            name: b"SavedP2".to_vec(),
+            class: b"Scout".to_vec(),
+            level: 3,
+            portrait: "po_pmhc02".into(),
+            owner: "Mia".into(),
+            player: sim::PlayerId(41),
+        }],
+    );
+    lobby.submit_character(1, sample_char.clone());
     let messages = [
-        ("lobby", Message::Lobby { slot: 2, lobby }),
+        (
+            "lobby",
+            Message::Lobby {
+                slot: 2,
+                lobby: Box::new(lobby),
+            },
+        ),
         (
             "choose a companion",
             Message::Choose {
@@ -298,6 +329,26 @@ fn round_trips(probes: &mut Probes) {
                 swap: true,
             },
         ),
+        (
+            "choose a saved Co-PC",
+            Message::Choose {
+                pick: Pick::CustomPc(1),
+                swap: false,
+            },
+        ),
+        (
+            "choose a new Co-PC",
+            Message::Choose {
+                pick: Pick::NewPc,
+                swap: false,
+            },
+        ),
+        (
+            "submit character",
+            Message::SubmitCharacter(Box::new(sample_char)),
+        ),
+        ("creating on", Message::Creating(true)),
+        ("creating off", Message::Creating(false)),
         ("ready", Message::Ready(true)),
         ("not ready", Message::Ready(false)),
         ("start", Message::Start),
@@ -322,7 +373,7 @@ fn gathering(probes: &mut Probes) {
     room.pump(20);
     let joined: Vec<(usize, String)> = (room.events.iter())
         .filter_map(|event| match event {
-            ServerEvent::LobbyJoined { slot, name } => Some((*slot, name.clone())),
+            ServerEvent::LobbyJoined { slot, name, .. } => Some((*slot, name.clone())),
             _ => None,
         })
         .collect();
@@ -722,11 +773,322 @@ fn hero_away(probes: &mut Probes) {
     }
 }
 
+/// Four-slot lobby: three remote guests join the host, guest 1 toggles
+/// `creating` and submits a `LobbyCharacter`, blocking then unblocking `can_start`.
+fn multi_pc_four_slots(probes: &mut Probes) {
+    let mut room = Room {
+        server: Some({
+            let mut server = Server::lobby(config(4));
+            server.in_process(HOST_PLAYER);
+            server
+        }),
+        ..Room::new()
+    };
+    // Two guests share a name but not a lasting id. The third joins
+    // through Steam: the host takes its Steam ID over the id it sends.
+    let ids = [
+        (Peer::Local(1), 21),
+        (Peer::Local(2), 22),
+        (Peer::Steam(77), 23),
+    ];
+    let [a, _b, c] = ids.map(|(at, player)| {
+        room.join_from(
+            at,
+            Credentials {
+                player,
+                ..credentials("Mia", BUILD)
+            },
+        )
+    });
+    room.pump(20);
+    let mut players: Vec<(usize, u64)> = (room.events.iter())
+        .filter_map(|event| match event {
+            ServerEvent::LobbyJoined { slot, player, .. } => Some((*slot, *player)),
+            _ => None,
+        })
+        .collect();
+    players.sort_unstable();
+    let joined = players.len();
+    let hashed = [
+        (1, sim::PlayerId::of_install(21).0),
+        (2, sim::PlayerId::of_install(22).0),
+        (3, sim::PlayerId::of_steam(77).0),
+    ];
+    probes.check(
+        "lobby: each guest's lasting id comes with its join",
+        "two guests of the same name join with their own ids, each a hash of the secret its game sent; a guest through Steam is known by a hash of its Steam ID",
+        players == hashed,
+        format!("slots and ids {players:?}"),
+    );
+
+    let mut lobby = ::session::lobby::Lobby::new(
+        "host".into(),
+        "ja".into(),
+        ::session::lobby::Collision::Limited,
+    );
+    lobby.set_multi_pc(true, true, Vec::new());
+    for (name, player) in [("Mia", 21), ("Mia", 22), ("Rev", 77)] {
+        let _ = lobby.join(name.into(), sim::PlayerId(player));
+    }
+    let host_char = LobbyCharacter {
+        class: 0,
+        female: false,
+        portrait: "po_pmhc01".into(),
+        abilities: [14, 14, 12, 12, 10, 10],
+        skills: [2, 0, 0, 0, 0, 0, 0, 0],
+        name: "Protag".into(),
+        feats: Vec::new(),
+        class_name: b"Soldier".to_vec(),
+    };
+    lobby.submit_character(0, host_char.clone());
+    room.server().send_lobby(&lobby);
+    room.pump(10);
+
+    room.guests[a].1.creating(true);
+    let before = room.events.len();
+    room.pump(10);
+    let creating_seen = room.events[before..]
+        .iter()
+        .any(|e| matches!(e, ServerEvent::LobbyCreating { slot: 1, on: true }));
+    lobby.set_creating(1, true);
+    let blocked_while_creating = !lobby.can_start();
+
+    let guest_char = LobbyCharacter {
+        name: "GuestHero".into(),
+        ..host_char
+    };
+    room.guests[a].1.submit_character(guest_char.clone());
+    let before = room.events.len();
+    room.pump(10);
+    let mut submitted_seen = false;
+    for event in &room.events[before..] {
+        if let ServerEvent::LobbySubmitCharacter { slot: 1, character } = event {
+            submitted_seen = true;
+            lobby.submit_character(1, (**character).clone());
+        }
+    }
+    // The two other guests have not made theirs yet: Start waits for them.
+    let waits_for_others = lobby.not_ready() == Some(::session::lobby::NotReady::NothingToPlay(2));
+    for slot in [2, 3] {
+        lobby.submit_character(slot, guest_char.clone());
+    }
+    let can_start_after = waits_for_others && lobby.can_start();
+    room.server().send_lobby(&lobby);
+    room.pump(10);
+
+    let guest_saw = room.last_lobby(c).is_some_and(|(slot, got)| {
+        slot == 3
+            && got.is_new_game
+            && got.slots[1].as_ref().is_some_and(|s| {
+                s.playing == Playing::NewPc && !s.creating && s.character == Some(guest_char)
+            })
+    });
+    probes.check(
+        "lobby: four slots and parallel Co-PC character creation",
+        "three remote guests join alongside host (4 slots); guest creation blocks Start, and so does a guest who has not made a character, until every character is submitted and broadcast",
+        joined == 3 && creating_seen && blocked_while_creating && submitted_seen && can_start_after && guest_saw,
+        format!(
+            "joined {joined}, creating {creating_seen}, blocked {blocked_while_creating}, submitted {submitted_seen}, can_start {can_start_after}, broadcast {guest_saw}"
+        ),
+    );
+}
+
+/// The lasting ids of the guests the host's lobby said joined, by slot.
+fn joined_ids(room: &Room) -> Vec<(usize, u64)> {
+    let mut ids: Vec<(usize, u64)> = (room.events.iter())
+        .filter_map(|event| match event {
+            ServerEvent::LobbyJoined { slot, player, .. } => Some((*slot, *player)),
+            _ => None,
+        })
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+/// A player's id cannot be stolen. Player A's game sends its secret 21.
+/// Every client reads only A's public id, a hash of 21. A thief who sends
+/// that public id as its own secret, or a Steam player's Steam ID, joins
+/// as someone else. A second game that sends A's secret while A plays is
+/// refused (`Refusal::SamePlayer`), and once A has gone quiet a game with
+/// A's secret is A again and takes over.
+fn ids_cannot_be_stolen(probes: &mut Probes) {
+    let mut room = Room {
+        server: Some({
+            let mut server = Server::lobby(config(4));
+            server.in_process(HOST_PLAYER);
+            server
+        }),
+        ..Room::new()
+    };
+    let with = |player: u64, name: &str| Credentials {
+        player,
+        ..credentials(name, BUILD)
+    };
+    room.join_from(Peer::Local(1), with(21, "A"));
+    room.pump(20);
+    let public = sim::PlayerId::of_install(21).0;
+    room.join_from(Peer::Local(2), with(public, "thief"));
+    room.join_from(Peer::Local(3), with(77, "steam thief"));
+    room.pump(20);
+    let ids = joined_ids(&room);
+    let stolen = ids.iter().any(|&(slot, id)| slot != 1 && id == public)
+        || ids
+            .iter()
+            .any(|&(_, id)| id == sim::PlayerId::of_steam(77).0);
+    let secret_shown = ids.iter().any(|&(_, id)| id == 21);
+    probes.check(
+        "lobby: a player's id cannot be stolen",
+        "the host gives each player a hash of what its game sends: the id other clients read cannot be sent back to join as its player, nor can a Steam ID over the network, and no client is told a secret",
+        ids.first() == Some(&(1, public)) && ids.len() == 3 && !stolen && !secret_shown,
+        format!("slots and ids {ids:?}"),
+    );
+    // A lobby of its own, so a seat is free for the game that takes over.
+    let mut room = Room {
+        server: Some({
+            let mut server = Server::lobby(config(4));
+            server.in_process(HOST_PLAYER);
+            server
+        }),
+        ..Room::new()
+    };
+    let a = room.join_from(Peer::Local(1), with(21, "A"));
+    room.pump(20);
+    let before = room.events.len();
+    let twin = room.join_from(Peer::Local(4), with(21, "A again"));
+    room.pump(20);
+    let refused = room.events[before..].iter().any(|event| {
+        matches!(
+            event,
+            ServerEvent::Refused {
+                refusal: Refusal::SamePlayer,
+                ..
+            }
+        )
+    });
+    let twin_ended = room.names(twin).contains(&"ended");
+    room.silent.push(a);
+    room.pump((super::server::TAKEOVER_QUIET_US / STEP_US) as usize + 10);
+    let before = room.events.len();
+    room.join_from(Peer::Local(5), with(21, "A back"));
+    room.pump(20);
+    let back = room.events[before..]
+        .iter()
+        .any(|event| matches!(event, ServerEvent::LobbyJoined { player, .. } if *player == public));
+    probes.check(
+        "lobby: two games of one install",
+        "a second game that sends a playing player's id is refused while that player is heard from, and takes over once the first has gone quiet",
+        refused && twin_ended && back,
+        format!("refused {refused}, the second game ended {twin_ended}, taken over {back}"),
+    );
+}
+
+/// The host's own player is seated once the world is in, whoever joined the
+/// lobby. A guest who sends another id is seated too. A second game of the
+/// host's own install, which sends the host's id, is refused in the lobby.
+fn the_host_keeps_its_player(probes: &mut Probes) {
+    const OWN: u64 = 21;
+    let with = |player: u64, name: &str| Credentials {
+        player,
+        ..credentials(name, BUILD)
+    };
+    let seats = [OWN + 1, OWN].map(|theirs| {
+        let mut own = config(3);
+        own.credentials.player = OWN;
+        let mut server = Server::lobby(own);
+        server.in_process(HOST_PLAYER);
+        let mut room = Room {
+            server: Some(server),
+            ..Room::new()
+        };
+        let guest = room.join_from(Peer::Local(1), with(theirs, "guest"));
+        room.pump(20);
+        room.server().start();
+        room.pump(10);
+        room.begin();
+        room.pump(20);
+        let host = room.join_from(HOST_PLAYER, with(OWN, "host"));
+        room.pump(50);
+        (room.seat(guest), room.seat(host))
+    });
+    probes.check(
+        "lobby: the host's own player is always seated",
+        "a guest with another id sits in seat 1 and the host in seat 0; a guest with the host's id is refused and the host sits in seat 0",
+        seats == [(Some(1), Some(0)), (None, Some(0))],
+        format!("the guest's and the host's seats: {seats:?}"),
+    );
+}
+
+/// A player who joins after Start, in the slot of one who left, takes a
+/// free seat and never the one the lobby gave to another.
+fn late_joiner_takes_a_free_seat(probes: &mut Probes) {
+    let mut room = Room::new();
+    let ada = room.join("Ada", BUILD);
+    let kim = room.join("Kim", BUILD);
+    room.pump(20);
+    quit(&mut room, ada);
+    room.pump(20);
+    room.server().start();
+    room.pump(10);
+    let late = room.join("Late", BUILD);
+    room.pump(20);
+    room.begin_with(&[(0, Seat(0)), (2, Seat(1))]);
+    room.pump(20);
+    let host = room.host_joins();
+    room.pump(20);
+    let seats = [host, kim, late].map(|index| room.seat(index));
+    probes.check(
+        "lobby: a player who joins after Start takes a free seat",
+        "the host sits in seat 0, Kim in seat 1 as the lobby planned, and the late player in seat 2",
+        seats == [Some(0), Some(1), Some(2)],
+        format!("seats {seats:?}, the late player saw {:?}", room.names(late)),
+    );
+}
+
+/// A player whose game was closed and started again has lost the seat's
+/// token, and is known by the lasting id. They get their own seat back,
+/// though a seat before it is free: while the host still waits for the old
+/// connection, and once it has given up on it.
+fn restarted_game_gets_its_seat(probes: &mut Probes) {
+    let with = |player: u64, name: &str| Credentials {
+        player,
+        ..credentials(name, BUILD)
+    };
+    let seats = [2, 30].map(|away| {
+        let mut room = Room::new();
+        let ada = room.join_from(Peer::Local(1), with(31, "Ada"));
+        let kim = room.join_from(Peer::Local(2), with(32, "Kim"));
+        room.pump(20);
+        room.server().start();
+        room.pump(10);
+        room.begin();
+        room.pump(20);
+        room.host_joins();
+        room.pump(20);
+        quit(&mut room, ada);
+        lose(&mut room, kim);
+        room.pump(seconds(away));
+        let again = room.join_from(Peer::Local(7), with(32, "Kim"));
+        room.pump(50);
+        (room.seat(kim), room.seat(again))
+    });
+    probes.check(
+        "lobby: a game started again gets its player's seat back",
+        "Kim sat in seat 2 and sits there again after 2 seconds away and after 30, though seat 1 is free",
+        seats == [(Some(2), Some(2)); 2],
+        format!("Kim's seats before and after, by the time away: {seats:?}"),
+    );
+}
+
 /// The lobby's checks.
 pub fn probes() -> Probes {
     let mut probes = Probes::default();
+    the_host_keeps_its_player(&mut probes);
+    late_joiner_takes_a_free_seat(&mut probes);
+    restarted_game_gets_its_seat(&mut probes);
     round_trips(&mut probes);
     gathering(&mut probes);
+    multi_pc_four_slots(&mut probes);
+    ids_cannot_be_stolen(&mut probes);
     leaving(&mut probes);
     closing(&mut probes);
     arriving(&mut probes);

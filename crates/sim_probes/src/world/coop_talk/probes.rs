@@ -3070,7 +3070,7 @@ fn leaving(run: &mut Run) -> Result<Vec<Case>, String> {
     let as_avatar = |snapshot: &Snapshot| {
         let mut snapshot = snapshot.clone();
         if let Some(entity) = snapshot.entities.iter_mut().find(|e| e.id == buddy) {
-            entity.kind = Kind::Avatar(Seat(1));
+            entity.kind = Kind::Avatar(crate::PcSlot(1));
         }
         snapshot
     };

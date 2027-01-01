@@ -19,6 +19,7 @@ use sim_world::{
 
 use crate::components::ModComponentTables;
 use crate::hooks::Hooks;
+use crate::input::Seat;
 use crate::math::Vec3;
 use crate::module::ObjectData;
 use crate::snapshot::{EntityState, Kind, Spawned};
@@ -152,10 +153,13 @@ impl Traveller {
             object.facts = instances.facts(object.index).cloned();
             object
         });
-        let avatar = match state.kind {
-            Kind::Avatar(seat) => Some(Avatar(seat)),
+        // Without the players' own characters, which need a session of one
+        // cell, a slot is its seat's number.
+        let slot = match state.kind {
+            Kind::Avatar(slot) => Some(slot),
             _ => None,
         };
+        let avatar = slot.map(|slot| Avatar(Seat(slot.0)));
 
         let mut spawned = world.spawn(Id(id));
         macro_rules! insert {
@@ -167,6 +171,7 @@ impl Traveller {
         }
         insert!(
             avatar,
+            slot,
             object,
             placed,
             benched,

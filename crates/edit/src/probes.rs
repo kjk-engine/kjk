@@ -83,12 +83,13 @@ fn sheet_of(save: &sim::Save, who: crate::Who) -> Result<sim::combat::sheet::She
 fn equip_and_unequip() -> Result<String, String> {
     let (level, mut save) = sim::fixtures::kitchen_sink();
     let catalog = armory();
-    let player = crate::Who::Player(sim::Seat(0));
+    let player = crate::Who::Player(sim::PcSlot(0));
     // The sink's player holds weapons no item of its gives (made by hand):
     // empty-handed, as what it wears leaves it, a hand's weapon is its
     // item's alone (`inventory::rewear`).
     for entity in &mut save.snapshot.entities {
-        if let (sim::Kind::Avatar(sim::Seat(0)), Some(sheet)) = (entity.kind, entity.sheet.as_mut())
+        if let (sim::Kind::Avatar(sim::PcSlot(0)), Some(sheet)) =
+            (entity.kind, entity.sheet.as_mut())
         {
             sheet.weapons = [None; 2];
         }
@@ -293,7 +294,7 @@ fn characters_listed() -> Result<String, String> {
     if listed.len() != want {
         return Err(format!("{} listed, not {want}", listed.len()));
     }
-    if !matches!(listed[0].who, Who::Player(sim::Seat(0))) {
+    if !matches!(listed[0].who, Who::Player(sim::PcSlot(0))) {
         return Err(format!("first {:?}", listed[0].who));
     }
     let away = listed

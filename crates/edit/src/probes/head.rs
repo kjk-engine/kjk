@@ -4,13 +4,12 @@
 //! a change of the player's first class, and only of the first class.
 
 use session::portraits::Portraits;
-use sim::Seat;
 use sim::inventory::Catalog;
 use sim::persona::Persona;
 
 use crate::{Editor, Who};
 
-const PLAYER: Who = Who::Player(Seat(0));
+const PLAYER: Who = Who::Player(sim::PcSlot(0));
 
 /// A `portraits.2da` of four rows: 0 a woman's player portrait (bodies 90,
 /// 91 and 92 by build), 1 another (100, 101, 102), 2 a man's (110, 111,
@@ -39,7 +38,7 @@ fn table() -> fmt_odyssey::twoda::TwoDa {
 }
 
 fn persona(save: &sim::Save) -> Result<Persona, String> {
-    sim::persona::of(&save.snapshot.personas, Seat(0))
+    sim::persona::of(&save.snapshot.personas, sim::PcSlot(0))
         .cloned()
         .ok_or("the player has no persona".into())
 }
@@ -85,7 +84,7 @@ pub(super) fn head_preset() -> Result<String, String> {
         ));
     }
     let mut world = super::stepped(&save, &level)?;
-    let loaded = sim::persona::of(&world.snapshot().personas, Seat(0)).cloned();
+    let loaded = sim::persona::of(&world.snapshot().personas, sim::PcSlot(0)).cloned();
     if loaded.as_ref() != Some(&want) {
         return Err(format!("loaded as {loaded:?}"));
     }
