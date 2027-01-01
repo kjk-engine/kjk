@@ -5,6 +5,8 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+pub(crate) use vehicle_fixtures::hatches::told;
+pub use vehicle_fixtures::hatches::{InPod, at_the_port};
 
 use sim::interest::{AddedInterest, Doors};
 use sim::probe::{Checks, check};
@@ -39,11 +41,6 @@ record = "kjk.vehicles:vehicle/escape_pod"
 shut_by = "probe.locks:hatch"
 "#;
 
-/// What the host tells the players in open space about crafts at ports.
-fn told(universe: &mut Universe) -> Vec<CraftAtPort> {
-    (universe.crafts_at_ports().remove(&SPACE)).unwrap_or_else(Vec::new)
-}
-
 fn body_of(universe: &mut Universe, craft: SimId) -> Result<CraftBody, String> {
     let body = universe.craft(craft).and_then(|craft| craft.body);
     body.ok_or_else(|| "the craft is gone".into())
@@ -72,36 +69,6 @@ pub(crate) fn sent(universe: &mut Universe, seat: Seat) -> BTreeMap<CellId, Vec3
     (interest.cells.iter())
         .map(|has| (has.cell, has.eye.at))
         .collect()
-}
-
-/// A player in the seat of a pod that is at the port of a station, and what the player's computer
-/// has of it.
-pub struct InPod {
-    pub level: Level,
-    pub snapshot: Arc<Snapshot>,
-    /// What the host tells about crafts at ports.
-    pub told: Arc<[CraftAtPort]>,
-    pub pod: SimId,
-    /// The character of the player.
-    pub player: SimId,
-    /// The cell behind the port.
-    pub hall: CellId,
-}
-
-/// A pod at the port of a station whose area runs.
-pub fn at_the_port() -> Result<InPod, String> {
-    let (mut trip, station) = Trip::in_a_pod(TEXT)?;
-    trip.docks(station)?;
-    trip.opens_hall()?;
-    let told = told(&mut trip.drive.universe).into();
-    Ok(InPod {
-        level: trip.drive.level().clone(),
-        snapshot: Arc::new(trip.drive.snapshot()?),
-        told,
-        pod: trip.ship,
-        player: trip.drive.player(),
-        hall: HALL,
-    })
 }
 
 /// A pod at the port of a station. The player looks into the hall from the moment on at which the

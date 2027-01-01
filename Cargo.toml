@@ -30,6 +30,7 @@ vehicle_api = { path = "crates/vehicle_api" }
 vehicle_handling = { path = "crates/vehicle_handling" }
 vehicle_ai = { path = "crates/vehicle_ai" }
 vehicle_builtin = { path = "crates/vehicle_builtin" }
+vehicle_fixtures = { path = "crates/vehicle_fixtures" }
 vehicle_probes = { path = "crates/vehicle_probes" }
 content_catalog = { path = "crates/content_catalog" }
 server_port = { path = "crates/server_port" }

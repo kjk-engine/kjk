@@ -200,7 +200,7 @@ impl SimPlugin for Dunes {
 /// The crate of a project outside of kjk. It has a version, a star system and a system that runs
 /// in each tick.
 fn dunes(engine: &mut EngineBuilder) -> Result<(), EngineError> {
-    vehicle_probes::engine_parts::dunes(engine)?;
+    vehicle_fixtures::engine_parts::dunes(engine)?;
     engine.stages(Arc::new(Dunes));
     Ok(())
 }
@@ -209,7 +209,7 @@ fn dunes(engine: &mut EngineBuilder) -> Result<(), EngineError> {
 /// refuses a game without the crate.
 #[test]
 fn kjk_server_has_the_crate_of_a_project() {
-    use vehicle_probes::engine_parts::{DUNES, LONE};
+    use vehicle_fixtures::engine_parts::{DUNES, LONE};
     let folder = std::env::temp_dir().join(format!("kjk-crate-test-{}", std::process::id()));
     let done = kjk_server::probes::programs::a_server_has_the_crate_of_a_project(
         &folder, dunes, DUNES, LONE,

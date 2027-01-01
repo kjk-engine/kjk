@@ -693,7 +693,7 @@ pub mod probes {
     /// The stage `wreck:` (`kjk_game::stage::WRECK`) shows each ship of kjk break up.
     fn stage() -> Result<String, String> {
         use kjk_game::space_arena::{breaks_up, wreck};
-        vehicle_probes::pods::on_a_stage(|catalog, ship| (breaks_up(catalog, ship), wreck(ship)))
+        vehicle_fixtures::pods::on_a_stage(|catalog, ship| (breaks_up(catalog, ship), wreck(ship)))
     }
 
     /// The probe group `pieces of ships`.

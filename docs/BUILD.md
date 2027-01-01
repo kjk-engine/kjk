@@ -68,6 +68,15 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   `--need-games`. Such a check fails then, for example because of a wrong path
   in `.env`. `kjk sim probes` and the example `vehicles` of `vehicle_probes`
   have this switch.
+- `crates/vehicle_probes` (package and library `vehicle_probes`): the checks of
+  vehicles and space. Only `kjk` uses it, and only with the feature `probes`.
+  `game`, `session` and the approved tests must not depend on it. An edit of
+  one of its checks compiles 3 crates again. What these checks share with the
+  checks of other crates is in `crates/vehicle_fixtures`. That crate does not
+  depend on the flight models, the AI pilots or the vehicles of kjk. An edit of
+  one of them therefore compiles 4 or 5 crates again, and not `game`.
+  `cargo run --release -p vehicle_probes --example vehicles` builds and runs
+  the checks without the game.
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
   Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and

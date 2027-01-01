@@ -71,7 +71,7 @@ fn is_read_again() -> Result<String, String> {
 /// A save that was made in space needs the mod with the flights, and says so. A save that was made
 /// in an area does not.
 fn needs_flights() -> Result<String, String> {
-    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let (mut universe, home) = vehicle_fixtures::landing::in_space()?;
     let in_space = Saved {
         world: [0; 32],
         home,
@@ -96,7 +96,7 @@ fn needs_flights() -> Result<String, String> {
 /// A campaign can be saved while the ship of the player is in space. The save has the name of the
 /// planet there, and it belongs to the area in which the players begin who load it.
 fn saves_in_space() -> Result<String, String> {
-    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let (mut universe, home) = vehicle_fixtures::landing::in_space()?;
     let mut at = universe.in_galaxy(home).ok_or("the ship is nowhere")?;
     let copy = copy(&mut universe, Seat(0))?;
     // The names of the planets of KOTOR are in the files of the game. This one has its own.
@@ -130,7 +130,7 @@ fn saves_in_space() -> Result<String, String> {
 /// The area that loads first for a save from space has the look of the save for everybody.
 fn looks_as_in_space() -> Result<String, String> {
     const LOOK: [i16; 3] = [-3_000, 9_000, 0];
-    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let (mut universe, home) = vehicle_fixtures::landing::in_space()?;
     let mut input = sim::TickInput::default();
     let command = sim::Command {
         angles: LOOK,

@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+pub(crate) use vehicle_fixtures::servers::Drive;
 
 use net::session::cells_msg::CellPlace;
 use net::session::server::{CellAbout, FOR_GOOD, SENT_AWAY_US};
@@ -21,7 +22,7 @@ use sim::{Beginning, Level, Origin, RuleBook, Seat, Universe, UniverseLoadPolicy
 use sim_core::universe::{CellFrame, CellKind, GravityField};
 use sim_core::{CellId, IdShare, Medium, SimId};
 use universe_host::ferry::Ferry;
-use universe_host::handoff::{Handoffs, Memory, Store};
+use universe_host::handoff::{Handoffs, Store};
 use universe_host::host::{CellChange, Cells, InsideLevel, Used};
 use universe_host::keeper::{self, Keeper, Pace, Writer};
 use universe_host::probes::rig::{Begun, Levels, Rig};
@@ -39,34 +40,6 @@ const TURN_S: f64 = 0.002;
 
 /// The store that both servers use.
 type Disk = Arc<Mutex<Drive>>;
-
-/// A disk that can stop to work.
-#[derive(Default)]
-struct Drive {
-    files: Memory,
-    is_broken: bool,
-}
-
-impl Store for Drive {
-    fn put(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
-        match self.is_broken {
-            true => Err("the disk is full".to_string()),
-            false => self.files.put(name, bytes),
-        }
-    }
-
-    fn get(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
-        self.files.get(name)
-    }
-
-    fn names(&self) -> Result<Vec<String>, String> {
-        self.files.names()
-    }
-
-    fn remove(&mut self, name: &str) -> Result<(), String> {
-        self.files.remove(name)
-    }
-}
 
 /// A database that can stop to work.
 struct Faulty {

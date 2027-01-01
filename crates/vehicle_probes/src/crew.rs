@@ -13,6 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
+pub use vehicle_fixtures::crew::{Goal, through, to, turn_to};
 
 use collision::{BoxWorld, UNIT};
 use net::netem::Conditions;
@@ -28,7 +29,7 @@ use sim::probe::{Checks, check};
 use sim::{Command, Level, Seat, Snapshot, TickInput, UniverseHead, WorldConfig, buttons};
 use sim_core::quat::DVec3;
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, DetQuat, InternId, Medium, PartInstanceId, SimId, SimRng};
+use sim_core::{CellId, InternId, Medium, PartInstanceId, SimId, SimRng};
 use sim_world::combat::sheet::factions;
 use sim_world::craft::{
     Contact, CraftBody, CraftPilot, CraftState, RigidState, triggers, vehicle_buttons,
@@ -470,26 +471,6 @@ pub fn later(body: &RigidState, seconds: f32) -> RigidState {
     }
 }
 
-/// A place that a character walks to.
-#[derive(Clone, Copy)]
-pub struct Goal {
-    at: [f32; 2],
-    /// The character goes on until it is in this cell. Without one it stops at the
-    /// place.
-    into: Option<CellId>,
-}
-
-pub const fn to(at: [f32; 2]) -> Goal {
-    Goal { at, into: None }
-}
-
-pub const fn through(at: [f32; 2], cell: CellId) -> Goal {
-    Goal {
-        at,
-        into: Some(cell),
-    }
-}
-
 /// A player on foot.
 pub struct Walk {
     player: usize,
@@ -586,20 +567,6 @@ impl StandUp {
             Doing::default()
         }
     }
-}
-
-/// The share of a full turn, from -1 to 1, that brings `own` closer to the
-/// direction `nose` and turns its top to `top`. The order is that of
-/// [`VehicleAxes::new`].
-pub fn turn_to(own: DetQuat, nose: DVec3, top: DVec3) -> [f32; 3] {
-    let into = own.inverse();
-    let (nose, top) = (into.turn(nose), into.turn(top));
-    let errors = [
-        nose[2].atan2(nose[0]),
-        nose[1].atan2(nose[0]),
-        (-top[1]).atan2(top[2]),
-    ];
-    errors.map(|radians| (radians * 1.2).clamp(-1.0, 1.0) as f32)
 }
 
 /// The first player docks the ship by hand.

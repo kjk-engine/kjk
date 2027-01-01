@@ -32,7 +32,7 @@ use sim::{
     Presented, Rebase, RigidXform, Seat, SimId, Snapshot, Universe, frame_xform,
 };
 use space_api::Spot;
-use vehicle_probes::docks::{ABOARD, FLOOR_M, GAP_M, INSIDE, Voyage, level_at};
+use vehicle_fixtures::docks::{ABOARD, FLOOR_M, GAP_M, INSIDE, Voyage, level_at};
 
 use crate::active_scenes::{ActiveScenes, CellRenderState, DormantCell, set_primary_scene_world};
 use crate::ambience::TalkMusic;

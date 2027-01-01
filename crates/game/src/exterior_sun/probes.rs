@@ -106,7 +106,7 @@ fn points(inside: &Inside) -> Vec<Vec3> {
 /// No point gets light through a wall. At the edges of a shadow, a few points are darker than they
 /// should be.
 fn through_windows() -> Result<String, String> {
-    let drive = vehicle_probes::Drive::flying()?;
+    let drive = vehicle_fixtures::Drive::flying()?;
     let mut lines = Vec::new();
     let mut is_right = true;
     for vehicle in drive.catalog().vehicles() {

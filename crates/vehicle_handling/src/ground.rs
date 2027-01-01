@@ -1,11 +1,11 @@
 //! The ground under a vehicle that stands or floats over it.
 
 use sim_core::math::{Vec3, add, cross, dot, scale, sub};
-use sim_core::{DetQuat, Medium, SimId};
+use sim_core::{DetQuat, SimId};
 use sim_world::craft::{Contact, CraftBody};
+use vehicle_api::motion::first_touch;
 use vehicle_api::{HandlingStep, turned};
 
-use crate::slide::first_touch;
 use crate::unit;
 
 /// How far down the rays look, as a multiple of the height.
@@ -80,15 +80,6 @@ impl Under {
             Some(_) if craft.control.takes_off() => Contact::Free,
             Some(deck) => Contact::TouchedDown(SimId(deck)),
         }
-    }
-}
-
-/// What a vehicle touches whose repulsors or legs have ground below them. In open space, where
-/// nothing falls, a deck below a vehicle does not carry it.
-pub(crate) fn stands_on(step: &HandlingStep<'_>) -> Contact {
-    match step.medium == Medium::Vacuum && step.gravity == [0.0; 3] {
-        true => Contact::Free,
-        false => Contact::Ground,
     }
 }
 

@@ -10,12 +10,14 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
+pub(crate) use vehicle_fixtures::charts::{AWAY_M, HOME_TEXT, PRIME, begins};
+pub use vehicle_fixtures::charts::{Shown, above_halvane};
 
 use sim::action::{Goal, TravelOrder};
 use sim::probe::{Checks, check};
 use sim::{
-    Command, InGalaxy, Level, SimWorld, Snapshot, TravelStep, Universe, UniverseHead,
-    UniverseLoadPolicy, UniverseRecording, WorldConfig,
+    Command, SimWorld, Snapshot, TravelStep, Universe, UniverseHead, UniverseLoadPolicy,
+    UniverseRecording, WorldConfig,
 };
 use sim_core::campaign::files_of_area;
 use sim_core::universe::CellFrame;
@@ -30,32 +32,8 @@ use crate::traffic::{catalogs_with, skies};
 use crate::travel::{Trip, id, level_for};
 
 const HALVANE: &str = "kjk.space:system/halvane";
-const PRIME: &str = "kjk.space:body/halvane_prime";
 const GALAXY: &str = "kjk.space:galaxy/frontier";
 const HOME: &str = "probe.trade:system/home";
-
-/// The courier begins this far from the middle of the planet, in metres: 20,000 kilometres. A
-/// jump can begin there.
-const AWAY_M: [f64; 3] = [0.0, 0.0, 2.0e7];
-
-/// A system that names no galaxy, 50 light years away from Halvane.
-const HOME_TEXT: &str = r#"
-schema = 1
-
-[[records]]
-record = "probe.trade:system/home"
-[records.fields]
-name = "Home"
-galaxy_km = [212_473_000_000_000_000, -84_000_000_000_000_000, 1_100_000_000_000_000]
-stars = ["probe.trade:body/home_sun"]
-
-[[records]]
-record = "probe.trade:body/home_sun"
-[records.fields]
-name = "Home's Sun"
-kind = "star"
-radius_km = 600_000
-"#;
 
 /// The same with a mod that asks for a newer version of the generator.
 fn newer() -> String {
@@ -78,25 +56,6 @@ landings = [{ at = [-60.0, 60.0, 0.0] }]
 
 /// The cell of a mine.
 const MINE: CellId = CellId(40);
-
-fn begins() -> Result<Trip, String> {
-    Trip::in_traffic(catalogs_with(HOME_TEXT, |_| Ok(()))?, PRIME, AWAY_M)
-}
-
-/// A snapshot of a cell, the level of a new game in which it is, and where the cell is.
-pub type Shown = (Arc<Snapshot>, Level, InGalaxy);
-
-/// What a player sees who has been above Halvane Prime for two seconds, for the checks of the
-/// views.
-pub fn above_halvane() -> Result<Shown, String> {
-    let mut trip = begins()?;
-    trip.fly(Command::default(), 2.0)?;
-    let universe = &mut trip.drive.universe;
-    let cell = universe.entity_cell(trip.ship).ok_or("no ship")?;
-    let place = universe.in_galaxy(cell).ok_or("the cell is nowhere")?;
-    let snapshot = universe.cell_mut(cell).ok_or("no cell")?.snapshot();
-    Ok((Arc::new(snapshot), trip.drive.level.clone(), place))
-}
 
 /// What the ship's cell knows, and what the ship has as its charts.
 struct Known {

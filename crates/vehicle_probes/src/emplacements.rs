@@ -1,7 +1,6 @@
 //! Checks of a gun that stands on the ground and of a droid that a character steers from a
 //! distance.
 
-use collision::BoxWorld;
 use record::parse_record_toml;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
@@ -10,13 +9,13 @@ use sim_core::SimId;
 use sim_core::math::sub;
 use sim_world::craft::AttachSlot;
 use sim_world::notice::Notice;
+pub use vehicle_fixtures::emplacements::{beside, steers};
 
 use crate::guns::{Fight, put_as};
 use crate::parts::change_of;
 use crate::{Drive, checked, goes_on_from_here, ground, length, soles, vehicles};
 
 const GUN: &str = "kjk.vehicles:vehicle/gun_emplacement";
-const DROID: &str = "kjk.vehicles:vehicle/scout_droid";
 
 /// How far away from its droid a character can be, in metres.
 const RANGE_M: f32 = 80.0;
@@ -58,22 +57,6 @@ fn stands() -> Result<String, String> {
             "the gun took {lost} of {whole} points from a target 71 m away and moved by {moved} m. A loaded game is {kept}"
         ),
     )
-}
-
-/// A droid `from_m` metres ahead of the player, who does not have its seat yet.
-pub fn beside(from_m: f64) -> Result<Drive, String> {
-    let floor = BoxWorld::floor(1_000.0, 0.0, 1.0);
-    let mut drive = Drive::with(DROID, [from_m, 0.0, 1.4], false, (floor, vehicles()?))?;
-    drive.step(Command::default(), None);
-    Ok(drive)
-}
-
-/// A droid `from_m` metres ahead of the player, who has its seat.
-pub fn steers(from_m: f64) -> Result<Drive, String> {
-    let floor = BoxWorld::floor(1_000.0, 0.0, 1.0);
-    let mut drive = Drive::with(DROID, [from_m, 0.0, 1.4], false, (floor, vehicles()?))?;
-    drive.enter(0);
-    Ok(drive)
 }
 
 /// The seat that the player has, and whether the droid knows the same.

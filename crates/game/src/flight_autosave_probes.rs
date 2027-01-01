@@ -157,7 +157,7 @@ fn journey_in_the_sim() -> Result<String, String> {
     }
     let kept = Arc::new(Mutex::new(Kept::default()));
     let own = Arc::clone(&kept);
-    vehicle_probes::landing::on_a_journey(move |universe| {
+    vehicle_fixtures::landing::on_a_journey(move |universe| {
         let mut own = own.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(seen) = look(universe, PILOT) {
             let moment = own.flight.observe(seen.at, 0);
@@ -185,7 +185,7 @@ fn journey_in_the_sim() -> Result<String, String> {
 /// An autosave waits during a jump, a landing and a fight of ships, and not in a fast flight or
 /// while the engines charge.
 fn waits() -> Result<String, String> {
-    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let (mut universe, home) = vehicle_fixtures::landing::in_space()?;
     let ship = own_ship(&mut universe, PILOT).ok_or("the player is in no ship")?;
     let place = InternId::of("place");
     let mut with = |travel| {
@@ -265,7 +265,7 @@ fn waits() -> Result<String, String> {
 /// The host says where the ship is, also when it is at a dock port. During a fast flight the save
 /// has the name of the planet or of the star system there.
 fn places() -> Result<String, String> {
-    let (mut universe, home) = vehicle_probes::landing::in_space()?;
+    let (mut universe, home) = vehicle_fixtures::landing::in_space()?;
     let ship = own_ship(&mut universe, PILOT).ok_or("the player is in no ship")?;
     let mut with = |change: &dyn Fn(&mut CraftState)| {
         let cell = universe.cell_mut(home).ok_or("no cell")?;

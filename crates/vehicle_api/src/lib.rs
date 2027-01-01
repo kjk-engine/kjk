@@ -53,6 +53,7 @@ mod guidance;
 mod handling;
 mod hull;
 mod inside;
+pub mod motion;
 mod mount;
 mod object;
 mod on_parts;

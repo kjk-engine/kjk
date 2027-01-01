@@ -118,21 +118,6 @@ fn beside_a_bike(by: &str) -> Result<Drive, String> {
     Ok(drive)
 }
 
-impl Drive {
-    /// Tries the seat `nth`. The answer is the seat in which the player sits right after that
-    /// tick, and what the player heard.
-    fn tries(&mut self, nth: u8) -> Result<(Option<u8>, Vec<Notice>), String> {
-        self.notices();
-        let (vehicle, seat) = (self.craft, nth);
-        let enter = Action::EnterSeat { vehicle, seat };
-        self.step(Command::default(), Some(enter));
-        let sits = self.seat()?;
-        let heard = self.notices();
-        self.finishes();
-        Ok((sits, heard))
-    }
-}
-
 /// A script unlocks the seat of a bike and locks it again. A saved game keeps that.
 fn locks() -> Result<String, String> {
     let mut drive = beside_a_bike(GUARDED)?;

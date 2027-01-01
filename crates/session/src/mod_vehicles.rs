@@ -126,8 +126,8 @@ mod handling {
     use sim_core::Medium;
     use sim_core::math::{Vec3, add as plus};
     use sim_world::craft::{CraftBody, CraftStats, Load, RigidState, vehicle_buttons};
+    use vehicle_api::motion::{Push, push};
     use vehicle_api::{HandlingModel, HandlingStep, ModelKey, Surroundings, VehicleDef};
-    use vehicle_handling::outside::{Push, push};
     use wasm_host::GuestPool;
 
     use crate::mod_plugins::kept;

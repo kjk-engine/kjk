@@ -14,6 +14,7 @@ use std::process::ExitCode;
 use vehicle_probes::alone::{Campaign, Setup, measure};
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let given = |nth: usize| std::env::args().nth(nth).map(|text| text.parse::<u8>());
     let (Ok(seconds), Ok(players)) = (given(1).transpose(), given(2).transpose()) else {
         eprintln!("usage: alone [SECONDS] [PLAYERS]");

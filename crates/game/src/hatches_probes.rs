@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bevy::math::{DVec3, Quat, Vec2, Vec3};
 use sim::probe::{Checks, check};
-use vehicle_probes::hatches::{InPod, at_the_port};
+use vehicle_fixtures::hatches::{InPod, at_the_port};
 
 use super::{Hatch, Open, Turning};
 use crate::doorways::SeenDoorways;

@@ -345,7 +345,7 @@ pub mod probes {
 
     /// The outsides of the ships are about as large as their hulls, which are what shots meet.
     fn fits() -> Result<String, String> {
-        let games = vehicle_probes::of_both_games()?;
+        let games = vehicle_fixtures::of_both_games()?;
         let (mut ships, mut largest) = (BTreeMap::new(), (0.0_f32, String::new()));
         let all = games.iter().flat_map(|catalog| catalog.vehicles());
         for vehicle in all.filter(|own| !own.record.outside.is_empty()) {

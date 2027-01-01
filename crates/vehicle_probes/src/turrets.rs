@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+pub(crate) use vehicle_fixtures::turrets::FREIGHTER;
 
 use collision::{BoxWorld, Solid};
 use record::parse_record_toml;
@@ -31,7 +32,6 @@ use crate::{
     vehicles,
 };
 
-pub(crate) const FREIGHTER: &str = "kjk.vehicles:vehicle/freighter";
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
 const GUNSHIP: &str = "kjk.vehicles:loadout/freighter_gunship";
 const FRIGATE: &str = "kjk.vehicles:vehicle/frigate";

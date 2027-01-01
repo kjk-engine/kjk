@@ -122,7 +122,7 @@ pub mod probes {
     use std::sync::Arc;
 
     use sim::probe::{Checks, check};
-    use vehicle_probes::Drive;
+    use vehicle_fixtures::Drive;
 
     use super::{Felt, HARD_HIT, Hull, LEAST, MOST, SimId, Snapshot, hull_around};
 

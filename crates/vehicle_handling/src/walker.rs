@@ -7,11 +7,11 @@
 
 use sim_core::math::{add, dot, fmax, fmin, scale};
 use sim_world::craft::{Contact, CraftBody, CraftStats, Load};
+use vehicle_api::motion::{slide, stands_on};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, Moving, VehicleDef, turned};
 
 use crate::drive::{Pushes, Throttle, falling};
-use crate::ground::{lean, stands_on, under};
-use crate::slide::slide;
+use crate::ground::{lean, under};
 use crate::{FULL_ROTATE, RADIANS, across, unit};
 
 /// Vehicles that walk on legs: `model = "walker"`.

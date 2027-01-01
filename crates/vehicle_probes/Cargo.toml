@@ -35,6 +35,7 @@ toml_edit = { version = "0.25", default-features = false, features = ["parse", "
 ui = { workspace = true, optional = true }
 universe_host = { workspace = true, features = ["probes"] }
 vehicle_api.workspace = true
+vehicle_fixtures.workspace = true
 faction_builtin.workspace = true
 vehicle_builtin.workspace = true
 vehicle_handling.workspace = true

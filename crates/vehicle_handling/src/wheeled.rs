@@ -8,13 +8,13 @@
 
 use sim_core::math::{Vec3, add, cross, dot, fclamp, fmax, fmin, scale};
 use sim_world::craft::{Contact, CraftBody, CraftStats, Load, RigidState};
+use vehicle_api::motion::slide;
 use vehicle_api::{
     HandlingModel, HandlingStep, MAX_WHEELS, ModelKey, Moving, VehicleDef, WheelDef,
 };
 
 use crate::drive::{Pushes, Throttle, falling};
 use crate::ground::lean;
-use crate::slide::slide;
 use crate::{FULL_ROTATE, RADIANS, across, toward, unit};
 
 /// Vehicles with wheels or tracks: `model = "wheeled"`.

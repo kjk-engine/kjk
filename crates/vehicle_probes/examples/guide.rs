@@ -5,6 +5,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let mut passed = true;
     for (name, result) in vehicle_probes::guide::probes() {
         let (word, said) = match &result {

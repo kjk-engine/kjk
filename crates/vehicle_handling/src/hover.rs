@@ -7,10 +7,10 @@
 
 use sim_core::math::{add, cross, dot, fclamp, fmax, fmin, scale};
 use sim_world::craft::{Contact, CraftBody, CraftStats, Load, vehicle_buttons};
+use vehicle_api::motion::{slide, stands_on};
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, VehicleDef};
 
-use crate::ground::{lean, stands_on, under};
-use crate::slide::slide;
+use crate::ground::{lean, under};
 use crate::{FULL_ROTATE, FULL_TRANSLATE, RADIANS, across, toward, unit};
 
 /// Vehicles that float over the ground: `model = "hover"`.

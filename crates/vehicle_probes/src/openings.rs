@@ -6,8 +6,8 @@
 use collision::UNIT;
 use sim::probe::{Checks, check};
 use sim::{Opening, Universe, opening, shut_opening};
-use sim_core::CellId;
 use sim_core::math::{Vec3, length, sub};
+pub(crate) use vehicle_fixtures::openings::{axes, middle, seen};
 
 use crate::docks::{ABOARD, FLOOR_M, INSIDE, Voyage};
 use crate::ports::{AIRLOCK_AT, HALL};
@@ -16,24 +16,6 @@ use crate::travel::Trip;
 
 /// How far two places of the same point may be apart, in metres.
 const SAME_M: f32 = 0.002;
-
-/// The openings that somebody in `cell` sees.
-pub(crate) fn seen(universe: &Universe, cell: CellId) -> Vec<Opening> {
-    let frames = universe.frames();
-    (universe.portals().iter())
-        .filter_map(|portal| opening(portal, frames, cell))
-        .collect()
-}
-
-/// The directions of an opening: through it, to its side and up.
-pub(crate) fn axes(opening: &Opening) -> [Vec3; 3] {
-    [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|axis| opening.at.turn(axis))
-}
-
-/// The middle of an opening, in metres.
-pub(crate) fn middle(opening: &Opening) -> Vec3 {
-    opening.at.apply_metres([0.0; 3])
-}
 
 fn apart(a: Vec3, b: Vec3) -> f32 {
     length(sub(a, b))

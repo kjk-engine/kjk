@@ -1007,7 +1007,7 @@ unit = "m/s²"
 range = [10.0, 10000.0]
 summary = "A handling model of a mod can change the speed of a vehicle by at most {vehicles.limits.push_m_s2} in a second. A stronger push is cut down to this. The gravity comes on top."
 source = "ours"
-see = "vehicle_handling::outside::push"
+see = "vehicle_api::motion::push"
 
 [limits.spin_deg_s]
 name = "Fastest Turn of a Mod's Model"
@@ -1016,7 +1016,7 @@ unit = "deg/s"
 range = [90.0, 3600.0]
 summary = "A handling model of a mod can turn a vehicle by at most {vehicles.limits.spin_deg_s} in a second."
 source = "ours"
-see = "vehicle_handling::outside::push"
+see = "vehicle_api::motion::push"
 
 [orders]
 title = "Vehicles of Mods"

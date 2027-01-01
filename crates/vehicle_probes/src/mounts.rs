@@ -20,7 +20,7 @@ use sim_core::SimId;
 use sim_world::craft::vehicle_buttons;
 use sim_world::notice::Notice;
 use std::sync::Arc;
-use vehicle_api::{Riding, VehicleCatalog};
+use vehicle_api::VehicleCatalog;
 
 use super::*;
 
@@ -197,17 +197,6 @@ fn parts_of(drive: &mut Drive) -> Result<Vec<(InternId, InternId, u64)>, String>
     Ok((systems.parts.iter())
         .map(|part| (part.hardpoint, part.part, part.instance.0))
         .collect())
-}
-
-impl Drive {
-    fn pace(&mut self) -> Result<f32, String> {
-        let body = self.body()?.body;
-        Ok(length([body.vel[0], body.vel[1], 0.0]))
-    }
-
-    fn breath(&mut self) -> Result<Riding, String> {
-        Ok(Riding::read(&self.body()?.model))
-    }
 }
 
 fn sits_on_its_back() -> Result<String, String> {

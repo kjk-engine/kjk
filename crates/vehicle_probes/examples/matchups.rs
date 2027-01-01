@@ -193,6 +193,7 @@ fn show() -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     match show() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

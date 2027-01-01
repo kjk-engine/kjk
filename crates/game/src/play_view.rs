@@ -5387,7 +5387,7 @@ fn aim_framing() -> Result<String, String> {
 pub(crate) fn camera_at_a_hull() -> Result<String, String> {
     const BESIDE_M: f32 = 1.0;
     const BEHIND_M: f32 = 4.0;
-    let mut drive = vehicle_probes::Drive::flying()?;
+    let mut drive = vehicle_fixtures::Drive::flying()?;
     let body = drive.body()?;
     let catalog = drive.level().vehicles();
     let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;

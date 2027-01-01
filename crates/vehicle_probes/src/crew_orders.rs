@@ -8,23 +8,14 @@ use sim::probe::{Checks, check};
 use sim::{Command, TickInput};
 use sim_core::{InternId, SimId};
 use sim_world::craft::Order;
+pub use vehicle_fixtures::crew_orders::at_the_station;
+pub(crate) use vehicle_fixtures::crew_orders::{JOINS, crew, two_in_a_courier};
 
 use crate::docks::{ABOARD, GAP_M, Voyage};
 use crate::guns::{Fight, put_as};
 use crate::scripts::{floor, level, walker};
 use crate::squads::{ally, member, pilot};
-use crate::{BIKE, CELL, Drive, PLAYER, TICKS_A_SECOND, goes_on_from_here, ground, vehicles};
-
-/// One player and one companion, who is the creature `probe_walker` of the level.
-const JOINS: &str = r#"
-    object oWalker = GetObjectByTag("probe_walker");
-    AddAvailableNPCByObject(0, oWalker);
-    AddPartyMember(0, oWalker);
-    Thing("walker", oWalker);
-"#;
-
-/// The party gets 10,000 credits. The companion is a member of it by then.
-const RICH: &str = r#"    GiveGoldToCreature(GetObjectByTag("probe_walker"), 10000);"#;
+use crate::{BIKE, CELL, Drive, PLAYER, goes_on_from_here, ground, vehicles};
 
 /// A drive on the ground, with a companion `at` metres from the player. The vehicle `class`
 /// stands at `place`.
@@ -40,39 +31,6 @@ fn with_companion(
     drive.run(Command::default(), 0.2);
     let who = drive.thing("walker");
     Ok((drive, who))
-}
-
-impl Drive {
-    /// What the player hears after the order.
-    pub(crate) fn tells(&mut self, order: CraftOrder) -> Vec<Notice> {
-        self.notices();
-        self.step(Command::default(), Some(Action::OrderCraft(order)));
-        self.notices()
-    }
-
-    /// Who sits in each seat of the vehicle.
-    fn in_seats(&mut self) -> Result<Vec<Option<SimId>>, String> {
-        let seats = self.state()?.seats.ok_or("no seats")?;
-        Ok(seats.0.iter().map(|seat| seat.occupant).collect())
-    }
-
-    /// Runs until the companion sits in the seat `nth`, for 15 seconds at most. Returns how many
-    /// seconds that took.
-    fn waits_for(&mut self, who: SimId, nth: usize) -> Result<f32, String> {
-        let start = self.tick;
-        while self.in_seats()?[nth] != Some(who) {
-            if self.tick > start + 15 * TICKS_A_SECOND {
-                return Err("the companion does not come".into());
-            }
-            self.step(Command::default(), None);
-        }
-        Ok((self.tick - start) as f32 / TICKS_A_SECOND as f32)
-    }
-}
-
-fn crew(who: SimId, seat: Option<&str>) -> CraftOrder {
-    let seat = seat.map(InternId::of);
-    CraftOrder::Crew { who, seat }
 }
 
 /// A companion walks to the bike and sits down behind the player. The companion gets off when
@@ -429,27 +387,6 @@ fn workshop_on_the_ground() -> Result<String, String> {
     )
 }
 
-/// A player in a courier close to a station with a workshop, and the companion who sits beside
-/// the player.
-fn two_in_a_courier() -> Result<(Voyage, SimId), String> {
-    let people = vec![walker([0.0, 1.0, 0.0])];
-    let level = level(
-        BoxWorld::new(),
-        vehicles()?,
-        &[("joins", JOINS), ("rich", RICH)],
-        people,
-    )?;
-    let mut voyage = Voyage::from_drive(Drive::in_level(level, true)?, GAP_M, 0.0)?;
-    let drive = &mut voyage.drive;
-    drive.script("joins")?;
-    let who = drive.thing("walker");
-    let heard = drive.tells(crew(who, Some("copilot")));
-    match heard.is_empty() {
-        true => Ok((voyage, who)),
-        false => Err(format!("the companion stays outside: {heard:?}")),
-    }
-}
-
 /// In a ship with rooms inside, a companion gets up from the seat into the room, and comes back
 /// to the seat from there. The seat of the pilot is still refused.
 fn companions_move_inside() -> Result<String, String> {
@@ -476,20 +413,6 @@ fn companions_move_inside() -> Result<String, String> {
             drive.faults()
         ),
     )
-}
-
-/// A player in a courier that is docked at a station with a workshop. A companion sits beside
-/// the player, and one ship of the player's squad waits outside. The party has 10,000 credits.
-pub fn at_the_station() -> Result<Drive, String> {
-    let (mut voyage, _) = two_in_a_courier()?;
-    voyage.dock()?;
-    let mut drive = voyage.drive;
-    drive.script("rich")?;
-    let mut fight = Fight { drive };
-    let own = fight.drive.craft;
-    member(&mut fight, [-100.0, 60.0, 0.0], 0.0, (own, 1), ally())?;
-    fight.wait(0.1);
-    Ok(fight.drive)
 }
 
 /// The key that leaves a seat.

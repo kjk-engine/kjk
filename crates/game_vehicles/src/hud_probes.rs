@@ -12,9 +12,9 @@ use sim::probe::{Checks, check};
 use sim::target::Choice;
 use sim::{Command, CraftAtPort, Presented, RuleBook, Seat, notice::Notice};
 use ui::screens::combat_options::CONTROLS_PRESET_KEY;
-use vehicle_probes::Drive;
-use vehicle_probes::docks::{GAP_M, Voyage};
-use vehicle_probes::{forced, on_foot, port_crews};
+use vehicle_fixtures::Drive;
+use vehicle_fixtures::docks::{GAP_M, Voyage};
+use vehicle_fixtures::{forced, on_foot, port_crews};
 
 use super::*;
 use crate::VehicleHudPlugin;
@@ -131,7 +131,7 @@ fn why_not() -> Result<String, String> {
 
 /// A character steers a droid from where it stands, so the line does not say that it enters it.
 fn steers_from_afar() -> Result<String, String> {
-    let mut drive = vehicle_probes::emplacements::beside(5.0)?;
+    let mut drive = vehicle_fixtures::emplacements::beside(5.0)?;
     let now = Arc::new(drive.snapshot()?);
     let mut world = World::new();
     world.insert_resource(PresentedSnapshot(Presented::shared(now), Vec::new()));
@@ -152,7 +152,7 @@ fn steers_from_afar() -> Result<String, String> {
 /// A pilot searches a wreck, and it disappears. The pilot reads what was in it, or that it was empty.
 /// When the host sent words of its own, the pilot reads only those.
 fn wreck_is_searched() -> Result<String, String> {
-    let (level, before, after) = vehicle_probes::objects::at_a_wreck()?;
+    let (level, before, after) = vehicle_fixtures::objects::at_a_wreck()?;
     let player = before.standing(Seat(0)).ok_or("there is no player")?.id;
     let reads = |credits: i32, says: Option<&str>| {
         let mut world = World::new();

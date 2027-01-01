@@ -7,11 +7,11 @@
 
 use std::sync::Arc;
 
-use sim::action::{Action, Goal, TravelOrder};
+use sim::action::{Goal, TravelOrder};
 use sim::probe::{Checks, check};
-use sim::{Command, Seat, TickInput, TravelStep, buttons};
+use sim::{Command, TravelStep, buttons};
 use sim_core::universe::CellFrame;
-use sim_core::{CellId, CraftPos, DetQuat, Medium, PartInstanceId, SimId};
+use sim_core::{CraftPos, DetQuat, Medium, PartInstanceId, SimId};
 use sim_world::craft::RigidState;
 use sim_world::travel::{Refusal, Travel};
 
@@ -58,9 +58,6 @@ const AT_MEADOW: (&str, i32) = ("probe.trade:site/meadow", 15);
 const AT_CAVE: (&str, i32) = ("probe.trade:site/cave", 20);
 const AT_FIELD: &str = "probe.trade:site/field";
 
-/// Where people stand in the area after leaving the seat of the pilot and of the copilot.
-const AT_SEATS: [[f32; 3]; 2] = [[39.4, 25.4, 0.0], [40.6, 25.4, 0.0]];
-
 /// Two players in the meadow, beside a speeder bike. `has_flights` says whether the host can load
 /// other areas, as in a campaign with flights.
 fn in_meadow(has_flights: bool) -> Result<Trip, String> {
@@ -76,74 +73,6 @@ fn in_meadow(has_flights: bool) -> Result<Trip, String> {
     trip.drive.universe.set_moves_players(has_flights);
     trip.fly(Command::default(), 1.5)?;
     Ok(trip)
-}
-
-impl Trip {
-    /// The scripts set the variable.
-    pub(crate) fn story_says(&mut self, number: i32) -> Result<(), String> {
-        self.drive.universe.change_kept(|campaign| {
-            let numbers = &mut campaign.scripts.numbers;
-            numbers.insert("where_is_it".to_string(), number);
-        });
-        self.fly(Command::default(), 1.5)
-    }
-
-    /// The couriers of the active cells, each with its cell and its journey.
-    fn couriers(&mut self) -> Vec<(SimId, CellId, Option<Travel>)> {
-        let mut found = Vec::new();
-        for cell in self.drive.universe.active_cell_ids() {
-            let Some(world) = self.drive.universe.cell_mut(cell) else {
-                continue;
-            };
-            for (ship, craft) in world.snapshot().crafts.iter() {
-                if craft.body.is_some_and(|body| body.class == id(COURIER)) {
-                    found.push((*ship, cell, craft.travel));
-                }
-            }
-        }
-        found
-    }
-
-    /// The only courier, which is moored at `site`.
-    fn moored(&mut self, site: &str) -> Result<SimId, String> {
-        match self.couriers()[..] {
-            [(ship, cell, Some(Travel::Moored(at)))] if at == id(site) && cell != MEADOW => {
-                Ok(ship)
-            }
-            ref other => Err(format!("no single ship is moored at {site}: {other:?}")),
-        }
-    }
-
-    /// Both players come into the area of the ship, as through a door of the game, and the first
-    /// one takes the seat of the pilot.
-    fn goes_aboard(&mut self, ship: SimId) -> Result<(), String> {
-        if self.drive.universe.cell(DECK).is_none() {
-            self.opens(DECK)?;
-        }
-        for (seat, at) in [PILOT, GUEST].into_iter().zip(AT_SEATS) {
-            stand_at(&mut self.drive, seat, (DECK, at))?;
-        }
-        self.fly(Command::default(), 1.5)?;
-        let mut input = TickInput::default();
-        let (vehicle, seat) = (ship, 0);
-        input.act(PILOT, Action::EnterSeat { vehicle, seat });
-        self.tick(&input)?;
-        self.fly(Command::default(), 0.5)?;
-        (self.ship, self.drive.craft) = (ship, ship);
-        self.told.clear();
-        self.is_steered()
-    }
-
-    /// The moored ship takes off from `site`.
-    fn casts_off(&mut self, site: &str) -> Result<(), String> {
-        self.goes(Goal::Launch)?;
-        self.until_told(1.0, TravelStep::Launched(id(site)))?;
-        self.until_told(10.0, TravelStep::Risen(id(DANTOOINE)))
-    }
-
-    fn home_of(&self, seat: Seat) -> Option<CellId> {
-        self.drive.universe.seat_cell(seat)
-    }
 }
 
 /// The ship is there as soon as the variable says so, and its pilot can take off and come back.

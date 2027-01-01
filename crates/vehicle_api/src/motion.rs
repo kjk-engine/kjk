@@ -1,8 +1,17 @@
-//! How the hull of a craft goes along walls and floors.
+//! How a craft moves for one tick, whatever its handling model is.
+//!
+//! [`slide`] lets the hull go along walls and floors. [`push`] is the half of a handling model
+//! that stays in kjk when the other half does not, as with the handling models of WASM mods. The
+//! model says how the craft speeds up and turns, and [`push`] moves the craft.
 
+use rules::vehicles::limits;
+use sim_core::Medium;
 use sim_core::math::{Vec3, add, dot, scale, sub};
-use sim_world::craft::RigidState;
-use vehicle_api::{HandlingStep, Touch, VehicleDef};
+use sim_world::craft::{Contact, CraftBody, RigidState};
+
+use crate::{HandlingStep, Touch, VehicleDef};
+
+const RADIANS: f32 = std::f32::consts::PI / 180.0;
 
 /// How many surfaces a craft can run along in one tick.
 const BUMPS: usize = 4;
@@ -21,7 +30,7 @@ const CLEAR: f32 = 0.001;
 /// Moves the craft with its velocity for one tick. It goes along what it runs
 /// into and loses the speed that it had against it. The answer is the fastest
 /// speed into a wall, in metres per second.
-pub(crate) fn slide(body: &mut RigidState, step: &HandlingStep<'_>) -> f32 {
+pub fn slide(body: &mut RigidState, step: &HandlingStep<'_>) -> f32 {
     let mut left = step.seconds();
     let long = dot(body.vel, body.vel).sqrt() * left;
     let room = step.vehicle.reach + long + ROOM;
@@ -59,7 +68,7 @@ fn go(body: &mut RigidState, way: Vec3) {
 }
 
 /// The first thing that any sphere of the hull meets on `way`.
-pub(crate) fn first_touch(
+pub fn first_touch(
     body: &RigidState,
     vehicle: &VehicleDef,
     step: &HandlingStep<'_>,
@@ -81,7 +90,7 @@ pub(crate) fn first_touch(
 }
 
 /// Moves the craft out of a wall that it turned into. Each sphere is moved from
-/// the middle of the craft to its place, on a way through the hull ([`vehicle_api::Bumper::over`]).
+/// the middle of the craft to its place, on a way through the hull ([`crate::Bumper::over`]).
 /// When something is in the way, the craft goes back by the rest of that way.
 ///
 /// The way can still leave the hull when a box of the hull is not joined to the others. It then
@@ -121,5 +130,62 @@ fn push_from(from: Vec3, to: Vec3, radius: f32, body: &mut RigidState, step: &Ha
     let depth = -dot(sub(place, met), touch.normal);
     if depth > 0.0 {
         go(body, scale(touch.normal, depth + CLEAR));
+    }
+}
+
+/// What a vehicle touches whose repulsors or legs have ground below them. In open space, where
+/// nothing falls, a deck below a vehicle does not carry it.
+pub fn stands_on(step: &HandlingStep<'_>) -> Contact {
+    match step.medium == Medium::Vacuum && step.gravity == [0.0; 3] {
+        true => Contact::Free,
+        false => Contact::Ground,
+    }
+}
+
+/// What a model asks for, along the axes that the craft has at the start of the tick.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Push {
+    /// How the velocity changes, in metres per second squared, without the gravity.
+    pub accel: Vec3,
+    /// How the turning changes about the three axes, in radians per second squared.
+    pub spin_accel: Vec3,
+    /// The ground carries the craft.
+    pub is_grounded: bool,
+}
+
+/// Moves `craft` for one tick. The gravity comes on top of `push`, and walls stop the craft. A
+/// number that is not finite counts as 0, and too much of anything is cut down to the limits of
+/// the rules. `flies` says which speed limit counts in air.
+pub fn push(craft: &mut CraftBody, step: &HandlingStep<'_>, push: &Push, flies: bool) {
+    let (dt, body) = (step.seconds(), &mut craft.body);
+    let accel = cut(finite(push.accel), limits::PUSH_M_S2);
+    let accel = add(body.rot.turn_f32(accel), step.gravity);
+    let most = match (step.medium, flies) {
+        (Medium::Vacuum, _) => limits::SPACE_M_S,
+        (_, true) => limits::AIR_M_S,
+        (_, false) => limits::HOVER_M_S,
+    };
+    body.vel = cut(add(body.vel, scale(accel, dt)), most);
+    let spin = add(body.spin, scale(finite(push.spin_accel), dt));
+    body.spin = cut(spin, limits::SPIN_DEG_S * RADIANS);
+    body.rot = body.rot.turned(body.spin.map(f64::from), f64::from(dt));
+    slide(body, step);
+    craft.contact = match push.is_grounded {
+        true => stands_on(step),
+        false => Contact::Free,
+    };
+}
+
+fn finite(v: Vec3) -> Vec3 {
+    v.map(|part| if part.is_finite() { part } else { 0.0 })
+}
+
+/// `v` with a length of at most `most`.
+fn cut(v: Vec3, most: f32) -> Vec3 {
+    let length = dot(v, v).sqrt();
+    if length > most {
+        scale(v, most / length)
+    } else {
+        v
     }
 }

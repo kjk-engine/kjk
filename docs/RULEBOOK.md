@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `2fe1361f552479f3`.
+Edition `e9e925d4886e3f9f`.
 
 ## Contents
 
@@ -14469,13 +14469,13 @@ A ship in space can fly up to 3000 m/s without a jump.
 
 A handling model of a mod can change the speed of a vehicle by at most 500 m/s² in a second. A stronger push is cut down to this. The gravity comes on top.
 
-<sub>Source: ours. Code: `vehicle_handling::outside::push`.</sub>
+<sub>Source: ours. Code: `vehicle_api::motion::push`.</sub>
 
 <a id="vehicles-limits-spin-deg-s"></a>**Fastest Turn of a Mod's Model** = **720 deg/s** · `vehicles.limits.spin_deg_s`
 
 A handling model of a mod can turn a vehicle by at most 720 deg/s in a second.
 
-<sub>Source: ours. Code: `vehicle_handling::outside::push`.</sub>
+<sub>Source: ours. Code: `vehicle_api::motion::push`.</sub>
 
 ### <a id="vehicles-orders"></a>Vehicles of Mods
 

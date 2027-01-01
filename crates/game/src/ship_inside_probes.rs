@@ -7,7 +7,7 @@ use bevy::math::{DVec3, Vec2};
 use net::session::client::CellPicture;
 use sim::probe::{Checks, check};
 use sim::{Presented, RigidXform};
-use vehicle_probes::ports::{AtBerth, Side, at_berth};
+use vehicle_fixtures::ports::{AtBerth, Side, at_berth};
 
 use super::add_others;
 use crate::doorway_walls::WallsBehind;

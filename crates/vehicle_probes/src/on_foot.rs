@@ -2,18 +2,17 @@
 //! characters on foot do about the vehicles near them.
 
 use std::sync::Arc;
+pub use vehicle_fixtures::on_foot::beside_a_talker;
+pub(crate) use vehicle_fixtures::on_foot::{HP, among};
 
-use record::parse_record_toml;
 use sim::combat::sheet::{Sheet, factions};
-use sim::module::{ObjectData, Placement, Repute};
-use sim::motion::AnimTable;
+use sim::module::ObjectData;
 use sim::moves::view_angles;
 use sim::probe::{Checks, check};
-use sim::{Command, Level, Universe, buttons};
+use sim::{Command, Universe, buttons};
 use sim_core::{CraftPos, InternId, SimId};
 use sim_world::craft::{CraftPilot, Order};
 use sim_world::muzzle;
-use vehicle_api::VehicleCatalog;
 
 use super::*;
 use crate::guns::{WHOLE, put, put_as};
@@ -21,69 +20,6 @@ use crate::guns::{WHOLE, put, put_as};
 const TRUCK: &str = "probe.on_foot:vehicle/truck";
 const FORTRESS: &str = "probe.on_foot:vehicle/fortress";
 const REGULAR: &str = "kjk.vehicles:pilot/regular";
-
-/// Hit points of the people in these checks. They live through every fight.
-const HP: u16 = 1_000;
-
-/// A light vehicle with a free gun, and a heavy one that no hand weapon can hurt.
-const RECORDS: &str = r#"
-schema = 1
-
-[[records]]
-record = "probe.on_foot:vehicle/truck"
-[records.fields]
-name = "Gun truck"
-mass_kg = 1400
-hull = [{ at = [0.0, 0.0, 0.2], half = [2.0, 1.0, 0.6] }]
-hull_points = 400
-armour = "light"
-tuning = { air = "kjk.vehicles:handling/speeder_hover" }
-[records.fields.seats.pilot]
-kind = "pilot"
-at = [0.9, 0.0, 0.3]
-channels = ["flight"]
-[records.fields.seats.gunner]
-order = 1
-kind = "gunner"
-at = [-0.8, 0.0, 0.5]
-channels = ["turret", "weapon.1"]
-[records.fields.hardpoints.turret]
-kinds = ["weapon"]
-size = 2
-at = [-0.8, 0.0, 1.4]
-half = [0.4, 0.4, 0.4]
-arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-10.0, 60.0], turn_deg_s = 90.0 }
-group = 1
-[records.fields.loadout]
-turret = "kjk.vehicles:part/twin_laser_turret"
-
-[[records]]
-record = "probe.on_foot:vehicle/fortress"
-[records.fields]
-name = "Fortress"
-mass_kg = 60000
-hull = [{ at = [0.0, 0.0, 0.6], half = [3.0, 2.0, 1.2] }]
-hull_points = 4000
-armour = "capital"
-tuning = { air = "kjk.vehicles:handling/speeder_hover" }
-[records.fields.seats.pilot]
-kind = "pilot"
-at = [0.9, 0.0, 0.3]
-channels = ["flight"]
-[records.fields.hardpoints.turret]
-kinds = ["weapon"]
-size = 2
-at = [0.0, 0.0, 2.2]
-half = [0.4, 0.4, 0.4]
-arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-10.0, 60.0], turn_deg_s = 90.0 }
-[records.fields.loadout]
-turret = "kjk.vehicles:part/twin_laser_turret"
-"#;
-
-fn catalog() -> Result<VehicleCatalog, String> {
-    let ours = parse_record_toml(RECORDS, "on_foot.rec.toml")?;
-    checked(&vehicle_builtin::records()?.with(&[("probe.on_foot".into(), ours)])?)
-}
 
 /// A soldier with a blaster pistol, who hits often. `armed` without it has bare hands.
 fn soldier(sheet: &mut Sheet, armed: bool) {
@@ -110,42 +46,6 @@ fn enemy(at: [f32; 3], armed: bool) -> ObjectData {
         faction,
         ..ObjectData::unknown("probe_enemy", at, 180.0)
     }
-}
-
-/// The player on level ground among `people`, with the combat of the game.
-fn among(people: Vec<ObjectData>) -> Result<Drive, String> {
-    let mut module = empty_module()?;
-    module.repute = Repute::at_war([factions::PLAYER, factions::HOSTILE_1]);
-    (module.placements).extend(people.into_iter().map(Placement::Own));
-    let library = sim::probe::library_of([], sim::inventory::Catalog::default());
-    let level = Level::new(
-        "ground",
-        Arc::new(ground()),
-        Arc::new(AnimTable::stand_in()),
-    )
-    .with_stage_plugins(combat_builtin::stage_plugins())
-    .with_module(module)
-    .with_scripts(library)
-    .with_nav(scripts::floor())
-    .with_vehicles(Arc::new(catalog()?));
-    Drive::in_level(level, false)
-}
-
-/// The player on foot with a bike to the left, and somebody at `at` whom the player can talk to.
-/// `at` is in metres, and the player looks along the first axis.
-pub fn beside_a_talker(at: [f32; 3]) -> Result<Drive, String> {
-    let faction = factions::NEUTRAL;
-    let talker = ObjectData {
-        sheet: Some(Sheet {
-            max_hp: HP,
-            faction,
-            ..Sheet::commoner()
-        }),
-        faction,
-        conversation: "probe_talk".into(),
-        ..ObjectData::unknown("probe_talker", at, 180.0)
-    };
-    among(vec![talker])?.parked(BIKE, [0.0, 2.0, 0.9], false)
 }
 
 /// Gives the cell of `universe` rules in which `share` thousandths of the people jump out of the

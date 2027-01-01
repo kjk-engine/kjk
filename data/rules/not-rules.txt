@@ -2169,6 +2169,10 @@ crates/vehicle_api/src/inside.rs THROUGH_M  # a hole for a window goes through e
 crates/vehicle_api/src/inside.rs TOUCH_M  # room for the rounding of a place, in metres
 crates/vehicle_api/src/inside.rs WAIST_M  # a check of a record for a warning: how wide somebody who stands in a room is, from the middle to the side
 crates/vehicle_api/src/inside.rs WALL_M  # record validation bounds: the thinnest and the thickest wall
+crates/vehicle_api/src/motion.rs BOUNCE  # How much of the speed into a wall comes back
+crates/vehicle_api/src/motion.rs BUMPS  # How many surfaces a craft can run along in one tick
+crates/vehicle_api/src/motion.rs CLEAR  # A little further away from a wall than the wall asks for, so that rounding never leaves the craft inside
+crates/vehicle_api/src/motion.rs ROOM  # Room around the way of a craft that has to be free as well before the craft goes without any sweep, in metres
 crates/vehicle_api/src/mount.rs FULL_ROTATE  # The largest value of [`ControlFrame::rotate`]
 crates/vehicle_api/src/mount.rs FULL_TRANSLATE  # The largest value of [`ControlFrame::translate`]
 crates/vehicle_api/src/mount.rs HELD_BACK_M_S  # How much slower than it wants to be a creature can go before it gives up its speed, in metres per second. Something is in its way then
@@ -2305,10 +2309,6 @@ crates/vehicle_handling/src/rail.rs SIDE_RESPONSE  # model key index in KEYS tab
 crates/vehicle_handling/src/rail.rs SIDE_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/rail.rs TOP_SPEED  # model key index in KEYS table
 crates/vehicle_handling/src/rail.rs TURNS  # How quickly the vehicle turns the way that the path does, in shares of the way in a second
-crates/vehicle_handling/src/slide.rs BOUNCE  # How much of the speed into a wall comes back
-crates/vehicle_handling/src/slide.rs BUMPS  # How many surfaces a craft can run along in one tick
-crates/vehicle_handling/src/slide.rs CLEAR  # A little further away from a wall than the wall asks for, so that rounding never leaves the craft inside
-crates/vehicle_handling/src/slide.rs ROOM  # Room around the way of a craft that has to be free as well before the craft goes without any sweep, in metres
 crates/vehicle_handling/src/space.rs ACCEL  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs ASSIST  # model key index in KEYS table
 crates/vehicle_handling/src/space.rs ASSISTS  # The words of the field `assist`

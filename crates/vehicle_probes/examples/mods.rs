@@ -16,6 +16,7 @@ use std::process::ExitCode;
 use vehicle_probes::mods;
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let Some(folder) = std::env::args_os().nth(1).map(PathBuf::from) else {
         eprintln!("the folder with the modules is missing");
         return ExitCode::FAILURE;

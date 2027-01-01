@@ -7,7 +7,8 @@ use std::process::ExitCode;
 /// A group's name and what runs it.
 type Group = (&'static str, fn() -> sim::probe::Checks);
 
-/// The groups, in slice order.
+/// The groups, in slice order. The checks of vehicles and space that need neither the game nor its
+/// files are in `vehicle_probes::groups`.
 const GROUPS: &[Group] = &[
     ("containers", ::sim_probes::containers::probes),
     ("drivers", ::sim_probes::drivers::probes),
@@ -282,89 +283,9 @@ const GROUPS: &[Group] = &[
     ("hitmarkers", game_action_hud::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),
     ("airlock", ::sim_probes::airlock_probes::probes),
-    ("seats", vehicle_probes::seats),
-    ("hover", vehicle_probes::hover),
-    ("wheels and legs", vehicle_probes::rolling::probes),
-    ("mounts", vehicle_probes::mounts::probes),
-    ("run over", vehicle_probes::run_over::probes),
-    ("people and vehicles", vehicle_probes::on_foot::probes),
-    ("vehicle orders", vehicle_probes::crew_orders::probes),
     ("dunes", || {
         vehicle_probes::dunes::probes(&kjk_game::discover())
     }),
-    ("ships", vehicle_probes::ships),
-    ("ships in air", vehicle_probes::air::probes),
-    ("docks", vehicle_probes::docks::probes),
-    ("baked shapes", vehicle_probes::baked::probes),
-    ("fair hits", vehicle_probes::fair::probes),
-    ("shields and armour", vehicle_probes::shields::probes),
-    ("vehicle events", vehicle_probes::news::probes),
-    ("part functions", vehicle_probes::hooks::probes),
-    ("vehicles of mods", vehicle_probes::orders::probes),
-    ("space objects", vehicle_probes::objects::probes),
-    ("tow lines", vehicle_probes::tows::probes),
-    ("components of mods", vehicle_probes::components::probes),
-    ("seats and ports of factions", vehicle_probes::members::probes),
-    ("locked seats", vehicle_probes::locks::probes),
-    ("scripts and vehicles", vehicle_probes::scripts::probes),
-    ("mods and AI pilots", vehicle_probes::plans::probes),
-    ("mods and space", vehicle_probes::providers::probes),
-    ("sensors", vehicle_probes::sensors::probes),
-    ("missiles", vehicle_probes::missiles::probes),
-    ("parts and power", vehicle_probes::parts::probes),
-    ("vehicle editor", vehicle_probes::editor::probes),
-    ("limits of records", vehicle_probes::limits::probes),
-    ("voyage", vehicle_probes::voyage::probes),
-    ("space cells", vehicle_probes::regions::probes),
-    ("a crew in a fight", vehicle_probes::hawk::probes),
-    ("docking as a group", vehicle_probes::boarding::probes),
-    ("six pilots", vehicle_probes::squadron::probes),
-    ("far ships", vehicle_probes::far_ships::probes),
-    ("unknown ships", vehicle_probes::unknown_ships::probes),
-    ("hosts of unknown ships", vehicle_probes::unknown_ships::host_probes),
-    ("rooms in ships", vehicle_probes::rooms::probes),
-    ("vehicle guns", vehicle_probes::guns::probes),
-    ("vehicle pilots", vehicle_probes::pilots::probes),
-    ("choices of pilots", vehicle_probes::choices::probes),
-    ("simple detail", vehicle_probes::detail::probes),
-    ("quick fights", vehicle_probes::matchups::probes),
-    ("large battles", vehicle_probes::large_battles::probes),
-    ("engine parts", vehicle_probes::engine_parts::probes),
-    ("turrets", vehicle_probes::turrets::probes),
-    (
-        "fixed guns and droids",
-        vehicle_probes::emplacements::probes,
-    ),
-    ("crews and repairs", vehicle_probes::repairs::probes),
-    ("helm", vehicle_probes::helm::probes),
-    ("travel", vehicle_probes::travel::probes),
-    ("landing", vehicle_probes::landing::probes),
-    ("duels between ships", vehicle_probes::duels::probes),
-    ("decks", vehicle_probes::decks::probes),
-    ("ramps", vehicle_probes::ramps::probes),
-    ("ports into areas", vehicle_probes::ports::probes),
-    ("areas inside of ships", vehicle_probes::ship_areas::probes),
-    ("ships of the story", vehicle_probes::story_ships::probes),
-    ("forced docks", vehicle_probes::forced::probes),
-    ("escape pods", vehicle_probes::pods::probes),
-    ("a raid", vehicle_probes::raid::probes),
-    ("ships that are taken", vehicle_probes::captures::probes),
-    ("six travellers", vehicle_probes::travellers::probes),
-    ("two universes", vehicle_probes::handoffs::probes),
-    ("money between universes", vehicle_probes::purses::probes),
-    ("jumps between servers", vehicle_probes::journeys::probes),
-    ("new players", vehicle_probes::newcomers::probes),
-    ("sleeping players", vehicle_probes::guests::probes),
-    ("saved universes", vehicle_probes::storage::probes),
-    ("traffic", vehicle_probes::traffic::probes),
-    (
-        "traffic near a player",
-        vehicle_probes::traffic::near_probes,
-    ),
-    ("raids near a player", vehicle_probes::traffic::war_probes),
-    ("points of interest", vehicle_probes::places::probes),
-    ("squads", vehicle_probes::squads::probes),
-    ("ship fights", vehicle_probes::encounters::probes),
     ("vehicle keys", kjk_game::vehicle_use::probes),
     ("ports of pods", kjk_game::hatches::probes),
     ("ships outside of windows", kjk_game::ship_inside::probes::probes),
@@ -388,10 +309,6 @@ const GROUPS: &[Group] = &[
     ("space pictures", crate::space_pictures::probes::probes),
     ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
     ("joystick", kjk_game::joystick::probes),
-    ("vehicle network", vehicle_probes::network::probes),
-    ("vehicle crew", vehicle_probes::crew::probes),
-    ("star systems", vehicle_probes::systems::probes),
-    ("generated systems", vehicle_probes::charts::probes),
     ("planets of the games", crate::space_probes::probes),
     ("stage in space", crate::space_probes::stages),
     ("landing places of the games", crate::space_probes::landings),
@@ -758,16 +675,21 @@ fn speeds() -> sim::probe::Checks {
     )
 }
 
-/// The groups that look for something and check nothing. They run only when `only` names them.
-const TOOLS: [&str; 1] = ["free landing places"];
+/// The groups that run only when `only` names them: the drives over the dunes of both games, and a
+/// search that checks nothing.
+const ONLY_NAMED: [&str; 2] = ["dunes", "free landing places"];
 
-/// Runs every group, or with `only` the groups and cases it names
-/// (comma-separated); fails if any check fails, or if a name is the name
-/// of no group and no case. With `needs_games` a skipped check fails too.
+/// Runs every group of [`GROUPS`], or with `only` the groups and cases it
+/// names (comma-separated); fails if any check fails, or if a name is the
+/// name of no group and no case. With `needs_games` a skipped check fails too.
+///
+/// The groups of `vehicle_probes` take longer than all others together, and
+/// the program `vehicles` runs them. Here they run only when `only` names one
+/// of them, or a case that no other group has.
 pub fn probes(only: Option<&str>, needs_games: bool) -> ExitCode {
     // The game's groups, then those of the rendering systems in crates of
     // their own that the program installed (`SystemCrate::probes`).
-    let groups: Vec<&Group> = GROUPS
+    let own: Vec<&Group> = GROUPS
         .iter()
         .chain(
             kjk_game::systems::installed()
@@ -775,6 +697,10 @@ pub fn probes(only: Option<&str>, needs_games: bool) -> ExitCode {
                 .flat_map(|system| system.probes),
         )
         .collect();
+    let of_vehicles = (vehicle_probes::groups::GROUPS.iter())
+        .filter(|(name, _)| own.iter().all(|(group, _)| group != name));
+    let first_of_vehicles = own.len();
+    let groups: Vec<&Group> = own.iter().copied().chain(of_vehicles).collect();
     let wanted: Option<Vec<&str>> = only.map(|only| only.split(',').map(str::trim).collect());
     let picked = |name: &str| wanted.as_ref().is_none_or(|wanted| wanted.contains(&name));
     let groups_only = wanted.as_ref().is_some_and(|wanted| {
@@ -786,9 +712,14 @@ pub fn probes(only: Option<&str>, needs_games: bool) -> ExitCode {
     let mut failed = 0;
     let mut facts = Vec::new();
     let mut ran = std::collections::BTreeSet::new();
-    for (group, run) in groups {
+    for (nth, (group, run)) in groups.into_iter().enumerate() {
         let whole = picked(group);
-        if groups_only && !whole || wanted.is_none() && TOOLS.contains(group) {
+        let is_found = |wanted: &Vec<&str>| wanted.iter().all(|name| ran.contains(name));
+        let only_named = ONLY_NAMED.contains(group) || nth >= first_of_vehicles;
+        let is_named = whole && wanted.is_some();
+        if groups_only && !whole
+            || only_named && !is_named && wanted.as_ref().is_none_or(is_found)
+        {
             continue;
         }
         let cases: Vec<_> = run()
@@ -822,6 +753,11 @@ pub fn probes(only: Option<&str>, needs_games: bool) -> ExitCode {
         failed += 1;
     }
     outln!("sim probes: {} checks, {failed} failed", facts.len());
+    if wanted.is_none() {
+        outln!(
+            "The checks of vehicles and space did not run. This command runs them: cargo run --release -p vehicle_probes --example vehicles"
+        );
+    }
     crate::run_files::write_facts(serde_json::json!({
         "verb": "sim probes", "checks": facts, "failed": failed,
     }));

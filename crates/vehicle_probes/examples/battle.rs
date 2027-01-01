@@ -21,6 +21,7 @@ const MOST_SLOW_MS: f64 = 7.0;
 const FEW: i32 = 64;
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let number = |nth: usize, default: u32| {
         let given = std::env::args().nth(nth);
         given.map_or(Some(default), |text| text.parse().ok())

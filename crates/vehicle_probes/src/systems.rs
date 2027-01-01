@@ -3,6 +3,11 @@
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
+pub use vehicle_fixtures::systems::kotor;
+pub(crate) use vehicle_fixtures::systems::{
+    FAR, FRONTIER, FrontierV2, SECTORS, SEED, catalog, far, galaxy, grown, id, plugins,
+    with_vehicles_of,
+};
 
 use record::{ContentRecords, list_problems, parse_record_toml};
 use serde_json::Value;
@@ -11,11 +16,10 @@ use sim::probe::{Checks, check};
 use sim_core::InternId;
 use sim_world::engine::EngineBuilder;
 use space_api::{
-    GeneratedGalaxies, GeneratedRecord, ShownText, SpaceEngine, SpacePlugins, SystemGenerator,
-    UniverseCatalog, sector_of,
+    GeneratedGalaxies, GeneratedRecord, ShownText, SpaceEngine, SystemGenerator, UniverseCatalog,
+    sector_of,
 };
 use space_builtin::FrontierV1;
-use vehicle_api::VehicleCatalog;
 
 use crate::vehicles;
 
@@ -24,15 +28,9 @@ const SUN: &str = "kjk.space:body/halvane_sun";
 const PRIME: &str = "kjk.space:body/halvane_prime";
 const MOON: &str = "kjk.space:body/orsk";
 const STATION: &str = "kjk.space:station/halvane_waystation";
-const FRONTIER: &str = "kjk.space:frontier";
-const FAR: &str = "probe:galaxy/far";
 
 const DAY_MS: u64 = 86_400_000;
 const MM_PER_KM: i64 = 1_000_000;
-
-/// Which seed and which sectors the checks of the generator use.
-const SEED: u32 = 77;
-const SECTORS: [[i32; 3]; 5] = [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, -4, 1], [12, 7, -3]];
 
 /// The hash of what the first version of the generator writes for [`SECTORS`]. It
 /// never changes, because old saves depend on it.
@@ -249,41 +247,8 @@ pub fn probes() -> Checks {
     ]
 }
 
-/// The star systems of KOTOR beside those of kjk.
-pub fn kotor() -> Result<UniverseCatalog, String> {
-    let mut records = space_builtin::records()?;
-    records.add(space_kotor::records(vfs::Game::Kotor1)?)?;
-    catalog(&records)
-}
-
-fn catalog(records: &ContentRecords) -> Result<UniverseCatalog, String> {
-    grown(records, &plugins()?, &GeneratedGalaxies::default())
-}
-
-/// The vehicles of kjk with those of `records`, such as the hulls of stations.
-fn with_vehicles_of(records: &ContentRecords) -> Result<VehicleCatalog, String> {
-    let mut all = vehicle_builtin::records()?;
-    all.add(records.clone())?;
-    crate::checked(&all)
-}
-
-/// The star systems of `records` with those that `plugins` make for a game that
-/// keeps `kept`.
-fn grown(
-    records: &ContentRecords,
-    plugins: &SpacePlugins,
-    kept: &GeneratedGalaxies,
-) -> Result<UniverseCatalog, String> {
-    space_builtin::catalog(records, &with_vehicles_of(records)?, plugins, kept)
-        .map_err(|problems| list_problems(&problems))
-}
-
 fn own() -> Result<UniverseCatalog, String> {
     catalog(&space_builtin::records()?)
-}
-
-fn id(name: &str) -> InternId {
-    InternId::of(name)
 }
 
 fn away_mm(a: [i64; 3], b: [i64; 3]) -> f64 {
@@ -712,26 +677,6 @@ fn wrong() -> Result<String, String> {
     ))
 }
 
-fn plugins() -> Result<SpacePlugins, String> {
-    let mut engine = EngineBuilder::new();
-    space_builtin::register(&mut engine).map_err(|error| error.to_string())?;
-    engine
-        .system_generator(FrontierV2)
-        .map_err(|error| error.to_string())?;
-    Ok(SpacePlugins::of(&engine.build()))
-}
-
-/// The records of kjk with a mod's galaxy. The mod asks for the generator's version
-/// `version`.
-fn far(version: u32) -> Result<ContentRecords, String> {
-    let text = format!(
-        "schema = 1\nrecord = \"{FAR}\"\n[fields]\nname = \"Far\"\ngenerator = \"{FRONTIER}\"\n\
-         generator_version = {version}\nseed = {SEED}\n"
-    );
-    let patches = parse_record_toml(&text, "far.rec.toml").map_err(|error| error.to_string())?;
-    space_builtin::records()?.with(&[("probe".into(), patches)])
-}
-
 /// What a game keeps when it began with the galaxies of `universe` and somebody was
 /// in [`SECTORS`].
 fn visited(universe: &UniverseCatalog) -> GeneratedGalaxies {
@@ -742,13 +687,6 @@ fn visited(universe: &UniverseCatalog) -> GeneratedGalaxies {
     kept.made_by
         .extend(made_by.map(|(name, made_by)| (name.to_string(), made_by)));
     kept
-}
-
-/// What a galaxy with this generator has in [`SECTORS`].
-fn galaxy(generator: &dyn SystemGenerator, seed: u32) -> Vec<GeneratedRecord> {
-    (SECTORS.iter())
-        .flat_map(|sector| generator.sector(FAR, seed, *sector))
-        .collect()
 }
 
 /// The hash of `records`. The fields of a table go in by their names, because
@@ -825,23 +763,6 @@ fn generated() -> Result<String, String> {
         "{counts:?} systems in {} sectors, with {places} stars, planets, moons and stations",
         SECTORS.len()
     ))
-}
-
-/// A better generator that a later version of kjk could have.
-pub(crate) struct FrontierV2;
-
-impl SystemGenerator for FrontierV2 {
-    fn id(&self) -> &'static str {
-        FRONTIER
-    }
-
-    fn version(&self) -> u32 {
-        2
-    }
-
-    fn sector(&self, galaxy: &str, seed: u32, sector: [i32; 3]) -> Vec<GeneratedRecord> {
-        FrontierV1.sector(galaxy, seed ^ 0x55, sector)
-    }
 }
 
 /// The first version of the generator still writes what it wrote when kjk was

@@ -5,6 +5,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let only: Vec<String> = std::env::args().skip(1).collect();
     let mut passed = true;
     for (name, result) in vehicle_probes::projects::probes(&only) {

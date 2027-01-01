@@ -2,7 +2,7 @@
 //! front of the ship, and each ship has its own ones.
 
 use sim::probe::{Checks, check};
-use vehicle_probes::Drive;
+use vehicle_fixtures::Drive;
 
 use super::*;
 use crate::scene::CellRenderState;

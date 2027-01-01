@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use vehicle_probes::parallel::{JUDGED_CELLS, JUDGED_PROCESSORS, LEAST_GAIN, compare};
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let number = |nth: usize, default: u64| {
         let given = std::env::args().nth(nth);
         given.map_or(Some(default), |text| text.parse().ok())

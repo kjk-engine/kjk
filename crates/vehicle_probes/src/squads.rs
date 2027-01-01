@@ -9,53 +9,14 @@ use sim::probe::{Checks, check};
 use sim_core::math::sub;
 use sim_core::{InternId, SimId};
 use sim_world::combat::sheet::factions;
-use sim_world::craft::{CraftPilot, Order, RigidState, Wing};
+use sim_world::craft::{CraftPilot, Order, RigidState};
+pub(crate) use vehicle_fixtures::squads::{ARROWHEAD, REGULAR, ally, member, pilot};
 
-use crate::guns::{Fight, WHOLE, put};
+use crate::guns::Fight;
 use crate::{COURIER, TICKS_A_SECOND, length};
-
-const REGULAR: &str = "kjk.vehicles:pilot/regular";
-const ARROWHEAD: &str = "kjk.vehicles:formation/arrowhead";
-
-/// A courier of a squad with an AI pilot, `at` metres from the player's ship.
-pub(crate) fn member(
-    fight: &mut Fight,
-    at: [f32; 3],
-    yaw: f32,
-    (leader, slot): (SimId, u8),
-    pilot: CraftPilot,
-) -> Result<SimId, String> {
-    let middle = fight.middle()?;
-    let at = std::array::from_fn(|axis| middle[axis] + at[axis]);
-    let wing = (slot > 0).then(|| Wing {
-        leader,
-        slot,
-        formation: InternId::of(ARROWHEAD),
-    });
-    let pilot = CraftPilot { wing, ..pilot };
-    put(
-        &mut fight.drive,
-        COURIER,
-        at,
-        (yaw, [0.0; 3]),
-        (WHOLE, Some(pilot)),
-    )
-}
-
-pub(crate) fn ally() -> CraftPilot {
-    CraftPilot {
-        party: true,
-        ..CraftPilot::new(InternId::of(REGULAR), factions::NEUTRAL)
-    }
-}
 
 fn enemy() -> CraftPilot {
     CraftPilot::new(InternId::of(REGULAR), factions::HOSTILE_1)
-}
-
-pub(crate) fn pilot(fight: &mut Fight, craft: SimId) -> Result<CraftPilot, String> {
-    let state = fight.drive.universe.craft(craft).ok_or("a ship is gone")?;
-    state.pilot.ok_or("a ship has no pilot".into())
 }
 
 fn body(fight: &mut Fight, craft: SimId) -> Result<RigidState, String> {

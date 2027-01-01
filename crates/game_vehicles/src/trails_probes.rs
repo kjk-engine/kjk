@@ -2,7 +2,7 @@
 
 use sim::probe::{Checks, check};
 use sim::{Medium, PartInstanceId};
-use vehicle_probes::Drive;
+use vehicle_fixtures::Drive;
 
 use super::*;
 
@@ -33,7 +33,7 @@ booster = "probe.trails:part/red"
 /// A mod puts another engine into a bike that flies. The view then needs another copy of an effect
 /// model, and the copy of the old model is not needed any more.
 fn changed_in_flight() -> Result<String, String> {
-    let catalog = vehicle_probes::with_a_mod("probe.trails", ENGINES)?;
+    let catalog = vehicle_fixtures::with_a_mod("probe.trails", ENGINES)?;
     let class = Drive::bike()?.body()?.class;
     let bike = catalog.vehicle(class).ok_or("there is no bike")?;
     let stands = sim::craft::RigidState::default();

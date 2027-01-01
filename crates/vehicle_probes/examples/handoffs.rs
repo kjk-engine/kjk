@@ -7,6 +7,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let wanted = std::env::args().nth(1).and_then(|many| many.parse().ok());
     let has_books = std::env::args()
         .nth(2)

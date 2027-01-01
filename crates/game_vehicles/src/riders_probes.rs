@@ -9,7 +9,7 @@ use kjk_game::limbs::probes::Body;
 use sim::action::Action;
 use sim::probe::{Checks, check};
 use sim::{Command, buttons};
-use vehicle_probes::Drive;
+use vehicle_fixtures::Drive;
 
 use super::*;
 

@@ -1597,6 +1597,8 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
 
 /// The same for the program of a project, which can have more than `kjk`.
 pub fn run_program(program: Program) -> ExitCode {
+    #[cfg(feature = "probes")]
+    vehicle_probes::begin();
     kjk_game::set_build_stamp(program.stamp);
     game_render::runtime::install(program.systems);
     match engine_with(program.parts) {

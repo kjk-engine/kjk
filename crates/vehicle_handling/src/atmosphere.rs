@@ -11,10 +11,10 @@
 
 use sim_core::math::{Vec3, add, dot, fclamp, fmax, fmin, scale};
 use sim_world::craft::{Contact, CraftBody, CraftStats, Load, vehicle_buttons};
+use vehicle_api::motion::slide;
 use vehicle_api::{HandlingModel, HandlingStep, ModelKey, VehicleDef};
 
 use crate::ground::{lean, under};
-use crate::slide::slide;
 use crate::{FULL_ROTATE, FULL_TRANSLATE, RADIANS, toward, unit};
 
 /// Ships that fly in air: `model = "atmosphere"`.

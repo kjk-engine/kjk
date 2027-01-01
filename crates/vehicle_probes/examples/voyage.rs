@@ -6,6 +6,7 @@
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    vehicle_probes::begin();
     let lines = match vehicle_probes::voyage::run(false) {
         Ok(report) => report.lines(),
         Err(error) => {

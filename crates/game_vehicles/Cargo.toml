@@ -16,12 +16,12 @@ rules.workspace = true
 sim.workspace = true
 ui.workspace = true
 vehicle_api.workspace = true
-vehicle_probes = { workspace = true, optional = true }
+vehicle_fixtures = { workspace = true, optional = true }
 vfs.workspace = true
 
 [features]
 # The checks of the people in seats (`kjk sim probes`).
-probes = ["dep:vehicle_probes", "game/probes", "sim/probes"]
+probes = ["dep:vehicle_fixtures", "game/probes", "sim/probes"]
 
 [lints]
 workspace = true

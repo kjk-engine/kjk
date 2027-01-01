@@ -207,7 +207,7 @@ fn plain_bodies(universe: &Arc<UniverseCatalog>) -> Result<String, String> {
 
 pub fn probes() -> Checks {
     let of = |probe: fn(&Arc<UniverseCatalog>) -> Result<String, String>| {
-        probe(&Arc::new(vehicle_probes::systems::kotor()?))
+        probe(&Arc::new(vehicle_fixtures::systems::kotor()?))
     };
     vec![
         (

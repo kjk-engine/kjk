@@ -371,7 +371,7 @@ dependencies = [
  "ui",
  "ui_probes",
  "universe_host",
- "vehicle_probes",
+ "vehicle_fixtures",
  "vfs",
  "wasm-encoder",
  "wasm_host",
@@ -4079,7 +4079,7 @@ dependencies = [
  "ui",
  "universe_host",
  "vehicle_api",
- "vehicle_probes",
+ "vehicle_fixtures",
  "vfs",
  "wasm_host",
  "wgpu",
@@ -4217,7 +4217,7 @@ dependencies = [
  "sim",
  "ui",
  "vehicle_api",
- "vehicle_probes",
+ "vehicle_fixtures",
  "vfs",
 ]
 
@@ -7749,7 +7749,6 @@ dependencies = [
  "space_api",
  "store",
  "vehicle_api",
- "vehicle_handling",
  "wasm_host",
 ]
 
@@ -9181,6 +9180,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "vehicle_fixtures"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "combat_builtin",
+ "content_catalog",
+ "record",
+ "rules",
+ "script_ncs",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
+ "universe_host",
+ "vehicle_api",
+ "vfs",
+]
+
+[[package]]
 name = "vehicle_handling"
 version = "0.0.0"
 dependencies = [
@@ -9224,6 +9244,7 @@ dependencies = [
  "universe_host",
  "vehicle_api",
  "vehicle_builtin",
+ "vehicle_fixtures",
  "vehicle_handling",
  "vfs",
 ]

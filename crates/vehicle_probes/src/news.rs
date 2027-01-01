@@ -3,16 +3,17 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+pub(crate) use vehicle_fixtures::news::{Heard, number, short};
 
 use collision::BoxWorld;
 use record::parse_record_toml;
 use sim::hooks::{Hooks, ModHooks};
 use sim::probe::{Checks, check};
-use sim::{Command, TickInput, Universe, buttons};
+use sim::{Command, TickInput, buttons};
 use sim_core::SimId;
 use sim_core::cold_cx::{ColdCx, DeferredModEvent};
 use sim_core::craft::{CraftDamageHook, CraftHarm, ModHook};
-use sim_core::events::{EventSubscription, fact, topics};
+use sim_core::events::{EventSubscription, topics};
 use sim_core::hooks::{ComponentDescriptor, ComponentSize, ComponentSync, HookKey};
 use sim_world::craft::CraftSystems;
 use vehicle_api::{DamageRules, Strike, VehicleCatalog};
@@ -39,51 +40,6 @@ record = "kjk.vehicles:vehicle/courier"
 [records.fields]
 breaks_up_ms = 500
 "#;
-
-/// The events of a check, in the order in which the mods hear them.
-pub(crate) struct Heard(pub Vec<DeferredModEvent>);
-
-impl Heard {
-    pub(crate) fn from(universe: &mut Universe) -> Self {
-        Self(universe.take_mod_events())
-    }
-
-    pub(crate) fn of(&self, topic: &str) -> Vec<&DeferredModEvent> {
-        let of = self.0.iter().filter(|event| event.topic == topic);
-        of.collect()
-    }
-
-    /// The topics that begin with one of `starts`, with the facts `named` of each.
-    pub(crate) fn list(&self, starts: &[&str], named: &[&str]) -> Vec<String> {
-        let is_one =
-            |event: &&DeferredModEvent| starts.iter().any(|start| event.topic.starts_with(start));
-        (self.0.iter().filter(is_one))
-            .map(|event| {
-                let facts = named.iter().filter_map(|name| fact(&event.payload, name));
-                let facts: Vec<&str> = facts.map(short).collect();
-                format!("{} {}", event.topic, facts.join(" "))
-                    .trim_end()
-                    .to_string()
-            })
-            .collect()
-    }
-
-    /// The sum of the fact `name` of all events about `topic`.
-    fn sum(&self, topic: &str, name: &str) -> i64 {
-        let of = self.of(topic);
-        of.iter().map(|event| number(event, name)).sum()
-    }
-}
-
-/// The name of a record without the mod and the kind.
-fn short(name: &str) -> &str {
-    name.rsplit('/').next().unwrap_or(name)
-}
-
-fn number(event: &DeferredModEvent, name: &str) -> i64 {
-    let value = fact(&event.payload, name).and_then(|value| value.parse().ok());
-    value.unwrap_or(0)
-}
 
 /// The rider gets on, loses the connection, comes back and gets off.
 fn crews() -> Result<String, String> {

@@ -4,7 +4,7 @@ use bevy::ecs::world::CommandQueue;
 use bevy::math::Affine3A;
 use kjk_game::doorway_cut::{Cut, Opening};
 use sim::probe::{Checks, check};
-use vehicle_probes::Drive;
+use vehicle_fixtures::Drive;
 
 use super::*;
 

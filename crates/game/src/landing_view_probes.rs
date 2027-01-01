@@ -140,7 +140,7 @@ fn loading_screen(universe: &UniverseCatalog) -> Result<String, String> {
 
 pub fn probes() -> Checks {
     let of = |probe: fn(&UniverseCatalog) -> Result<String, String>| {
-        probe(&vehicle_probes::systems::kotor()?)
+        probe(&vehicle_fixtures::systems::kotor()?)
     };
     vec![
         (

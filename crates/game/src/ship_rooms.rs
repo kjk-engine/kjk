@@ -787,7 +787,7 @@ impl Blocks {
 /// place on the lightmap.
 #[cfg(feature = "probes")]
 fn lit_rooms() -> Result<String, String> {
-    let drive = vehicle_probes::Drive::flying()?;
+    let drive = vehicle_fixtures::Drive::flying()?;
     let mut lines = Vec::new();
     let mut is_right = true;
     for vehicle in drive.catalog().vehicles() {
@@ -833,7 +833,7 @@ fn lit_rooms() -> Result<String, String> {
 /// one, and the first one has nothing there.
 #[cfg(feature = "probes")]
 fn split_rooms() -> Result<String, String> {
-    let drive = vehicle_probes::Drive::flying()?;
+    let drive = vehicle_fixtures::Drive::flying()?;
     let mut lines = Vec::new();
     let mut is_right = true;
     for vehicle in drive.catalog().vehicles() {

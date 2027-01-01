@@ -13,7 +13,7 @@ use sim::action::{CraftOrder, TravelOrder};
 use sim::probe::{Checks, check};
 use sim::travel::Cruise;
 use sim::{Command, RigidXform, UniverseStep, buttons};
-use vehicle_probes::{Drive, TICK_MS};
+use vehicle_fixtures::{Drive, TICK_MS};
 
 use crate::ship_inside::{AtPort, view_from_room};
 use crate::sim_host::{OwnView, PresentedSnapshot, SceneSwap};
@@ -632,7 +632,7 @@ fn origin_moves() -> Result<String, String> {
 
 /// What the screen for a vehicle shows of a docked courier with a companion and a squad.
 fn screen() -> Result<String, String> {
-    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let mut drive = vehicle_fixtures::crew_orders::at_the_station()?;
     let snapshot = drive.snapshot()?;
     let seat = seated(&snapshot, drive.catalog(), drive.player());
     let seat = seat.ok_or("the player sits in no vehicle")?;
@@ -797,7 +797,7 @@ fn own_view(presented: sim::Presented) -> OwnView {
 /// them here. The droid of kjk hovers, and only ships go on journeys. So the droid flies like the
 /// courier in this check, as a vehicle of a mod can.
 fn commanders() -> Result<String, String> {
-    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let mut drive = vehicle_fixtures::crew_orders::at_the_station()?;
     let mut now = drive.snapshot()?;
     let own = drive.vehicle();
     let craft = now.crafts.iter_mut().find(|(id, _)| *id == own);
@@ -810,7 +810,7 @@ fn commanders() -> Result<String, String> {
 
     // What the key for the squad asks for, and how many journeys the player can choose from above
     // Halvane Prime.
-    let (.., place) = vehicle_probes::charts::above_halvane()?;
+    let (.., place) = vehicle_fixtures::charts::above_halvane()?;
     let keys = |level: &sim::Level, now: &sim::Snapshot, used: Seated| {
         let mut world = in_the_seat(level, (now.clone(), used), &[WING_KEYS[0].0]);
         world.init_resource::<Outgoing>();
@@ -842,7 +842,7 @@ fn commanders() -> Result<String, String> {
         screen.map(|screen| (screen.leads, screen.commands))
     };
     let copilot = shows((&now, drive.level()), &used).ok_or("nothing to show")?;
-    let mut droid = vehicle_probes::emplacements::steers(10.0)?;
+    let mut droid = vehicle_fixtures::emplacements::steers(10.0)?;
     let mut far = droid.snapshot()?;
     let flight = drive.body()?.tuning;
     let bodies = far
@@ -873,7 +873,7 @@ fn commanders() -> Result<String, String> {
 /// The key of the screen for a vehicle closes it. While another screen or the console is open above
 /// it, the key belongs to them, and the screen stays open.
 fn closes() -> Result<String, String> {
-    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let mut drive = vehicle_fixtures::crew_orders::at_the_station()?;
     let now = drive.snapshot()?;
     let used = seated(&now, drive.catalog(), drive.player());
     let used = used.ok_or("the player sits in no vehicle")?;
@@ -912,7 +912,7 @@ fn refusal() -> Result<String, String> {
         Duel,
         Call,
     }
-    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let mut drive = vehicle_fixtures::crew_orders::at_the_station()?;
     let calm = drive.snapshot()?;
     let own = calm.body(sim::Seat(0)).ok_or("the player has no body")?.id;
     let used = seated(&calm, drive.catalog(), drive.player());
@@ -1146,7 +1146,7 @@ fn around() -> Result<String, String> {
 
 /// The camera on the path stays on it while the vehicle goes to the side, and sees the vehicle.
 fn on_rail() -> Result<String, String> {
-    let mut pilot = Pilot::new(vehicle_probes::rolling::racing()?);
+    let mut pilot = Pilot::new(vehicle_fixtures::rolling::racing()?);
     pilot.used.asked_camera = asked(SeatCamera::Rail, None);
     pilot.keys.set_held(Key::Forward, true);
     let (mut off, mut wide) = (0.0_f32, 0.0_f32);
@@ -1235,7 +1235,7 @@ fn seat_command() -> Result<String, String> {
 /// A pilot above Halvane Prime chooses a goal. The view begins with the star systems of the
 /// records, and it finds the generated ones around the ship in the snapshot.
 fn generated_goals() -> Result<String, String> {
-    let (snapshot, level, place) = vehicle_probes::charts::above_halvane()?;
+    let (snapshot, level, place) = vehicle_fixtures::charts::above_halvane()?;
     let mut world = World::new();
     let presented = sim::Presented::shared(snapshot);
     world.insert_resource(PresentedSnapshot(presented, Vec::new()));
@@ -1320,7 +1320,7 @@ fn first_take_off() -> Result<String, String> {
 /// windows still show the generated systems around the ship. They stay while the client does not
 /// have the cell around the room.
 fn stars_of_a_room() -> Result<String, String> {
-    let (snapshot, level, _) = vehicle_probes::charts::above_halvane()?;
+    let (snapshot, level, _) = vehicle_fixtures::charts::above_halvane()?;
     let mut bodies = snapshot.crafts.iter().filter_map(|(_, craft)| craft.body);
     let courier = bodies.find(|body| level.inside_of(body.class).is_some());
     let courier = courier.ok_or("no ship has a room")?;
@@ -1489,7 +1489,7 @@ fn room_of_a_fast_ship() -> Result<String, String> {
 /// room knows from which record the companion was made. Neither the target key nor the pointer of a
 /// mod can choose the companion.
 fn companion_in_the_room() -> Result<String, String> {
-    let mut drive = vehicle_probes::crew_orders::at_the_station()?;
+    let mut drive = vehicle_fixtures::crew_orders::at_the_station()?;
     let (player, body) = (drive.player(), drive.body()?);
     let outside = drive.snapshot()?;
     let room = Room::of(&mut drive)?;
