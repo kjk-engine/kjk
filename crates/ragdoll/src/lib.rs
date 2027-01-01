@@ -18,6 +18,7 @@
 mod auto;
 mod body;
 pub mod cut;
+mod enclosed;
 pub mod humanoid;
 mod outline;
 #[cfg(feature = "probes")]
