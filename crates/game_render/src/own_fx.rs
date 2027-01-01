@@ -31,7 +31,10 @@
 //!   cast plays on it (`scene::BodyClips`) key its emitters and pass their
 //!   `detonate` events from where the frame before left them: the welding
 //!   droid's sparks under its `weld`, a war droid's under its `cdie` and
-//!   `cdead`.
+//!   `cdead`. They key its meshes' self-illumination too, and the line it
+//!   speaks keys it over them (`scene::Spoken`): a droid's eyes that
+//!   flicker as it talks and go dark as it dies. Alpha keyed on a body's
+//!   meshes is not shown.
 //!
 //! The view's look only. Loops keep the animations' clock (`anim` holds
 //! it, the particles with it). A placeable's loop and its changes keep
@@ -61,7 +64,7 @@ use kjk_game::model_fx::{self, Lit, Spray};
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{
-    Animator, BodyClips, DormantCell, OwnFxDrawn, OwnFxPosed, PrimaryScene, SceneModel,
+    Animator, BodyClips, DormantCell, OwnFxDrawn, OwnFxPosed, PrimaryScene, SceneModel, Spoken,
     StagedModels, animation_seconds, game_to_bevy, has_primary_scene, unbound,
 };
 use kjk_game::sim_host::PresentedSnapshot;
@@ -80,6 +83,7 @@ impl Plugin for OwnFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movers>()
             .init_resource::<BodyClips>()
+            .init_resource::<Spoken>()
             .init_resource::<StagedModels>()
             .init_resource::<kjk_game::scene::BodyLights>()
             .configure_sets(
@@ -191,6 +195,8 @@ struct Mover {
     spaces: Vec<Mat4>,
     /// Its model's light nodes' names, lowercase (a body's lights).
     light_nodes: Vec<String>,
+    /// A body whose clips change a mesh's self-illumination.
+    glows: bool,
     lit: Option<Vec<Lit>>,
     sprays: Vec<Spray>,
     look: Option<Look>,
@@ -416,6 +422,7 @@ fn bind(
             light_nodes: (placed.ir.lights.iter())
                 .map(|light| placed.ir.nodes[light.node].name.to_ascii_lowercase())
                 .collect(),
+            glows: matches!(own.plays, Plays::Body) && own.fx.animates_glow(&placed.ir),
             lit: None,
             sprays,
             look: matches!(own.plays, Plays::Look { .. }).then(Look::default),
@@ -480,9 +487,10 @@ type PoseMaterials<'w> = (
 fn pose(
     (time, held): (Res<Time>, Res<AnimationTime>),
     primary: PrimaryScene,
-    (presented, bodies, staged): (
+    (presented, bodies, spoken, staged): (
         Option<Res<PresentedSnapshot>>,
         Res<BodyClips>,
+        Res<Spoken>,
         Res<StagedModels>,
     ),
     mut movers: ResMut<Movers>,
@@ -555,7 +563,7 @@ fn pose(
                     .extend(look.playing(clips, (now, sim_dt), (seconds, dt)));
             }
             (Plays::Look { .. }, None) => {}
-            // Posed by the cast: only its emitters are keyed here.
+            // Posed by the cast: only its emitters and its glow are keyed here.
             (Plays::Body, _) => {
                 let playing = bodies.0.get(&own.model).into_iter().flatten();
                 (mover.moments).extend(playing.map(|(clip, at)| (clip.clone(), *at, *at, dt)));
@@ -609,9 +617,25 @@ fn pose(
                 (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
             );
         }
+        if mover.lit.is_none() && mover.glows {
+            mover.lit = crate::fx_looks::glow_materials(
+                (&own.fx, ir, &mover.nodes),
+                &children,
+                (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
+            );
+        }
+        let body = matches!(own.plays, Plays::Body);
+        let line = (spoken.0.as_ref()).filter(|line| body && line.body == own.model);
         for lit in mover.lit.iter_mut().flatten() {
             for ((_, at, ..), name) in mover.moments.iter().zip(&mover.names) {
-                lit.key(&own.fx, name, *at);
+                if body {
+                    lit.key_glow(&own.fx, name, (*at, *at), 0.0);
+                } else {
+                    lit.key(&own.fx, name, *at);
+                }
+            }
+            if let Some(line) = line {
+                lit.key_glow(&own.fx, &line.clip.name, line.moments, line.blend);
             }
             crate::fx_looks::show(lit, &mut materials, animated.as_deref_mut());
         }

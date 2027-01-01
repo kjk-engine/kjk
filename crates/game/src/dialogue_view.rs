@@ -266,6 +266,7 @@ impl Plugin for DialogueViewPlugin {
             .init_resource::<SendTalkOptions>()
             .init_resource::<TalkOptionsSent>()
             .init_resource::<DialogueLogState>()
+            .init_resource::<crate::scene::Spoken>()
             .add_systems(
                 Update,
                 // Photo mode takes the conversation's keys and pointer.
@@ -287,6 +288,7 @@ impl Plugin for DialogueViewPlugin {
                 lips.run_if(in_play)
                     .in_set(crate::loose_parts::PosesBones)
                     .after(crate::play_view::Drawn)
+                    .before(crate::scene::OwnFxPosed)
                     .before(bevy::transform::TransformSystems::Propagate),
             );
     }
@@ -1802,7 +1804,9 @@ fn lips(
     models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
     mut facts: ResMut<console::DumpFacts>,
+    mut spoken: ResMut<crate::scene::Spoken>,
 ) {
+    spoken.0 = None;
     let (Some(mut screen), Some(own), Some(scene)) = (screen, own, primary.get()) else {
         return;
     };
@@ -1861,6 +1865,16 @@ fn lips(
     });
     match shapes {
         Some((line, at, name)) => {
+            let (a, b, blend) = line.shapes_at(at);
+            spoken.0 = face.body.map(|body| {
+                let moment = |shape: u8| Lip::clip_share(shape) * talk.length();
+                crate::scene::SpokenShapes {
+                    body,
+                    clip: talk.clip().clone(),
+                    moments: (moment(a), moment(b)),
+                    blend,
+                }
+            });
             if let Some(rig) = rig {
                 let voice = screen
                     .voiced
@@ -1869,7 +1883,6 @@ fn lips(
                     .map(|v| v.envelope());
                 rig.pose(line, at, voice, &mut transforms);
             } else {
-                let (a, b, blend) = line.shapes_at(at);
                 let pose = |shape: u8| f32::from(shape) / f32::from(lip::SHAPES) * talk.length();
                 talk.pose_from(pose(b), (talk, pose(a)), blend, &mut transforms);
             }
