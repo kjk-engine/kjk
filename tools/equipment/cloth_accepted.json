@@ -5,5 +5,5 @@
  "n_m": {"ms": 1.3},
  "n_f": {"ms": 1.3},
  "j_m": {"ja:BOTH_FLIP_F": 0.45, "ja:BOTH_BUTTERFLY_LEFT": 0.52, "ms": 1.3},
- "j_f": {"diveroll": 0.5, "g8a1": 0.6, "sitdown": 0.12}
+ "j_f": {"run": 0.51, "diveroll": 0.68, "g8a1": 0.6, "ms": 1.5}
 }
