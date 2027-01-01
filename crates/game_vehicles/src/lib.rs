@@ -49,6 +49,7 @@ pub use trails::probes as trail_probes;
 use bevy::camera::CameraUpdateSystems;
 use bevy::prelude::*;
 use bevy::ui::UiSystems;
+use kjk_game::crafts_around::CraftViews;
 use kjk_game::exterior_sun::{SunShines, SunlitRooms};
 use kjk_game::hud_api::{OwnView, PlayViewDrawn, PresentedSnapshot};
 use kjk_game::model_spawn::RenderHub;
@@ -92,6 +93,7 @@ impl<H: RenderHub> Plugin for VehicleDrawingPlugin<H> {
                     jumps::draw::<H>.run_if(resource_exists::<OwnView>),
                 )
                     .chain()
+                    .in_set(CraftViews)
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .after(PlayViewDrawn)
                     .before(SunShines)
@@ -99,7 +101,9 @@ impl<H: RenderHub> Plugin for VehicleDrawingPlugin<H> {
             )
             .add_systems(
                 Update,
-                hud::values.run_if(resource_exists::<PresentedSnapshot>),
+                hud::values
+                    .in_set(CraftViews)
+                    .run_if(resource_exists::<PresentedSnapshot>),
             );
     }
 }
@@ -118,7 +122,8 @@ impl Plugin for VehicleHudPlugin {
                     (hud::enter, hud::dock, hud::speed, hud::found, hud::messages)
                         .run_if(resource_exists::<PresentedSnapshot>),
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(CraftViews),
             )
             .add_systems(
                 PostUpdate,
@@ -126,6 +131,7 @@ impl Plugin for VehicleHudPlugin {
                 // marks are put over them, and the layout of the screen comes after that.
                 (hud::marks, hud::screen)
                     .chain()
+                    .in_set(CraftViews)
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .after(TransformSystems::Propagate)
                     .after(CameraUpdateSystems)
@@ -133,7 +139,9 @@ impl Plugin for VehicleHudPlugin {
             )
             .add_systems(
                 Update,
-                hud::clear.run_if(not(resource_exists::<PresentedSnapshot>)),
+                hud::clear
+                    .in_set(CraftViews)
+                    .run_if(not(resource_exists::<PresentedSnapshot>)),
             );
     }
 }

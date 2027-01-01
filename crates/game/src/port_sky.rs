@@ -262,8 +262,8 @@ impl Plugin for PortSkyPlugin {
         app.init_session_resource::<Painter>().add_systems(
             Update,
             renew
+                .in_set(crate::crafts_around::SkyViews)
                 .after(crate::charts::follow)
-                .after(crate::scene::SceneSpawn)
                 .before(crate::scene::LightsPicked)
                 .run_if(resource_exists::<PresentedSnapshot>)
                 .run_if(resource_exists::<SceneSwap>)

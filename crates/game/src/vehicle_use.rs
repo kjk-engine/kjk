@@ -79,6 +79,7 @@ use vehicle_api::{
 use vfs::resolver::Resolver;
 
 use crate::console_view::ConsoleLog;
+use crate::crafts_around::{CraftViews, SkyViews};
 use crate::doorways::SeenDoorways;
 use crate::hatches::{self, Hatch};
 use crate::joystick::{Flight, Joystick};
@@ -458,6 +459,11 @@ impl Place<'_> {
 }
 
 impl VehicleUse {
+    /// Whether an order from the console waits for its answer.
+    pub(crate) fn was_asked(&self) -> bool {
+        !self.asked.is_empty()
+    }
+
     /// Whether the player presses the key that uses an object in space ([`OBJECT_KEY`]).
     pub fn uses_object(&self) -> bool {
         self.parts & vehicle_buttons::USE_OBJECT != 0
@@ -635,6 +641,7 @@ impl Plugin for VehicleUsePlugin {
             .add_systems(
                 PreUpdate,
                 hatches::look
+                    .in_set(CraftViews)
                     .in_set(crate::pad::Sampled)
                     .after(take_keys)
                     .run_if(resource_exists::<Hatch>)
@@ -644,6 +651,7 @@ impl Plugin for VehicleUsePlugin {
             .add_systems(
                 PostUpdate,
                 hatches::follow
+                    .in_set(CraftViews)
                     .in_set(crate::play_view::Drawn)
                     .after(crate::play_view::draw)
                     .run_if(resource_exists::<Hatch>)
@@ -652,12 +660,14 @@ impl Plugin for VehicleUsePlugin {
             .add_systems(
                 Update,
                 crate::charts::follow
+                    .in_set(SkyViews)
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<SceneSwap>),
             )
             .add_systems(
                 Update,
                 crate::vehicle_screen::show
+                    .in_set(CraftViews)
                     .before(crate::ui_view::Stepped)
                     .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<OwnSeat>)
@@ -665,8 +675,8 @@ impl Plugin for VehicleUsePlugin {
             )
             .add_systems(
                 Update,
-                fact.run_if(resource_exists::<PresentedSnapshot>)
-                    .run_if(resource_exists::<console::DumpFacts>),
+                fact.run_if(console::facts_are_wanted)
+                    .run_if(resource_exists::<PresentedSnapshot>),
             );
     }
 }
@@ -684,9 +694,6 @@ fn fact(
     ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
-    if !facts.wanted() {
-        return;
-    }
     let snapshot = presented.0.current();
     let seated = used.seated.map(|seated| {
         let body = craft_of(snapshot, seated.vehicle).and_then(|craft| craft.body.as_ref());
@@ -1021,6 +1028,7 @@ pub(crate) fn add_take_keys(app: &mut App) {
     app.add_systems(
         PreUpdate,
         take_keys
+            .in_set(CraftViews)
             .in_set(crate::pad::Sampled)
             .after(crate::photo_mode::take_keys)
             .run_if(resource_exists::<PresentedSnapshot>)

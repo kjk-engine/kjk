@@ -32,6 +32,7 @@ use crate::active_scenes::{
     ActiveScenes, CellRenderState, CellSceneEntry, PrimaryScene, RenderCell,
 };
 use crate::cast::BodyRoots;
+use crate::crafts_around::CraftViews;
 use crate::doorway_walls::{BehindDoorway, WallsBehind};
 use crate::doorways::{
     Behind, DrawnOpen, GoesWith, SeenDoorway, SeenDoorways, ShutDoorways, Step, Twins,
@@ -591,14 +592,11 @@ pub(crate) fn bring(
 /// size in metres, whether it is open, and whether the scene behind it is there. `people` has the
 /// numbers of those who are drawn behind a doorway, each with the number of the portal.
 fn tell(
-    (due, mut facts): (Res<console::DumpDue>, ResMut<console::DumpFacts>),
+    mut facts: ResMut<console::DumpFacts>,
     (seen, shut, drawn): (Res<SeenDoorways>, Res<ShutDoorways>, Option<Res<DrawnOpen>>),
     people: Res<People>,
     scenes: Option<Res<ActiveScenes>>,
 ) {
-    if !due.0 {
-        return;
-    }
     let has_scene = |cell: CellId| {
         let scenes = scenes.as_deref().into_iter().flat_map(ActiveScenes::iter);
         { scenes }.any(|(_, entry)| entry.sim_cell == Some(cell) && entry.root.is_some())
@@ -751,10 +749,11 @@ impl Plugin for BehindPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    mark.after(crate::play_view::Drawn)
+                    mark.in_set(CraftViews)
+                        .after(crate::play_view::Drawn)
                         .before(bevy::transform::TransformSystems::Propagate)
                         .run_if(resource_exists::<BodyRoots>),
-                    tell.run_if(resource_exists::<console::DumpFacts>),
+                    tell.run_if(console::dump_is_due),
                 ),
             );
     }

@@ -1391,7 +1391,9 @@ fn add_classic_controls(app: &mut App) {
     app.add_systems(
         PreUpdate,
         (
-            resume_in_vehicle.before(vehicle_use::take_keys),
+            resume_in_vehicle
+                .in_set(crate::crafts_around::CraftViews)
+                .before(vehicle_use::take_keys),
             classic_controls.after(vehicle_use::take_keys),
         )
             .in_set(crate::pad::Sampled)

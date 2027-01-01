@@ -71,6 +71,7 @@ pub fn can_start(add: impl FnOnce(&mut App)) -> Result<String, String> {
 /// The systems of this crate for vehicles, ships and space.
 pub fn vehicles(app: &mut App) {
     app.add_plugins((
+        crate::crafts_around::CraftsAroundPlugin,
         crate::vehicle_use::VehicleUsePlugin,
         crate::space_view::SpaceViewPlugin,
         crate::port_sky::PortSkyPlugin,

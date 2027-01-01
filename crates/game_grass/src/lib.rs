@@ -298,6 +298,7 @@ impl Plugin for GrassPlugin {
             .add_systems(
                 PostUpdate,
                 cut_at_doorways
+                    .in_set(kjk_game::crafts_around::CraftViews)
                     .run_if(resource_exists::<Cuts>)
                     .after(DoorwaysCut)
                     .before(bevy::asset::AssetEventSystems),

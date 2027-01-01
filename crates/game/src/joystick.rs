@@ -512,6 +512,15 @@ fn names(
     known
 }
 
+/// Whether [`read`] has something to do: a device is there or just went, or the console waits for an
+/// answer.
+pub(crate) fn is_there(joystick: Res<Joystick>, pads: Query<(), With<Gamepad>>) -> bool {
+    !pads.is_empty()
+        || !joystick.devices.is_empty()
+        || !joystick.asked.is_empty()
+        || joystick.wait.is_some()
+}
+
 /// Reads the devices, answers the console, and takes the bound axes and buttons
 /// away from the rest of the game while the player steers a vehicle.
 #[allow(clippy::too_many_arguments)]

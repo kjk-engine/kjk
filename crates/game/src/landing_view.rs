@@ -167,6 +167,7 @@ impl Plugin for LandingViewPlugin {
         app.init_session_resource::<Air>().add_systems(
             Update,
             cover
+                .in_set(crate::crafts_around::CraftViews)
                 .before(crate::fade_view::FadeSet)
                 .run_if(resource_exists::<OwnView>)
                 .run_if(resource_exists::<SceneSwap>),

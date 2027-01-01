@@ -123,14 +123,19 @@ impl ModScreens {
     }
 
     fn read(&mut self, ui: &Ui) {
-        let Some(assets) = &ui.assets else {
-            return;
-        };
-        let now = Some((assets.game, assets.layout_generation()));
-        if self.read_at != now {
-            self.read_at = now;
+        if let Some(assets) = &ui.assets
+            && self.is_outdated(ui)
+        {
+            self.read_at = Some((assets.game, assets.layout_generation()));
             self.files = assets.mod_screens();
         }
+    }
+
+    /// Whether the files were read for another campaign, or before the files of the interface
+    /// changed.
+    fn is_outdated(&self, ui: &Ui) -> bool {
+        let now = ui.assets.as_ref();
+        now.is_some_and(|now| self.read_at != Some((now.game, now.layout_generation())))
     }
 }
 
@@ -141,14 +146,29 @@ impl Plugin for ModScreensPlugin {
         app.init_resource::<ModScreens>().add_systems(
             Update,
             (
-                show.after(crate::script_screens::Opened)
+                show.run_if(has_news)
+                    .after(crate::script_screens::Opened)
                     .before(crate::ui_view::Stepped),
                 note_closed
+                    .run_if(is_open)
                     .after(crate::ui_view::Stepped)
                     .before(crate::ui_view::HudEventsDispatched),
             ),
         );
     }
+}
+
+/// Whether [`show`] has something to do: the files of another campaign, a wish, or a screen that
+/// stayed open when the game ended.
+fn has_news(screens: Res<ModScreens>, ui: Option<Res<Ui>>, own: Option<Res<OwnSeat>>) -> bool {
+    !screens.wishes.is_empty()
+        || own.is_none() && screens.open.is_some()
+        || ui.is_some_and(|ui| screens.is_outdated(&ui))
+}
+
+/// Whether a screen of a mod is open ([`note_closed`]).
+fn is_open(screens: Res<ModScreens>) -> bool {
+    screens.open.is_some()
 }
 
 /// What the host hears of an act of the player.

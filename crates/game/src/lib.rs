@@ -75,6 +75,7 @@ pub mod clip_events;
 pub mod combat_modes;
 pub mod console_view;
 pub mod course;
+pub mod crafts_around;
 pub mod crash;
 pub mod dangly;
 pub mod debug_terminal;

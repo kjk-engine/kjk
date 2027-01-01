@@ -109,7 +109,11 @@ impl Plugin for WarmupPlugin {
                 // After the made creatures are spawned (`made::track`), and
                 // before visibility is worked out, so that a creature whose
                 // pipelines are compiled shows in the frame it is spawned.
-                (show_when_compiled, warm_dormant, warm_doorways)
+                (
+                    show_when_compiled,
+                    warm_dormant,
+                    warm_doorways.in_set(kjk_game::crafts_around::CraftViews),
+                )
                     .chain()
                     .after(kjk_game::play_view::Drawn)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),

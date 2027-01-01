@@ -42,6 +42,7 @@ use sim::{
 use vehicle_api::{Inside, VehicleCatalog};
 
 use crate::active_scenes::{ActiveScenes, CellMember};
+use crate::crafts_around::CraftViews;
 use crate::doorway_walls::{BehindDoorway, WallsBehind};
 use crate::doorways::SeenDoorways;
 use crate::exterior_sun::{Rooms, RoomsOfScene, SunShines, SunlitRooms};
@@ -832,9 +833,11 @@ impl Plugin for ShipInsidePlugin {
             PostUpdate,
             (
                 look_out
+                    .in_set(CraftViews)
                     .in_set(crate::play_view::Drawn)
                     .after(crate::play_view::draw),
                 close_windows
+                    .in_set(CraftViews)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
             )
                 .run_if(resource_exists::<OwnView>)
@@ -844,6 +847,7 @@ impl Plugin for ShipInsidePlugin {
         .add_systems(
             PostUpdate,
             let_in
+                .in_set(CraftViews)
                 .after(close_windows)
                 .before(SunShines)
                 .run_if(resource_exists::<SceneSwap>),

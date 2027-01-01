@@ -27,6 +27,7 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::shader::ShaderRef;
 use game_render::doorway_view::{Cuts, CutsItself, DoorwaysCut, InSky};
 use game_render::material::NO_CUT;
+use kjk_game::crafts_around::CraftViews;
 use kjk_game::doorway_cut::Cut;
 use kjk_game::hud_api::{DrawnCrafts, PlayViewDrawn, SceneCamera};
 use kjk_game::rolloff::{LightingMode, linear_main_active};
@@ -537,10 +538,12 @@ impl Plugin for SkyPlugin {
             .add_systems(
                 PostUpdate,
                 (
-                    draw.after(PlayViewDrawn)
+                    draw.in_set(CraftViews)
+                        .after(PlayViewDrawn)
                         .after(kjk_game::space_bodies::ShipsPlaced)
                         .before(TransformSystems::Propagate),
                     cut_at_doorways
+                        .in_set(CraftViews)
                         .run_if(resource_exists::<Cuts>)
                         .after(DoorwaysCut)
                         .before(AssetEventSystems),

@@ -876,7 +876,13 @@ impl Plugin for SoundPlugin {
             // After the views have asked, in `PostUpdate`.
             .add_systems(
                 Last,
-                (clock, find_ear, find_room, ship_sounds::play, mix)
+                (
+                    clock,
+                    find_ear,
+                    find_room,
+                    ship_sounds::play.in_set(crate::crafts_around::CraftViews),
+                    mix,
+                )
                     .chain()
                     .run_if(resource_exists::<Mixing>),
             );

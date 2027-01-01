@@ -69,6 +69,7 @@ use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
 use bevy::transform::TransformSystems;
 
+use kjk_game::crafts_around::CraftViews;
 use kjk_game::doorway_cut::{Cut, Opening, Walls, box_of, root_through};
 use kjk_game::doorways::{Behind, DrawnOpen, Hulls, OnBothSides, SeenDoorway, SeenDoorways};
 use kjk_game::first_person::{NEAR_CUT_TAG, NearCutMesh};
@@ -117,22 +118,26 @@ impl Plugin for DoorwayViewPlugin {
             .init_resource::<doors::Doors>()
             .init_session_resource::<DrawnOpen>()
             .init_resource::<ready::Ready>()
-            .add_systems(First, put_back)
+            .add_systems(First, put_back.in_set(CraftViews))
             .add_systems(
                 PostUpdate,
                 (
                     ready::read
+                        .in_set(CraftViews)
                         .after(kjk_game::play_view::Drawn)
                         .before(crate::warmup::warm_doorways),
                     doors::slide
+                        .in_set(CraftViews)
                         .after(crate::warmup::warm_doorways)
                         .before(place),
-                    doors::tell.after(doors::slide),
+                    doors::tell.in_set(CraftViews).after(doors::slide),
                     place
+                        .in_set(CraftViews)
                         .after(kjk_game::play_view::Drawn)
                         .before(TransformSystems::Propagate)
                         .before(VisibilitySystems::VisibilityPropagate),
-                    cut.after(place)
+                    cut.in_set(CraftViews)
+                        .after(place)
                         .after(MaterialsSwapped)
                         .after(Learned)
                         .after(TransformSystems::Propagate)
@@ -141,7 +146,9 @@ impl Plugin for DoorwayViewPlugin {
                         .before(ProxiesSynced)
                         .before(VisibilitySystems::CheckVisibility)
                         .before(AssetEventSystems),
-                    leave_out.after(VisibilitySystems::CheckVisibility),
+                    leave_out
+                        .in_set(CraftViews)
+                        .after(VisibilitySystems::CheckVisibility),
                 ),
             );
         #[cfg(feature = "probes")]

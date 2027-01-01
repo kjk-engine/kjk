@@ -85,6 +85,17 @@ impl DumpFacts {
     }
 }
 
+/// The condition of a system that only writes facts, for systems in `PostUpdate` and later. It does
+/// not run in a frame without a dump ([`DumpDue`]).
+pub fn dump_is_due(due: Option<Res<DumpDue>>) -> bool {
+    due.is_some_and(|due| due.0)
+}
+
+/// The same for systems that run before ([`DumpFacts::wanted`]).
+pub fn facts_are_wanted(facts: Option<Res<DumpFacts>>) -> bool {
+    facts.is_some_and(|facts| facts.wanted())
+}
+
 /// Whether the next frame's `Update` may write a dump: facts costly to
 /// publish every frame (the sim's hash) are published only then. True
 /// until the queue has run once, so a dump on the first frame has them.

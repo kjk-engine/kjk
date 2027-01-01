@@ -236,7 +236,10 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
         (
             crate::leader_view::LeaderViewPlugin,
             crate::holster_view::HolsterViewPlugin,
-            crate::vehicle_use::VehicleUsePlugin,
+            (
+                crate::crafts_around::CraftsAroundPlugin,
+                crate::vehicle_use::VehicleUsePlugin,
+            ),
             crate::space_view::SpaceViewPlugin,
             crate::port_sky::PortSkyPlugin,
             crate::landing_view::LandingViewPlugin,

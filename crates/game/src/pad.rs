@@ -3103,6 +3103,7 @@ impl Plugin for PadPlugin {
             .add_systems(
                 PreUpdate,
                 crate::joystick::read
+                    .run_if(crate::joystick::is_there)
                     .after(crate::input_devices::lock)
                     .before(Settled)
                     .before(crate::swallow::hold_up),
@@ -3113,7 +3114,7 @@ impl Plugin for PadPlugin {
                 // none while it is on.
                 (
                     sample,
-                    crate::joystick::press,
+                    crate::joystick::press.run_if(crate::joystick::is_there),
                     crate::photo_mode::take_keys,
                 )
                     .chain()

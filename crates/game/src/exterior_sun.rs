@@ -348,6 +348,7 @@ impl Plugin for ExteriorSunPlugin {
             .add_systems(
                 PostUpdate,
                 fill.in_set(SunShines)
+                    .in_set(crate::crafts_around::CraftViews)
                     .before(bevy::asset::AssetEventSystems),
             );
     }

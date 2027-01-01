@@ -299,8 +299,8 @@ impl Plugin for SpaceViewPlugin {
                 // A scene that is shown from this frame on brings its own lights. They have the
                 // star as it was when the scene was made.
                 renew
+                    .in_set(crate::crafts_around::SkyViews)
                     .after(crate::charts::follow)
-                    .after(crate::scene::SceneSpawn)
                     .before(crate::scene::LightsPicked)
                     .run_if(resource_exists::<SceneSwap>)
                     .run_if(resource_exists::<ActiveScenes>),

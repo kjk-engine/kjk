@@ -110,7 +110,8 @@ impl Plugin for HullShakePlugin {
             .init_session_resource::<Felt>()
             .add_systems(
                 Update,
-                feel.run_if(resource_exists::<PresentedSnapshot>)
+                feel.in_set(crate::crafts_around::CraftViews)
+                    .run_if(resource_exists::<PresentedSnapshot>)
                     .run_if(resource_exists::<SceneSwap>),
             );
     }
