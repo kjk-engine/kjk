@@ -4,6 +4,6 @@
  "i2_f": {"g8a1": 0.63, "ms": 1.3},
  "n_m": {"ms": 1.3},
  "n_f": {"ms": 1.3},
- "j_m": {"diveroll": 0.45, "ja:BOTH_A3_T__B_": 0.4, "ja:BOTH_A7_KICK_F": 0.35, "ja:BOTH_FLIP_F": 0.45},
- "j_f": {"diveroll": 0.5, "g8a1": 0.6}
+ "j_m": {"ja:BOTH_FLIP_F": 0.45, "ja:BOTH_BUTTERFLY_LEFT": 0.52},
+ "j_f": {"diveroll": 0.5, "g8a1": 0.6, "sitdown": 0.12}
 }
