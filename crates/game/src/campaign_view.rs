@@ -16,7 +16,9 @@ use bevy::prelude::*;
 use sim::notice::Notice;
 
 use crate::campaign_host::{self, Campaign};
+use crate::console_view::ConsoleLog;
 use crate::flight_autosave::{self, Flight, Seen};
+use crate::mod_costs::{Look, Watch};
 use crate::net_join::Joined;
 use crate::own_host::{Order, Word};
 use crate::save_thread::{Asker, Beside, Slot, Writing};
@@ -24,8 +26,8 @@ use crate::save_view::{Autosaved, Played, SaveOutcome, SaveRequest, Saved, party
 use crate::scene::Headless;
 use crate::settings::Settings;
 use crate::sim_host::{
-    AutosaveDue, FromSave, Frozen, MenuHush, Recorded, ReloadRequest, SaveRecord, SceneSwap,
-    WorldHere, copy_of, menu_holds_world, task_of,
+    AutosaveDue, FromSave, Frozen, MenuHush, ModCostsAsked, Recorded, ReloadRequest, SaveRecord,
+    SceneSwap, VehicleReload, WorldHere, copy_of, menu_holds_world, task_of,
 };
 use crate::ui_view::Ui;
 
@@ -40,7 +42,10 @@ pub(crate) fn systems() -> ScheduleConfigs<ScheduleSystem> {
     let campaign = (load, save, autosave, tell, settle_choices, hold)
         .chain()
         .run_if(hosts);
-    (hear.run_if(has_host), campaign).chain()
+    let host = (hear, reload_vehicles, tell_mod_costs)
+        .chain()
+        .run_if(has_host);
+    (host, campaign).chain()
 }
 
 /// Whether the host is in this program. It plays a campaign or a stage.
@@ -52,14 +57,22 @@ fn hosts(joined: Option<Res<Joined>>) -> bool {
     joined.is_some_and(|joined| joined.has_campaign())
 }
 
-/// The save that is loaded on a thread of its own, with its time played.
+/// The campaign that is loaded on a thread of its own. A save comes with its time played.
 type Loads = Receiver<Result<(Campaign, Option<u64>), String>>;
 
+/// Why a campaign is loaded in place of the one that runs.
+enum Why {
+    /// The player loads the save with this id.
+    Save(String),
+    /// So many vehicles were read from their files again ([`reload_vehicles`]).
+    Vehicles(usize),
+}
+
 /// What the frames of one session keep.
-#[derive(Default)]
-struct Kept {
-    /// The save that is loaded now, with its id.
-    loads: Option<(String, Mutex<Loads>)>,
+#[derive(Resource, Default)]
+pub(crate) struct Kept {
+    /// What is loaded now.
+    loads: Option<(Why, Mutex<Loads>)>,
 }
 
 /// The autosaves of a campaign with flight.
@@ -196,11 +209,8 @@ fn load(
     mut request: ResMut<ReloadRequest>,
     (settings, played): (Option<Res<Settings>>, Option<ResMut<Played>>),
     (ui, mut asked, writes): (Option<ResMut<Ui>>, ResMut<Asked>, Res<Writes>),
-    mut kept: Local<Kept>,
+    (mut kept, log): (ResMut<Kept>, Option<ResMut<ConsoleLog>>),
 ) {
-    if joined.is_added() {
-        *kept = Kept::default();
-    }
     if writes.0.is_some() {
         return;
     }
@@ -211,7 +221,7 @@ fn load(
             None => begin(&mut joined, &id, settings.as_deref()),
         };
         match loads {
-            Ok(loads) => kept.loads = Some((id, Mutex::new(loads))),
+            Ok(loads) => kept.loads = Some((Why::Save(id), Mutex::new(loads))),
             Err(why) => refused = Some(why),
         }
     }
@@ -224,24 +234,34 @@ fn load(
         }
     });
     if let Some(done) = done
-        && let Some((id, _)) = kept.loads.take()
+        && let Some((why, _)) = kept.loads.take()
         && let Some(host) = joined.campaign()
     {
         match done {
             Ok((campaign, then)) => {
-                info!(target: "saves", id, "the campaign goes on from the save");
                 let in_space = campaign.begins_outside();
                 host.load(campaign);
                 joined.cells.begin_from_save(in_space);
                 joined.loaded_look.awaits_save();
                 asked.is_loaded = true;
-                if let Some(mut played) = played {
-                    *played = Played::from(then);
+                match why {
+                    Why::Save(id) => {
+                        info!(target: "saves", id, "the campaign goes on from the save");
+                        if let Some(mut played) = played {
+                            *played = Played::from(then);
+                        }
+                    }
+                    Why::Vehicles(count) => {
+                        tell_in_console(log, Ok(format!("{count} vehicles were read again.")));
+                    }
                 }
             }
-            Err(why) => {
+            Err(wrong) => {
                 host.order(Order::Abandon);
-                refused = Some(why);
+                match why {
+                    Why::Save(_) => refused = Some(wrong),
+                    Why::Vehicles(_) => tell_in_console(log, Err(wrong)),
+                }
             }
         }
     }
@@ -259,12 +279,38 @@ fn begin(joined: &mut Joined, id: &str, settings: Option<&Settings>) -> Result<L
     if !joined.is_playing() {
         return Err("The save does not load now, because an area is loading.".into());
     }
+    let id = id.to_string();
+    let load = move |from: Files<'_>, asks: Tells<'_>| {
+        let places = (from.seats, from.settings);
+        campaign_host::load(&id, from.about, (from.installer, from.rules), places, asks)
+    };
+    begin_thread(joined, settings, load)
+}
+
+/// What a campaign is loaded from.
+struct Files<'a> {
+    about: &'a campaign_host::About,
+    installer: &'a Arc<crate::lifecycle::Installer>,
+    rules: &'a Arc<rules::RuleBook>,
+    seats: u8,
+    settings: Option<&'a Settings>,
+}
+
+/// Tells the host which area comes. The answer is the last tick of the world that stands still.
+type Tells<'a> = &'a dyn Fn(net::session::msg::InstallRequest) -> Result<u64, String>;
+
+/// Lets `load` make a campaign for this session on a thread of its own.
+fn begin_thread(
+    joined: &mut Joined,
+    settings: Option<&Settings>,
+    load: impl FnOnce(Files<'_>, Tells<'_>) -> Result<(Campaign, Option<u64>), String> + Send + 'static,
+) -> Result<Loads, String> {
     let lifecycle = joined.lifecycle.as_ref();
     let installer = Arc::clone(&lifecycle.ok_or("This run loads no areas.")?.installer);
     let (rules, seats) = (Arc::clone(&joined.joining.rules), joined.joining.seats);
     let host = joined.campaign().ok_or(NO_ANSWER)?;
     let (orders, about) = (host.orders(), host.about().cloned().ok_or(NO_ANSWER)?);
-    let (id, settings) = (id.to_string(), settings.cloned());
+    let settings = settings.cloned();
     let (tells, loads) = channel();
     let run = move || {
         let asks = |request| {
@@ -273,13 +319,153 @@ fn begin(joined: &mut Joined, id: &str, settings: Option<&Settings>) -> Result<L
             tick.recv_timeout(STOP_WAIT)
                 .map_err(|_| NO_ANSWER.to_string())
         };
-        let from = (&installer, &rules);
-        let loaded = campaign_host::load(&id, &about, from, (seats, settings.as_ref()), asks);
-        let _ = tells.send(loaded);
+        let from = Files {
+            about: &about,
+            installer: &installer,
+            rules: &rules,
+            seats,
+            settings: settings.as_ref(),
+        };
+        let _ = tells.send(load(from, &asks));
     };
     let thread = std::thread::Builder::new().name("load a save".into());
     thread.spawn(run).map_err(|why| why.to_string())?;
     Ok(loads)
+}
+
+/// Writes what came of a command into the console and the log of the program.
+fn tell_in_console(log: Option<ResMut<ConsoleLog>>, done: Result<String, String>) {
+    let (text, is_wrong) = match done {
+        Ok(text) => (text, false),
+        Err(text) => (text, true),
+    };
+    match is_wrong {
+        true => warn!(target: "console", "{text}"),
+        false => info!(target: "console", "{text}"),
+    }
+    if let Some(mut log) = log {
+        for line in text.lines() {
+            log.push(line.to_string(), is_wrong);
+        }
+    }
+}
+
+/// Reads the vehicles of the mods from their files again when the console asks for it
+/// (`reloadvehicles`), and loads the areas of the campaign again as they are now.
+fn reload_vehicles(
+    mut joined: ResMut<Joined>,
+    mut wanted: ResMut<VehicleReload>,
+    (settings, writes): (Option<Res<Settings>>, Res<Writes>),
+    (mut kept, log): (ResMut<Kept>, Option<ResMut<ConsoleLog>>),
+) {
+    if joined.is_added() {
+        *kept = Kept::default();
+    }
+    if !std::mem::take(&mut wanted.0) {
+        return;
+    }
+    let is_busy = kept.loads.is_some() || writes.0.is_some();
+    match begin_again(&mut joined, settings.as_deref(), is_busy) {
+        Ok((count, loads)) => kept.loads = Some((Why::Vehicles(count), Mutex::new(loads))),
+        Err(why) => tell_in_console(log, Err(why)),
+    }
+}
+
+/// Begins to load the campaign that runs from its files again, with the vehicles as they are in the
+/// files now. This also gives the number of vehicles.
+fn begin_again(
+    joined: &mut Joined,
+    settings: Option<&Settings>,
+    is_busy: bool,
+) -> Result<(usize, Loads), String> {
+    let host = joined.campaign();
+    let host = host.ok_or("Vehicles can only be read again in a campaign.")?;
+    if !host.is_alone() {
+        return Err("Vehicles can only be read again in a game that you play alone.".into());
+    }
+    if is_busy || !joined.is_playing() {
+        return Err("The game is loading or saving. Try again when it is done.".into());
+    }
+    let lifecycle = joined.lifecycle.as_ref();
+    let lifecycle = lifecycle.ok_or("This run loads no areas.")?;
+    let count = lifecycle.installer.install().reload_vehicles()?;
+    let seat = joined.joining.seat;
+    let host = joined.campaign().ok_or(NO_ANSWER)?;
+    let keys = host.keys().ok_or(NO_ANSWER)?;
+    let known = host.about().ok_or(NO_ANSWER)?.known.all();
+    let copy = host.look(move |universe| campaign_host::copy(universe, seat));
+    let copy = copy.ok_or(NO_ANSWER)??;
+    let load = move |from: Files<'_>, asks: Tells<'_>| {
+        // Nobody reads the hash, because this copy is never a file.
+        let saved = copy.rest.into_saved(known, keys, [0; 32]);
+        let files = (from.installer, from.rules);
+        let campaign = campaign_host::again(&saved, from.about, files, from.settings, asks)?;
+        Ok((campaign, None))
+    };
+    Ok((count, begin_thread(joined, settings, load)?))
+}
+
+/// The question to the host what the code of the mods has used.
+#[derive(Default)]
+struct Costs {
+    watch: Watch,
+    /// The game looks by itself again at this time, in seconds.
+    next_s: f64,
+    answer: Option<Mutex<Receiver<Look>>>,
+    /// Whether the console waits for the answer.
+    is_asked: bool,
+}
+
+/// Shows what the code of each mod costs when the console asked for it (`mods costs`), and looks by
+/// itself now and then, as `sim_host::tell_mod_costs` does in a campaign without flight. The
+/// host answers a few frames later.
+fn tell_mod_costs(
+    joined: Res<Joined>,
+    mut asked: ResMut<ModCostsAsked>,
+    mut log: Option<ResMut<ConsoleLog>>,
+    time: Res<Time<Real>>,
+    mut costs: Local<Costs>,
+) {
+    if joined.is_added() {
+        *costs = Costs::default();
+    }
+    let answer = costs.answer.as_ref().map(|answer| {
+        let answer = answer.lock().unwrap_or_else(PoisonError::into_inner);
+        answer.try_recv()
+    });
+    match answer {
+        Some(Ok(now)) => {
+            costs.answer = None;
+            if std::mem::take(&mut costs.is_asked) {
+                let hz = sim::TickRate::default().hz();
+                for text in crate::mod_costs::told(&costs.watch.costs(&now, hz)) {
+                    info!(target: "console", "{text}");
+                    if let Some(log) = &mut log {
+                        log.push(text, false);
+                    }
+                }
+            }
+            let now_s = time.elapsed_secs_f64();
+            if now_s >= costs.next_s {
+                costs.next_s = now_s + crate::mod_costs::LOOKS_S;
+                for text in costs.watch.look(now) {
+                    warn!(target: "mods", "{text}");
+                }
+            }
+        }
+        Some(Err(TryRecvError::Disconnected)) => costs.answer = None,
+        Some(Err(TryRecvError::Empty)) | None => {}
+    }
+    costs.is_asked |= std::mem::take(&mut asked.0);
+    let is_due = time.elapsed_secs_f64() >= costs.next_s && joined.level.mods().is_some();
+    if costs.answer.is_none()
+        && (costs.is_asked || is_due)
+        && let Some(host) = &joined.joining.own_host
+    {
+        let (tells, answer) = channel();
+        host.order(Order::ModCosts(tells));
+        costs.answer = Some(Mutex::new(answer));
+    }
 }
 
 /// Copies the campaign as it is now. Another thread writes it into `slot`. `names` says how the

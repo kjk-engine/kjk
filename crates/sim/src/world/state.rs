@@ -868,6 +868,15 @@ impl SimWorld {
     /// What the code of each mod cost since the world was made, and how many events it
     /// received, in the order of the mods.
     pub fn mod_costs(&self) -> Vec<crate::events::ModCost> {
+        self.mod_costs_beside(&mut std::collections::BTreeSet::new())
+    }
+
+    /// As [`Self::mod_costs`], without the meters in `counted`, and adds its own to them. The
+    /// handling models of vehicles have one meter for all the cells of a universe.
+    pub(crate) fn mod_costs_beside(
+        &self,
+        counted: &mut std::collections::BTreeSet<*const sim_core::costs::Meter>,
+    ) -> Vec<crate::events::ModCost> {
         let (hooks, tallies) = (self.hooks(), self.event_tallies());
         let level = self.level();
         let models = level.vehicles().costs();
@@ -882,15 +891,19 @@ impl SimWorld {
         let mods = hooks.mod_ids.iter().map(|(index, id)| {
             let own = hooks.costs.get(index);
             let of_models = models.iter().filter(|model| model.mod_index == *index);
-            let meters = own.into_iter().chain(of_models.map(|model| &model.meter));
+            let meters: Vec<_> = own
+                .into_iter()
+                .chain(of_models.map(|model| &model.meter))
+                .filter(|meter| counted.insert(std::sync::Arc::as_ptr(meter)))
+                .collect();
             let mut heavy = sim_core::costs::Heavy::new();
-            for meter in meters.clone() {
+            for meter in &meters {
                 sim_core::costs::join_heavy(&mut heavy, meter.heavy());
             }
             crate::events::ModCost {
                 mod_index: *index,
                 mod_id: id.clone(),
-                cost: meters.map(|meter| meter.read()).sum(),
+                cost: meters.iter().map(|meter| meter.read()).sum(),
                 heavy,
                 events: tallies
                     .0

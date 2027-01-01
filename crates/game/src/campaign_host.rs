@@ -621,6 +621,23 @@ pub fn load(
     Ok((campaign.map_err(wrong)?, meta.played))
 }
 
+/// Loads the areas of the campaign in `saved` from their files again, for the session `about`, which
+/// plays it now. The rest is as in [`load`].
+pub fn again(
+    saved: &Saved,
+    about: &About,
+    from: (&Arc<Installer>, &Arc<rules::RuleBook>),
+    settings: Option<&Settings>,
+    asks: impl FnOnce(InstallRequest) -> Result<u64, String>,
+) -> Result<Campaign, String> {
+    let session = Session {
+        tick: asks(saved.begins()?)?,
+        players: Arc::clone(&about.players),
+    };
+    let config = (about.config, about.flies);
+    Campaign::of_saved(saved, from, config, settings, None, Some(session))
+}
+
 /// The game of a player as a save has it.
 pub struct Copy {
     /// The cell with the character of the player.
@@ -664,16 +681,22 @@ impl Rest {
         known: BTreeMap<CellId, InstallRequest>,
         keys: Vec<(Seat, SeatKey)>,
     ) -> impl FnOnce(blake3::Hash) -> Vec<u8> + Send + 'static {
-        let Self { home, head } = self;
-        move |world| {
-            let saved = Saved {
-                world: *world.as_bytes(),
-                home,
-                known,
-                keys,
-                head: head.encode(),
-            };
-            saved.encode()
+        move |world| self.into_saved(known, keys, *world.as_bytes()).encode()
+    }
+
+    /// The same as [`Self::into_file`] before it is written. `world` is the hash of the world.
+    pub fn into_saved(
+        self,
+        known: BTreeMap<CellId, InstallRequest>,
+        keys: Vec<(Seat, SeatKey)>,
+        world: [u8; 32],
+    ) -> Saved {
+        Saved {
+            world,
+            home: self.home,
+            known,
+            keys,
+            head: self.head.encode(),
         }
     }
 }

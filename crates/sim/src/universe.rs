@@ -704,6 +704,26 @@ impl Universe {
         self.cells.get_mut(&id)
     }
 
+    /// What the code of each mod cost in all active cells together ([`SimWorld::mod_costs`]), in
+    /// the order of the mods.
+    pub fn mod_costs(&self) -> Vec<crate::events::ModCost> {
+        let mut counted = std::collections::BTreeSet::new();
+        let mut all = BTreeMap::<u32, crate::events::ModCost>::new();
+        for cell in self.cells.values() {
+            for cost in cell.sim().mod_costs_beside(&mut counted) {
+                match all.entry(cost.mod_index) {
+                    std::collections::btree_map::Entry::Vacant(free) => {
+                        free.insert(cost);
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut same) => {
+                        same.get_mut().join(cost);
+                    }
+                }
+            }
+        }
+        all.into_values().collect()
+    }
+
     pub fn active_cell_ids(&self) -> Vec<CellId> {
         self.cells.keys().copied().collect()
     }

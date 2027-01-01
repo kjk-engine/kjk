@@ -148,6 +148,10 @@ fn tells_why(world: &mut World) -> Vec<String> {
     joined.joining.own_host = Some(host);
     world.init_resource::<crate::campaign_view::Writes>();
     world.init_resource::<crate::campaign_view::Asked>();
+    world.init_resource::<crate::campaign_view::Kept>();
+    world.init_resource::<crate::sim_host::VehicleReload>();
+    world.init_resource::<crate::sim_host::ModCostsAsked>();
+    world.init_resource::<Time<Real>>();
     let mut frame = Schedule::default();
     frame.add_systems(crate::campaign_view::systems());
     frame.run(world);

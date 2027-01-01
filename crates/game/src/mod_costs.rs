@@ -11,7 +11,7 @@ pub(crate) const LOOKS_S: f64 = 10.0;
 
 /// What the mods had used at one tick.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Look {
+pub struct Look {
     pub(crate) tick: u64,
     pub(crate) mods: Vec<ModCost>,
     /// The bytes that went to other computers since the session began.

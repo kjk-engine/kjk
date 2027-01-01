@@ -138,9 +138,41 @@ pub struct ModCost {
 }
 
 impl ModCost {
+    /// Adds what the same mod cost in another cell.
+    pub fn join(&mut self, more: ModCost) {
+        self.cost = [self.cost, more.cost].into_iter().sum();
+        sim_core::costs::join_heavy(&mut self.heavy, more.heavy);
+        self.events.received += more.events.received;
+        self.events.dropped += more.events.dropped;
+        self.events.faults += more.events.faults;
+        keep_first(&mut self.events.last_fault, more.events.last_fault);
+        self.system.late += more.system.late;
+        self.system.faults += more.system.faults;
+        keep_first(&mut self.system.last_fault, more.system.last_fault);
+        self.system.most_fuel = self.system.most_fuel.max(more.system.most_fuel);
+        self.system.most_calls = self.system.most_calls.max(more.system.most_calls);
+        for (own, more) in [
+            (&mut self.vehicles, more.vehicles),
+            (&mut self.characters, more.characters),
+        ] {
+            own.missed += more.missed;
+            own.faults += more.faults;
+            keep_first(&mut own.last_fault, more.last_fault);
+        }
+        self.synced.most = self.synced.most.max(more.synced.most);
+        self.synced.over += more.synced.over;
+        self.synced.every_tick.extend(more.synced.every_tick);
+    }
+
     /// What to tell the modder about the functions in [`Self::heavy`], one sentence for each.
     pub fn heavy_calls(&self) -> Vec<String> {
         sim_core::costs::heavy_calls(&self.heavy)
+    }
+}
+
+fn keep_first(own: &mut Option<String>, more: Option<String>) {
+    if own.is_none() {
+        *own = more;
     }
 }
 

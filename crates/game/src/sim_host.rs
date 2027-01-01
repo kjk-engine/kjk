@@ -1593,6 +1593,7 @@ impl Plugin for SimHostPlugin {
             .init_resource::<CursorState>()
             .init_resource::<AutosaveDue>()
             .init_session_resource::<crate::campaign_view::Writes>()
+            .init_session_resource::<crate::campaign_view::Kept>()
             .init_session_resource::<crate::campaign_view::Asked>()
             .init_resource::<TranscriptWritten>()
             .add_systems(

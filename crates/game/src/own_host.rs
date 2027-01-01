@@ -40,6 +40,7 @@ use vfs::{Discovery, Game};
 
 use crate::by_hand::Outfit;
 use crate::campaign_host::{About, Campaign};
+use crate::mod_costs::Look;
 use crate::profile::LoadedProfile;
 use crate::settings::Settings;
 use crate::solo::OpenNet;
@@ -250,6 +251,8 @@ pub enum Order {
     Hold(bool),
     /// Reads or changes the universe.
     Look(Box<dyn FnOnce(&mut Universe) + Send>),
+    /// Asks what the code of each mod has used up to now.
+    ModCosts(Sender<Look>),
     /// Tells the player in this seat something.
     Say(Seat, String),
     /// Sends a save to the other players (`saves::copies`).
@@ -850,6 +853,15 @@ fn obey(
                 // The next recording begins with what the look changed.
                 recorder.begin_again();
                 recorder.follow(landed, now, (&mut host, server));
+            }
+        }
+        Order::ModCosts(answers) => {
+            let (mods, landed) = host.with_universe(now, server, |universe| universe.mod_costs());
+            if let Some(recorder) = recorder {
+                recorder.follow(landed, now, (&mut host, server));
+            }
+            if let Some(mods) = mods {
+                let _ = answers.send(Look::new(host.tick(), mods, server.mod_traffic()));
             }
         }
         Order::Record(folder) => {
