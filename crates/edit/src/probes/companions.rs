@@ -4,11 +4,10 @@
 //! to the table; a queued change that cannot happen; an equip the rules
 //! would refuse, warned of and made.
 
-use sim::inventory::PARTY;
 use sim::inventory::slots::{COUNT, RIGHT_WEAPON};
 use sim::module::ObjectKind;
 use sim::script::party::Npc;
-use sim::{Kind, Save, Seat, SimId};
+use sim::{Kind, Level, Save, Seat, SimId};
 
 use super::party::{k1, k1_save};
 use crate::{Editor, Who};
@@ -117,9 +116,13 @@ pub(super) fn away_standing() -> Result<String, String> {
 
 /// A companion the table keeps with a saber in its kept slots, though the
 /// item says it is worn nowhere (stripped after it was kept), takes it off
-/// as the table keeps it: the saber back with the party, the slot empty.
+/// as the table keeps it: the saber back with the items that the companion
+/// uses, the slot empty.
 pub(super) fn kept_slots_rule() -> Result<String, String> {
-    let (_, mut save) = sim::fixtures::kitchen_sink();
+    super::with_both_packs(kept_slots_rule_in)
+}
+
+fn kept_slots_rule_in(_: &Level, mut save: Save) -> Result<String, String> {
     let away = super::kept_away(&mut save)?;
     let catalog = super::armory();
     let from = save.script.party.available[&0].kept.ok_or("not kept")?.from;
@@ -135,13 +138,17 @@ pub(super) fn kept_slots_rule() -> Result<String, String> {
     {
         kept.worn = Some(worn);
     }
-    Editor::new(&mut save, &catalog).unequip(&away, RIGHT_WEAPON)?;
+    let pack = {
+        let mut edit = Editor::new(&mut save, &catalog);
+        edit.unequip(&away, RIGHT_WEAPON)?;
+        edit.pack_of(&away)?
+    };
     let holder = save.script.items.get(&saber).map(|item| item.holder);
     let kept = save.script.party.available[&0]
         .kept
         .and_then(|kept| kept.worn);
     let slot = kept.map(|worn| worn[usize::from(RIGHT_WEAPON)]);
-    if holder != Some(PARTY) || slot != Some(0) {
+    if holder != Some(pack) || slot != Some(0) {
         return Err(format!("saber with {holder:?}, kept slot {slot:?}"));
     }
     Ok("taken off as the table keeps it".into())
@@ -196,11 +203,15 @@ pub(super) fn unmade_change_k1() -> Result<String, String> {
 /// A blade that needs a feat the player lacks is put on all the same (the
 /// spec: warn, don't block), the warning naming the feat.
 pub(super) fn equip_warned() -> Result<String, String> {
-    let (_, mut save) = sim::fixtures::kitchen_sink();
+    super::with_both_packs(equip_warned_in)
+}
+
+fn equip_warned_in(_: &Level, mut save: Save) -> Result<String, String> {
     let catalog = super::armory();
     let player = Who::Player(Seat(0));
     let mut edit = Editor::new(&mut save, &catalog);
-    let blade = edit.add_item(PARTY, super::MASTERS, 1)?;
+    let pack = edit.pack_of(&player)?;
+    let blade = edit.add_item(pack, super::MASTERS, 1)?;
     let warning = edit.equip_warning(&player, blade)?.ok_or("no warning")?;
     edit.equip(&player, blade, RIGHT_WEAPON)?;
     let slot = save.script.items.get(&blade).and_then(|item| item.slot);

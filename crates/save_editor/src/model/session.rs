@@ -465,9 +465,10 @@ fn make(editor: &mut edit::Editor, change: &Change) -> Result<(), String> {
             template,
             slot,
         } => {
-            // Worn things come from what the party carries, as a player's
-            // own equip takes them.
-            let item = editor.add_item(sim::inventory::PARTY, &template, 1)?;
+            // Worn things come from what the party carries, or from the
+            // player's own items, as a player's own equip takes them.
+            let pack = editor.pack_of(&who)?;
+            let item = editor.add_item(pack, &template, 1)?;
             editor.equip(&who, item, slot)
         }
         Change::RemoveItem(id) => editor.remove_item(id),

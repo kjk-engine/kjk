@@ -56,6 +56,14 @@ equipment changes. Its sheet is its module's: give the editor the save's
 level (`edit::level_of`, `Editor::with_level`) to edit it, and to list it
 (`characters`, `unsheeted`).
 
+A project can give each player or each group their own items
+(`[session.belongs_to]`).
+`Editor::pack_of` tells whose items a character puts on, and what it takes
+off goes back there. In such a save, the credits, the items and the
+experience that the editor gives to the party go to the first player when
+the save is played on (`State::follow_rule`), each of them only when it
+belongs to the characters by the project's rules.
+
 ## Classes and influence
 
 `Editor::change_class` turns every level a character has in one class
