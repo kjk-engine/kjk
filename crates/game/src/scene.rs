@@ -1046,17 +1046,18 @@ pub struct OwnFxPosed;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OwnFxDrawn;
 
-/// The clips each creature body plays this frame and how far into each
-/// (seconds), by its model's index: written by the cast for the bodies it
+/// The clips each creature body plays this frame, how far into each
+/// (seconds) and each one's weight over those before it, by its model's index: written by the cast for the bodies it
 /// poses, read for their emitters and their glow (`viewer::Plays::Body`,
 /// `own_fx`).
 #[derive(Resource, Default)]
-pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<asset_odyssey::anim::AnimationIr>, f32)>>);
+pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<asset_odyssey::anim::AnimationIr>, f32, f32)>>);
 
 /// The line a character speaks this frame: the body's model index, its
 /// `talk` clip, the moments (seconds) of the clip's two mouth shapes the line
 /// is between, and how far (0 to 1) it is from the first to the second.
-/// Written by the conversation's view, read for the body's glow (`own_fx`).
+/// On the frame a line has ended, both are its last shape's. Written by the
+/// conversation's view, read for the body's glow (`own_fx`).
 #[derive(Resource, Default)]
 pub struct Spoken(pub Option<SpokenShapes>);
 

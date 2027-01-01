@@ -3203,16 +3203,19 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 
 ### Q-NNNN — A droid's glow is never put back
 
-- Reference:  both games' executables. A clip sets the self-illumination of a
-  creature's mesh, and the mesh keeps that value until another clip sets it.
-  Nothing puts the model's own value back.
-- Behaviour:  HK-47's eyes glow at 0.88 until his first voiced line. After a
-  line they stay at 0.51, or at the value of the moment the player skipped it.
-  His clip `die` sets them to black. His clip `getupdead` does not set them,
-  so they stay black after he gets up, until his next voiced line. T3-M4's
-  `getupdead` lights his eyes again.
+- Reference:  K1, TSL (the executables' code and the droids' models)
+- Behaviour:  a clip sets the self-illumination of a creature's mesh, and the
+  mesh keeps that value until another clip sets it. Nothing puts the model's
+  own value back. HK-47's eyes glow at 0.88 until his first voiced line.
+  After a line they stay at 0.51, or at the value of the moment the player
+  skipped it. His clip `die` sets them to black. His clip `getupdead` does
+  not set them, so they stay black after he gets up, until his next voiced
+  line. T3-M4's `getupdead` lights his eyes again.
 - Expected:   the eyes would go back to the model's own glow.
-- Status:     kept.
-- Ours:       `model_fx::Lit::key_glow`, `own_fx::pose`
-- Evidence:   the approved test `creature_glow`
-  (`a_clip_without_glow_keys_leaves_the_glow_as_it_was`).
+- Status:     kept
+- Ours:       `game::model_fx` (`Lit::key_glow`, `Lit::blend_glow`),
+  `game_render::own_fx`
+- Evidence:   read in the public decompilations of both games: a mesh takes
+  its own value when it is made, and only a clip's keys change it after
+  that. The clips named here were read from both games' `p_hk47` and from
+  T3-M4's models. The original games were not run beside kjk for this.

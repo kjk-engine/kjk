@@ -1934,11 +1934,7 @@ impl Lit {
 
     /// What `clip` keys on its node `at` seconds in, over what it shows.
     pub fn key(&mut self, fx: &ModelFx, clip: &str, at: f32) {
-        let keyed = fx
-            .surfaces
-            .get(clip)
-            .and_then(|surfaces| surfaces.get(&self.node));
-        if let Some(keys) = keyed {
+        if let Some(keys) = self.keyed(fx, clip) {
             self.alpha = sample_alpha(&keys.alpha, at).unwrap_or(self.alpha);
             self.illum = sample_illum(&keys.illum, at).unwrap_or(self.illum);
         }
@@ -1948,16 +1944,24 @@ impl Lit {
     /// `blend` of the way from its value `from` seconds in to its value `to`
     /// seconds in (the two mouth shapes of a spoken line, or one moment).
     pub fn key_glow(&mut self, fx: &ModelFx, clip: &str, (from, to): (f32, f32), blend: f32) {
-        let keyed = fx
-            .surfaces
-            .get(clip)
-            .and_then(|surfaces| surfaces.get(&self.node));
-        if let Some(keys) = keyed
+        if let Some(keys) = self.keyed(fx, clip)
             && let Some(a) = sample_illum(&keys.illum, from)
             && let Some(b) = sample_illum(&keys.illum, to)
         {
             self.illum = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * blend);
         }
+    }
+
+    /// Moves its self-illumination by `weight` (0 to 1) towards what `clip`
+    /// keys on its node `at` seconds in.
+    pub fn blend_glow(&mut self, fx: &ModelFx, clip: &str, at: f32, weight: f32) {
+        if let Some(to) = (self.keyed(fx, clip)).and_then(|keys| sample_illum(&keys.illum, at)) {
+            self.illum = [0, 1, 2].map(|i| self.illum[i] + (to[i] - self.illum[i]) * weight);
+        }
+    }
+
+    fn keyed<'a>(&self, fx: &'a ModelFx, clip: &str) -> Option<&'a Surface> {
+        fx.surfaces.get(clip)?.get(&self.node)
     }
 }
 

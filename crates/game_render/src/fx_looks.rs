@@ -245,7 +245,8 @@ pub(crate) fn own_materials(
 /// As `own_materials`, for a creature's body, whose clips key the
 /// self-illumination of its meshes and not their alpha. A mesh with a decal
 /// texture glows at full light whatever a clip keys, as in the executable
-/// (`surface::decal_glow`), so it keeps the material it has.
+/// (`surface::decal_glow`), so it keeps the material it has. `None` until
+/// one of its meshes is spawned.
 pub(crate) fn glow_materials(
     (fx, ir, nodes): (&ModelFx, &ModelIr, &[Entity]),
     textures: &BTreeMap<String, TextureIr>,
@@ -257,11 +258,12 @@ pub(crate) fn glow_materials(
             .and_then(|mesh| textures.get(mesh.texture.as_ref()?))
             .is_some_and(|texture| texture.facts.decal)
     };
-    let keyed = (fx.surfaces.values().flatten())
+    let keyed: BTreeMap<usize, bool> = (fx.surfaces.values().flatten())
         .filter(|(node, surface)| !surface.illum.is_empty() && !decal(**node))
         .map(|(&node, _)| (node, false))
         .collect();
     copied_materials(&keyed, (ir, nodes), &[], children, stores)
+        .filter(|lit| keyed.is_empty() || !lit.is_empty())
 }
 
 /// The meshes' materials, the materials and those that scroll and flip.

@@ -192,6 +192,8 @@ struct Mover {
     /// loop that has come round began longer ago than its moment.
     moments: Vec<(Arc<AnimationIr>, f32, f32, f32)>,
     names: Vec<String>,
+    /// A body's clips' weights, each over those before it.
+    weights: Vec<f32>,
     was: Vec<(Arc<AnimationIr>, f32)>,
     spaces: Vec<Mat4>,
     /// Its model's light nodes' names, lowercase (a body's lights).
@@ -427,6 +429,7 @@ fn bind(
             animators,
             moments: Vec::new(),
             names: Vec::new(),
+            weights: Vec::new(),
             was: Vec::new(),
             spaces: Vec::new(),
             light_nodes: (placed.ir.lights.iter())
@@ -576,7 +579,11 @@ fn pose(
             // Posed by the cast: only its emitters and its glow are keyed here.
             (Plays::Body, _) => {
                 let playing = bodies.0.get(&own.model).into_iter().flatten();
-                (mover.moments).extend(playing.map(|(clip, at)| (clip.clone(), *at, *at, dt)));
+                mover.weights.clear();
+                for (clip, at, weight) in playing {
+                    mover.moments.push((clip.clone(), *at, *at, dt));
+                    mover.weights.push(*weight);
+                }
             }
         }
         mover.names.resize_with(mover.moments.len(), String::new);
@@ -638,10 +645,13 @@ fn pose(
         let body = matches!(own.plays, Plays::Body);
         let line = (spoken.0.as_ref()).filter(|line| body && line.body == own.model);
         for lit in mover.lit.iter_mut().flatten() {
-            for ((_, at, ..), name) in mover.moments.iter().zip(&mover.names) {
-                if body {
-                    lit.key_glow(&own.fx, name, (*at, *at), 0.0);
-                } else {
+            let clips = mover.moments.iter().zip(&mover.names);
+            if body {
+                for (((_, at, ..), name), weight) in clips.zip(&mover.weights) {
+                    lit.blend_glow(&own.fx, name, *at, *weight);
+                }
+            } else {
+                for ((_, at, ..), name) in clips {
                     lit.key(&own.fx, name, *at);
                 }
             }
@@ -963,6 +973,7 @@ fn draw(
                         "playing": mover.moments.iter().map(|(clip, at, ..)| (&clip.name, at)).collect::<Vec<_>>(),
                         "posed": mover.animators.len(),
                         "lit": mover.lit.as_ref().map_or(0, Vec::len),
+                        "glow": mover.lit.iter().flatten().map(|lit| lit.light().1).collect::<Vec<_>>(),
                         "emitters": mover.sprays.len(),
                         "particles": mover.sprays.iter().map(Spray::particles).sum::<usize>(),
                         "shown": visibility.get(mover.root).is_ok_and(|(v, ..)| *v != Visibility::Hidden),

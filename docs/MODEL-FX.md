@@ -44,12 +44,15 @@ lightning and how to see them).
   KOTOR has seven such models: HK-47, the jawless Malak, T3-M4 and the
   astromech, Mark II, Mark IV and spyder droids. TSL has eight: the
   same without an astromech of its own, and G0-T0 and the tank droid.
-  HK-47 and Malak change as they talk. T3-M4, the astromech, the spyder
-  and G0-T0 change as they stand, walk or listen. All but Malak change
-  as they die. The executable blends a new clip's glow in over the
-  clip's transition time; kjk takes it at once. The alpha a body's
-  clips key (the sentry droid's head as it dies, a turret's barrel) is
-  not shown.
+  HK-47, Malak and the spyder change as they talk. T3-M4, the
+  astromech, the spyder and G0-T0 change as they stand, walk or listen.
+  All but Malak change as they die. Clips laid over each other blend
+  their glow by their weights. The executable also blends a body's new
+  clip in over that clip's transition time; kjk takes its glow at once.
+  In co-op, a player sees the flicker of a conversation that their own
+  screen shows, as with the lips. A hung head's own glow is not keyed
+  (no head in either game has one). The alpha a body's clips key (the
+  sentry droid's head as it dies, a turret's barrel) is not shown.
 - `kjk clips k1|tsl` counts them: every placeable's look clip (its own,
   through its supermodel, or missing), every body emitter, and every
   animation a creature's own scripts play and whether its body has the

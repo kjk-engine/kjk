@@ -219,6 +219,7 @@ pub fn install(app: &mut World, setup: Setup) {
         pending_voice: None,
         warned_voices: BTreeSet::new(),
         face: None,
+        glow_line: None,
         models: BTreeMap::new(),
         chunks: SubtitleChunks::default(),
     });
@@ -318,6 +319,8 @@ pub(crate) struct Screen {
     warned_voices: BTreeSet<String>,
     /// The speaker's mouth posed with its `talk` clip.
     face: Option<Face>,
+    /// The line that keyed its speaker's glow last, until it has ended.
+    glow_line: Option<GlowLine>,
     models: BTreeMap<String, Option<ModelIr>>,
     chunks: SubtitleChunks,
 }
@@ -439,6 +442,56 @@ struct Face {
     models: usize,
     /// The head's pose is the clip's (not its rest's).
     posed: bool,
+    /// Its body's `talk` clip, where that keys a glow. Such a clip need not
+    /// move a node (the spyder droid's).
+    glow: Option<Arc<AnimationIr>>,
+}
+
+/// The voiced line that keys a speaker's glow: the body, its `talk` clip,
+/// when the line began (sim ms), its length (s) and its last mouth shape.
+struct GlowLine {
+    body: usize,
+    clip: Arc<AnimationIr>,
+    from: u64,
+    length: f32,
+    last: u8,
+}
+
+impl GlowLine {
+    fn shapes(&self, (a, b, blend): (u8, u8, f32)) -> crate::scene::SpokenShapes {
+        let moment = |shape: u8| Lip::clip_share(shape) * self.clip.length;
+        crate::scene::SpokenShapes {
+            body: self.body,
+            clip: self.clip.clone(),
+            moments: (moment(a), moment(b)),
+            blend,
+        }
+    }
+}
+
+/// How the line that `screen` speaks keys its speaker's glow at `now` (sim
+/// ms). A line that has played to its end keys its last shape once, as the
+/// executable does. One that was skipped leaves the glow where it was.
+fn spoken_glow(screen: &mut Screen, now: f64) -> Option<crate::scene::SpokenShapes> {
+    let since = |from: u64| ((now - from as f64) / 1000.0) as f32;
+    let speaking = screen.lip.as_ref().and_then(|(lip, from, _)| {
+        let face = screen.face.as_ref()?;
+        let at = since(*from);
+        let line = GlowLine {
+            body: face.body?,
+            clip: face.glow.clone()?,
+            from: *from,
+            length: lip.length,
+            last: lip.keys.last()?.1,
+        };
+        (at >= 0.0 && at <= lip.length).then(|| (line.shapes(lip.shapes_at(at)), line))
+    });
+    if let Some((shapes, line)) = speaking {
+        screen.glow_line = Some(line);
+        return Some(shapes);
+    }
+    let line = screen.glow_line.take()?;
+    (since(line.from) >= line.length).then(|| line.shapes((line.last, line.last, 0.0)))
 }
 
 /// A node's text as the game's bytes: its own string, else its strref's
@@ -1837,6 +1890,7 @@ fn lips(
             talk: None,
             models: 0,
             posed: false,
+            glow: None,
         });
     }
     if let Some(face) = screen.face.as_ref()
@@ -1846,34 +1900,27 @@ fn lips(
     {
         let count = scene.models.len();
         let talk = head_talk(screen, (scene, &swap), &models, body);
+        let glow = body_glow(screen, (scene, &swap), body);
         if let Some(face) = screen.face.as_mut() {
             face.talk = talk;
+            face.glow = glow;
             face.models = count;
         }
     }
+    let now = view_ms(&presented.0);
+    spoken.0 = spoken_glow(screen, now);
     let Some(face) = screen.face.as_mut() else {
         return;
     };
     let Some((talk, rig)) = &face.talk else {
         return;
     };
-    let now = view_ms(&presented.0);
     let shapes = screen.lip.as_ref().and_then(|(lip, from, name)| {
         let at = ((now - *from as f64) / 1000.0) as f32;
         (at >= 0.0 && at <= lip.length).then_some((lip, at, name))
     });
     match shapes {
         Some((line, at, name)) => {
-            let (a, b, blend) = line.shapes_at(at);
-            spoken.0 = face.body.map(|body| {
-                let moment = |shape: u8| Lip::clip_share(shape) * talk.length();
-                crate::scene::SpokenShapes {
-                    body,
-                    clip: talk.clip().clone(),
-                    moments: (moment(a), moment(b)),
-                    blend,
-                }
-            });
             if let Some(rig) = rig {
                 let voice = screen
                     .voiced
@@ -1882,6 +1929,7 @@ fn lips(
                     .map(|v| v.envelope());
                 rig.pose(line, at, voice, &mut transforms);
             } else {
+                let (a, b, blend) = line.shapes_at(at);
                 let pose = |shape: u8| f32::from(shape) / f32::from(lip::SHAPES) * talk.length();
                 talk.pose_from(pose(b), (talk, pose(a)), blend, &mut transforms);
             }
@@ -1950,6 +1998,22 @@ fn head_talk(
             .and_then(|_| crate::speech::Rig::bind(&placed.ir, nodes, &clip));
         Some((animator, rig))
     })
+}
+
+/// The `talk` clip of the speaker drawn in `body`, where it keys a
+/// self-illumination. The executable plays the clip on the body as well as
+/// on the head hung on it.
+fn body_glow(
+    screen: &mut Screen,
+    (scene, swap): (&crate::viewer::LoadedScene, &SceneSwap),
+    body: usize,
+) -> Option<Arc<AnimationIr>> {
+    let resolver = module_resolver(screen, swap)?;
+    let ir = &scene.models[body].ir;
+    let clip = crate::viewer::clip(&mut screen.models, &resolver, ir, MOUTH_CLIP).ok()??;
+    let glows = (clip.settings.iter().flat_map(|node| &node.keys))
+        .any(|(kind, _)| *kind == fmt_odyssey::mdl::CONTROLLER_SELF_ILLUM);
+    glows.then_some(clip)
 }
 
 /// The clip a speaker's mouth plays its line's shapes on.
@@ -2182,6 +2246,7 @@ pub fn stop_line_probes() -> sim::probe::Checks {
         }),
         warned_voices: BTreeSet::new(),
         face: None,
+        glow_line: None,
         models: BTreeMap::new(),
         chunks: SubtitleChunks::default(),
     };
