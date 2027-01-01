@@ -243,14 +243,22 @@ pub(crate) fn own_materials(
 }
 
 /// As `own_materials`, for a creature's body, whose clips key the
-/// self-illumination of its meshes and not their alpha.
+/// self-illumination of its meshes and not their alpha. A mesh with a decal
+/// texture glows at full light whatever a clip keys, as in the executable
+/// (`surface::decal_glow`), so it keeps the material it has.
 pub(crate) fn glow_materials(
     (fx, ir, nodes): (&ModelFx, &ModelIr, &[Entity]),
+    textures: &BTreeMap<String, TextureIr>,
     children: &Query<&Children>,
     stores: MaterialStores,
 ) -> Option<Vec<Lit>> {
+    let decal = |node: usize| {
+        (ir.meshes.iter().find(|mesh| mesh.node == node))
+            .and_then(|mesh| textures.get(mesh.texture.as_ref()?))
+            .is_some_and(|texture| texture.facts.decal)
+    };
     let keyed = (fx.surfaces.values().flatten())
-        .filter(|(_, surface)| !surface.illum.is_empty())
+        .filter(|(node, surface)| !surface.illum.is_empty() && !decal(**node))
         .map(|(&node, _)| (node, false))
         .collect();
     copied_materials(&keyed, (ir, nodes), &[], children, stores)

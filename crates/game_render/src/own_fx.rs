@@ -46,6 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
+use asset_odyssey::model::ModelIr;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::prelude::*;
@@ -205,12 +206,17 @@ struct Mover {
 
 impl Mover {
     /// The scene is shown again after another one. What happened to the model
-    /// since then has no way there: it is placed as the next snapshot has it.
-    fn place_again(&mut self) {
+    /// since then has no way there: it is placed as the next snapshot has it,
+    /// and a body's meshes glow as its model (`ir`) has them until a clip
+    /// keys them.
+    fn place_again(&mut self, ir: &ModelIr) {
         self.was.clear();
         self.last_pose_hash = None;
         if let Some(look) = &mut self.look {
             *look = Look::default();
+        }
+        if self.glows {
+            (self.lit.iter_mut().flatten()).for_each(|lit| lit.reset(ir));
         }
     }
 }
@@ -355,7 +361,11 @@ fn bind(
     *last_rev = rev;
     elsewhere.follow(&mut *movers, primary.scenes(), is_new);
     if is_new {
-        movers.movers.iter_mut().for_each(Mover::place_again);
+        for mover in &mut movers.movers {
+            if let Some(own) = loaded.own_fx.get(mover.fx) {
+                mover.place_again(&loaded.models[own.model].ir);
+            }
+        }
     }
     movers.movers.retain(|mover| models.contains(mover.root));
     let ready: Vec<(usize, (Entity, &SceneModel))> = (0..loaded.own_fx.len())
@@ -620,6 +630,7 @@ fn pose(
         if mover.lit.is_none() && mover.glows {
             mover.lit = crate::fx_looks::glow_materials(
                 (&own.fx, ir, &mover.nodes),
+                &loaded.textures,
                 &children,
                 (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
             );
