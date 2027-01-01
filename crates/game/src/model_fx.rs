@@ -1944,9 +1944,9 @@ impl Lit {
         }
     }
 
-    /// What `clip` keys on its node's self-illumination alone, `blend` (0 to
-    /// 1) of the way from its value `from` seconds in to its value `to`
-    /// seconds in: the two mouth shapes of a spoken line, or one moment.
+    /// What `clip` keys on its node's self-illumination alone: the share
+    /// `blend` of the way from its value `from` seconds in to its value `to`
+    /// seconds in (the two mouth shapes of a spoken line, or one moment).
     pub fn key_glow(&mut self, fx: &ModelFx, clip: &str, (from, to): (f32, f32), blend: f32) {
         let keyed = fx
             .surfaces

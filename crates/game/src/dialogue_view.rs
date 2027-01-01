@@ -1803,8 +1803,7 @@ fn lips(
     (primary, swap, made): (PrimaryScene, Res<SceneSwap>, Option<Res<Made>>),
     models: Query<(Entity, &SceneModel), Without<DormantCell>>,
     mut transforms: Query<&mut Transform>,
-    mut facts: ResMut<console::DumpFacts>,
-    mut spoken: ResMut<crate::scene::Spoken>,
+    (mut facts, mut spoken): (ResMut<console::DumpFacts>, ResMut<crate::scene::Spoken>),
 ) {
     spoken.0 = None;
     let (Some(mut screen), Some(own), Some(scene)) = (screen, own, primary.get()) else {
