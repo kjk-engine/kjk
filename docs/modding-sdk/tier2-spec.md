@@ -527,7 +527,8 @@ These limits hold in each tick.
   when the fuel is used up wait for the next tick. When only some of the mods heard an event, the
   others hear it first in the next tick. At most 1,024 events can wait. A call of a
   script counts 25,000 units toward this limit, and each of its operations 300 more. A call of a
-  WebAssembly module counts 9,000 units and the fuel that it uses.
+  WebAssembly module counts 9,000 units and the fuel that it uses. A call that has begun goes on to
+  its end, also when the fuel is used up.
 - An event that a mod sends is handled in the same tick. When such events cause new events again
   and again, the fifth round waits for the next tick.
 
@@ -611,8 +612,11 @@ Calling a function whose interface is not declared fails and rolls back the call
 
 ## Limits of a call
 
-One call of a function can do 25,000 operations, together with the functions that it calls. A
-call that needs more fails, and the game undoes it.
+One call of a function that answers an event can do 5,000 operations, together with the functions
+that it calls. `on_dialog_cond` and `on_save_upgrade` can do 25,000. A call that needs more fails,
+and the game undoes it. A mod should stay below half of the limit. The longest call of the sample
+mods does 240 operations. A mod with more work, for example for every ship in each second, needs a
+WebAssembly module (`tier3-spec.md`).
 
 Some functions give maps, for example `table_scan`, `query_inventory`, `read_store_stock`,
 `read_craft` and `read_craft_contacts`. Each field of such a map counts as one operation. A contact

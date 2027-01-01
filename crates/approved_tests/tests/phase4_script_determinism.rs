@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use record::{ModManifest, ModSimImpact, SUPPORTED_ENGINE_API, classify_mod_sim_impact};
 use script_host::{
-    CALL_OPS_BUDGET, ScriptCaps, ScriptError, ScriptFilter, ScriptHandle, ScriptModule,
-    ScriptRecordTable, ScriptRpcBridge, ScriptRpcOutcome, canonical_dynamic_string,
+    CALL_OPS_BUDGET, EVENT_OPS_BUDGET, ScriptCaps, ScriptError, ScriptFilter, ScriptHandle,
+    ScriptModule, ScriptRecordTable, ScriptRpcBridge, ScriptRpcOutcome, canonical_dynamic_string,
 };
 use sim::components::ModComponentTables;
 use sim::hooks::{HookKey, Hooks};
@@ -100,7 +100,7 @@ fn sandbox_rejects_hot_hooks_disabled_ops_omitted_packages_and_bombs() {
         assert!(res.is_err(), "omitted package call `{name}` must fail");
     }
 
-    // 4. Infinite loop halts deterministically under `CALL_OPS_BUDGET = 25_000`.
+    // 4. Infinite loop halts deterministically under `EVENT_OPS_BUDGET = 5_000`.
     let loop_mod = ScriptModule::load(
         "probe",
         "fn on_trigger(ctx) { let i = 0; while true { i += 1; } }",
@@ -119,7 +119,8 @@ fn sandbox_rejects_hot_hooks_disabled_ops_omitted_packages_and_bombs() {
             .on_trigger("t1", 1, &mut cx, None)
             .expect_err("infinite loop must halt");
         assert!(err.to_string().contains("op budget"), "got {err}");
-        assert!(loop_mod.last_ops_used() > CALL_OPS_BUDGET);
+        assert!(loop_mod.last_ops_used() > EVENT_OPS_BUDGET);
+        assert_eq!(loop_mod.last_ops_limit(), EVENT_OPS_BUDGET);
     }
 
     // 5. String exponential growth OOM bomb halts under `MAX_STRING_SIZE = 1024`.

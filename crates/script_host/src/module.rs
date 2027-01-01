@@ -16,7 +16,7 @@ use crate::bridge::{BridgeGuard, ScriptRecordTable, ScriptRpcBridge, TopGuard};
 use crate::engine::{EngineCounters, build_hardened_engine};
 use crate::limits::{
     CALL_OPS_BUDGET, FORBIDDEN_HOT_HOOKS, MAX_INIT_OPS, MAX_SCRIPT_SOURCE_BYTES, check_data_of_top,
-    check_data_size,
+    check_data_size, most_ops,
 };
 
 /// Errors produced when loading, validating, or executing a Tier-2 script.
@@ -532,7 +532,12 @@ impl ScriptModule {
         self.counters.used()
     }
 
-    /// Invokes a named cold hook function with a fresh `CALL_OPS_BUDGET`,
+    /// How many ops that call was allowed to do.
+    pub fn last_ops_limit(&self) -> u64 {
+        self.counters.limit()
+    }
+
+    /// Invokes a named cold hook function with the operations of [`most_ops`],
     /// rewinding the pooled `Scope` back to `init_const_count` and executing
     /// with `eval_ast(false)`.
     pub fn call_hook(
@@ -542,7 +547,7 @@ impl ScriptModule {
         cx: &mut ColdCx<'_>,
         rpc: Option<&dyn ScriptRpcBridge>,
     ) -> Result<Dynamic, ScriptError> {
-        self.call_hook_inner(hook, args, cx, rpc, None, true, CALL_OPS_BUDGET)
+        self.call_hook_inner(hook, args, cx, rpc, None, true, most_ops(hook))
     }
 
     /// Invokes a named cold hook with an optional ABI v7 [`SimV7Host`] bridge
@@ -563,7 +568,7 @@ impl ScriptModule {
             rpc,
             Some((sim_v7, mod_index)),
             true,
-            CALL_OPS_BUDGET,
+            most_ops(hook),
         )
     }
 

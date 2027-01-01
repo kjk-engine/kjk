@@ -47,6 +47,10 @@ impl EngineCounters {
     pub fn used(&self) -> u64 {
         self.ops_used.load(Ordering::Relaxed)
     }
+
+    pub fn limit(&self) -> u64 {
+        self.ops_budget.load(Ordering::Relaxed)
+    }
 }
 
 /// Builds a hardened, deterministic Rhai `Engine` following the locked Phase 4.6

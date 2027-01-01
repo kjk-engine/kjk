@@ -18,7 +18,8 @@ pub const MOST_EVENTS_OF_ALL: u32 = 1_024;
 /// The most fuel that the event functions of all mods use in a tick. When it is used up, the
 /// rest of the events wait for the next tick. When only some of the mods have heard an event, the
 /// others hear it first in the next tick. A call that has begun goes on to its end, so a tick can
-/// use a little more.
+/// use more: up to the limit of one call, which is 1,525,000 for a script
+/// (`script_host::limits::EVENT_OPS_BUDGET`).
 pub const MOST_FUEL_OF_EVENTS: u64 = 400_000;
 
 /// The most events that wait for the next tick because of [`MOST_FUEL_OF_EVENTS`]. More of them

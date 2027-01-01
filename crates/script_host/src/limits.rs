@@ -9,6 +9,23 @@ use crate::binary::Binary;
 /// counter (never Rhai's built-in `max_operations`, which resets per nested call).
 pub const CALL_OPS_BUDGET: u64 = 25_000;
 
+/// The same for a function that answers an event ([`most_ops`]). Scripts can hear events in every
+/// tick, and a call that has begun goes on to its end. So one call may not use much more than the
+/// event functions of all mods have in a tick. The longest call of the sample mods and projects
+/// does 240 operations.
+pub const EVENT_OPS_BUDGET: u64 = 5_000;
+
+/// How many operations one call of the function `hook` can do. The condition of a conversation and
+/// the change of an old save answer no event.
+pub fn most_ops(hook: &str) -> u64 {
+    let answers_event = ALLOWED_COLD_HOOKS.contains(&hook)
+        && !["on_dialog_cond", "on_save_upgrade"].contains(&hook);
+    match answers_event {
+        true => EVENT_OPS_BUDGET,
+        false => CALL_OPS_BUDGET,
+    }
+}
+
 /// Maximum operations allowed during one-time top-level constant initialization.
 pub const MAX_INIT_OPS: u64 = 50_000;
 

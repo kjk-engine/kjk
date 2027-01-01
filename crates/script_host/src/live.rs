@@ -11,7 +11,7 @@ use sim_core::costs::{Meter, Peak};
 use sim_core::events::{Actors, ENGINE, EventHook, Subscribed, fact, topics};
 
 use crate::bridge::ScriptRpcBridge;
-use crate::limits::{CALL_COST, CALL_OPS_BUDGET, OP_COST, TIER2_OP_FUEL_WEIGHT};
+use crate::limits::{CALL_COST, OP_COST, TIER2_OP_FUEL_WEIGHT};
 use crate::module::{ScriptError, ScriptHandle, ScriptModule};
 
 /// The functions of a script that an event of the engine calls, each with the event's topic.
@@ -63,8 +63,7 @@ impl LiveScript {
         cx.use_fuel(CALL_COST.saturating_add(ops.saturating_mul(OP_COST)));
         let fuel = ops * TIER2_OP_FUEL_WEIGHT;
         self.meter.add(1, fuel, nanos);
-        // The limit of a script counts its operations, whichever of its functions runs.
-        let limit = CALL_OPS_BUDGET;
+        let limit = self.handle.last_ops_limit();
         self.meter.used("the script", Peak { used: ops, limit });
         if result.is_err() {
             self.meter.fault();
