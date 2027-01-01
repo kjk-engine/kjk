@@ -384,7 +384,7 @@ fn forget(mut shots: ResMut<BlasterShots>) {
 
 /// Model `name` read for `module`, with its light's keys.
 fn read(installer: &Installer, module: &str, name: &str) -> Option<Arc<Read>> {
-    let resolver = installer.resolver(module).ok()?;
+    let resolver = installer.resolver_of_place(module).ok()?;
     let model = fx_model::load(&resolver, name, false)?;
     let textures = fx_model::textures(&resolver, std::iter::once(&model));
     let light = crate::viewer::parsed(&resolver, name)
@@ -436,9 +436,9 @@ fn colour_at(keys: &[(f32, Vec3)], at: f32) -> Option<Vec3> {
 }
 
 /// The feats' rows' `Imp_Impact_Node` models.
-fn feat_models(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
+pub(crate) fn feat_models(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
     let Some(table) = installer
-        .resolver(module)
+        .resolver_of_place(module)
         .ok()
         .and_then(|resolver| resolver.two_da("visualeffects"))
     else {

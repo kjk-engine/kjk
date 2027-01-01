@@ -127,6 +127,10 @@ const GROUPS: &[Group] = &[
         || kjk_game::progress::reload_probes(::sim_probes::coop_talk::fall_and_reload()),
     ),
     ("screen shake", kjk_game::script_fx::shake_probes),
+    (
+        "effects outside of areas",
+        kjk_game::script_fx::outside_of_areas_probes,
+    ),
     ("effect head node", kjk_game::script_fx::head_node_probes),
     ("effect aim", kjk_game::script_fx::aim_probes),
     ("beam source", kjk_game::script_fx::beam_source_probes),

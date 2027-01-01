@@ -2206,6 +2206,14 @@ impl Install {
         }
     }
 
+    /// The files that the place `name` is drawn with. A module has its own files. Open space, the
+    /// room of a ship and a port that a mod made are no modules, so they have the files that all
+    /// modules share.
+    pub fn resolver_of_place(&self, name: &str) -> Result<Resolver, String> {
+        let is_module = self.base()?.has_module(&self.index, name);
+        self.resolver(is_module.then_some(name))
+    }
+
     /// `resolver` with the animations as they are now (`reload_vehicles`).
     fn with_animations(&self, mut resolver: Resolver) -> Resolver {
         let animations = self.animations();

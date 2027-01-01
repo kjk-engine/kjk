@@ -328,5 +328,8 @@ kjk play --stage sta_m45ad --arrive sta_way_captive2 --run k_psta_cutdrain2 --he
 - Each model is hidden its first two frames, until its keyed meshes have
   materials of their own, and goes once it has ended and its clips and
   particles are done.
+- Open space, the room of a ship and a port that a mod made are no modules. Their effects, blaster
+  bolts and grenades are read from the files that all modules share
+  (`Installer::resolver_of_place`, checked by `kjk sim probes --only "effects outside of areas"`).
 - The console's `vfx ROW TAG [SECONDS] [FROM]` plays one by hand (`player`
   the first seat's body), for checking them.

@@ -560,6 +560,12 @@ impl Installer {
         self.install.resolver(Some(module))
     }
 
+    /// The files that the place `name` is drawn with (`Install::resolver_of_place`), also when it
+    /// is no module.
+    pub fn resolver_of_place(&self, name: &str) -> Result<Resolver, String> {
+        self.install.resolver_of_place(name)
+    }
+
     /// A request for `module` of this installer's game, for a world of
     /// `seats` players.
     pub fn request(&self, module: &str, arrival: Option<&str>, seats: u8) -> Request {

@@ -138,9 +138,9 @@ pub(crate) fn uninstall(world: &mut World) {
 }
 
 /// The grenade rows' `projmodel`, read for `module`.
-fn table(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
+pub(crate) fn table(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
     let Some(spells) = installer
-        .resolver(module)
+        .resolver_of_place(module)
         .ok()
         .and_then(|resolver| resolver.two_da("spells"))
     else {

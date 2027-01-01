@@ -841,7 +841,12 @@ fn sound_name(resref: &str) -> String {
 /// `visualeffects.2da`'s rows that draw or sound anything, by their labels
 /// (the effects' numbers).
 fn table(installer: &Installer, module: &str) -> BTreeMap<u16, Row> {
-    let read = || installer.resolver(module).ok()?.two_da("visualeffects");
+    let read = || {
+        installer
+            .resolver_of_place(module)
+            .ok()?
+            .two_da("visualeffects")
+    };
     read().map_or_else(BTreeMap::new, |table| rows(&table))
 }
 
@@ -910,6 +915,60 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
             active.then_some((id, found))
         })
         .collect()
+}
+
+/// The probes of the effects where there is no module (`kjk sim probes --only "effects outside of
+/// areas"`), for each game on this machine. Open space, the room of a ship and a port that a mod
+/// made have the script effects, the blaster bolts and the grenades of the game. A shield of a
+/// character keeps its model, its texture and its sound there.
+#[cfg(feature = "probes")]
+pub fn outside_of_areas_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    use vfs::Game;
+    const PLACES: [&str; 4] = ["space", "space7", "inside1a2b", "port:dantooine"];
+    // `VFX_DUR_SHIELD_RED_MARK_II`, which has the sphere of an energy shield.
+    const SHIELD: u16 = 2034;
+    let discovery = crate::discover();
+    let games = [(Game::Kotor1, "end_m01aa"), (Game::Kotor2, "001ebo")];
+    let mut checks = Vec::new();
+    for (game, module) in games {
+        let anims = Arc::new(sim::motion::AnimTable::stand_in());
+        let Ok(installer) = Installer::without_import(&discovery, game, anims) else {
+            continue;
+        };
+        let counts = |place: &str| {
+            let effects = table(&installer, place);
+            let shield = effects.get(&SHIELD);
+            let models = shield.into_iter().flat_map(Row::models);
+            let sounds = shield.into_iter().flat_map(Row::sounds);
+            [
+                effects.len(),
+                crate::blaster_view::feat_models(&installer, place).len(),
+                crate::grenade_view::table(&installer, place).len(),
+                models
+                    .filter(|name| read(&installer, place, name).is_some())
+                    .count(),
+                sounds
+                    .filter(|name| read_sound(&installer, place, name).is_some())
+                    .count(),
+            ]
+        };
+        let expected = counts(module);
+        let found = PLACES.map(|place| (place, counts(place)));
+        let passed = expected.iter().all(|&count| count > 0)
+            && found.iter().all(|(_, counts)| *counts == expected);
+        checks.push((
+            match game {
+                Game::Kotor1 => "k1: effects, bolts and grenades without a module",
+                _ => "tsl: effects, bolts and grenades without a module",
+            },
+            check(passed, format!("{module} {expected:?}, {found:?}")),
+        ));
+    }
+    if checks.is_empty() {
+        checks.push(("an install", check(true, "none on this machine".into())));
+    }
+    checks
 }
 
 /// The screen shake's probes (`kjk sim probes --only "screen shake"`):
@@ -1075,7 +1134,7 @@ pub(crate) fn lasting_glow(resolver: &vfs::resolver::Resolver, effect: u16) -> O
 
 /// Model `name` and its textures, read for `module`.
 pub(crate) fn read(installer: &Installer, module: &str, name: &str) -> Read {
-    let resolver = installer.resolver(module).ok()?;
+    let resolver = installer.resolver_of_place(module).ok()?;
     let model = fx_model::load(&resolver, name, false)?;
     let textures = fx_model::textures(&resolver, std::iter::once(&model));
     Some((Arc::new(model), Arc::new(textures)))
@@ -1083,12 +1142,12 @@ pub(crate) fn read(installer: &Installer, module: &str, name: &str) -> Read {
 
 /// Texture `name`, read for `module`.
 fn read_texture(installer: &Installer, module: &str, name: &str) -> Option<TextureIr> {
-    crate::viewer::texture(&installer.resolver(module).ok()?, name)
+    crate::viewer::texture(&installer.resolver_of_place(module).ok()?, name)
 }
 
 /// Sound `resref`, read for `module`.
 fn read_sound(installer: &Installer, module: &str, resref: &str) -> Option<audio::Clip> {
-    let resolver = installer.resolver(module).ok()?;
+    let resolver = installer.resolver_of_place(module).ok()?;
     let bytes = crate::sound::kotor_file(&resolver, resref)?;
     audio::Clip::kotor(&bytes).ok()
 }
