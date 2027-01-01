@@ -1,0 +1,18 @@
+{
+  "name": "male_worksuit01",
+  "label": "Work dungarees",
+  "gender": "male",
+  "layer": "middle",
+  "slot": "whole body",
+  "source": "mpfb_user_data/clothes/male_worksuit01/male_worksuit01.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "shirt",
+    "dungarees"
+  ],
+  "chest_fit": "natural",
+  "over": [
+    "male_shoes03"
+  ]
+}

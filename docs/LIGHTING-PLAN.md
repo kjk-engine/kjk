@@ -1208,8 +1208,9 @@ shadow. The build's GPU and CPU times are not measured.
   each door (`DoorModel`), has its casting meshes listed each frame in
   the main world. That is every placeable that could have kept tiles,
   not only those a lamp lights. A mesh's structure is built the first
-  time it is shown, and kept for 600 frames after it was last shown. An
-  instance's transform is written every frame, not only when it moves.
+  time it is shown, and kept for 600 frames after it was last shown. Since
+  2026-12-22 it goes at once when its mesh is gone, and so does a
+  character's structure. An instance's transform is written every frame, not only when it moves.
   A mesh whose position is not the first three floats of its vertex
   would get no structure, and the dump counts it (`unfit`). None did in
   the four scenes run. Since the change told under "Why Ultra is slow on

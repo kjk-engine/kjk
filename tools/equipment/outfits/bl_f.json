@@ -1,0 +1,6516 @@
+{
+"arms_out": 8,
+ "name": "bl",
+ "label": "Soldier clothes",
+ "game": "k1",
+ "model": "pfbbl",
+ "surface": [
+  "k1",
+  "pfbfm"
+ ],
+ "side": "f",
+ "texture": "pfbbl01",
+ "loose": false,
+ "mirror": "left",
+ "patch_folds": true,
+ "sew_slits": true,
+ "wrist": 97,
+ "sleeve": 85,
+ "neck": [
+  [
+   0,
+   105.6
+  ],
+  [
+   30,
+   107
+  ],
+  [
+   60,
+   109.6
+  ],
+  [
+   90,
+   111.8
+  ],
+  [
+   130,
+   113.4
+  ],
+  [
+   180,
+   114.2
+  ]
+ ],
+ "gloves": {
+  "start": 0.8,
+  "material": "glove"
+ },
+ "suit_folds": {
+  "seconds": 0.9,
+  "loose": {
+   "trunk": 1.1,
+   "thigh": 1.3,
+   "shin": 1.5,
+   "upperarm": 1.5,
+   "forearm": 1.5
+  },
+  "soft": 22,
+  "tilt": {
+   "trunk": 22,
+   "thigh": 20,
+   "shin": 17,
+   "upperarm": 24,
+   "forearm": 24
+  },
+  "starts": {
+   "places": [
+    {
+     "on": "trunk",
+     "at": [
+      0,
+      -3
+     ],
+     "reach": 170,
+     "deep": 1.3
+    },
+    {
+     "on": "trunk",
+     "at": [
+      40,
+      31
+     ],
+     "reach": 110,
+     "deep": 1.1
+    },
+    {
+     "on": "trunk",
+     "at": [
+      180,
+      2
+     ],
+     "reach": 130,
+     "deep": 0.9
+    },
+    {
+     "on": "trunk",
+     "at": [
+      88,
+      60
+     ],
+     "reach": 120,
+     "deep": 0.8
+    }
+   ],
+   "uneven": 0.7,
+   "quiet": 0.12,
+   "seed": 3,
+   "limbs": [
+    "trunk",
+    "thigh"
+   ]
+  }
+ },
+ "cut": {"turn": {"suit": 0, "tunic": 0, "coat": 0, "robe": 0, "shirt": 0, "skirt": 0, "trousers": 0}},
+ "looks": [
+  {
+   "name": "k1_01",
+   "label": "Blue shirt",
+   "items": [
+    [
+     "k1",
+     1
+    ]
+   ],
+   "texture": "pfbbl01",
+   "details": [
+    {
+     "in": "neckband",
+     "do": "stitch",
+     "inset": 3.4,
+     "pitch": 4,
+     "colour": [
+      0.42,
+      0.5,
+      0.54
+     ]
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "inset": 6,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "inset": 9,
+     "width": 2.4,
+     "depth": 1.0
+    },
+    {
+     "in": "collar",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "collar",
+     "do": "groove",
+     "inset": 8,
+     "width": 2.4,
+     "depth": 0.9
+    },
+    {
+     "in": "shoulder",
+     "do": "groove",
+     "inset": 9,
+     "width": 2.4,
+     "depth": 1.0
+    },
+    {
+     "in": "shoulder",
+     "do": "stitch",
+     "inset": 12,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "shoulder",
+     "do": "stitch",
+     "inset": 5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "wrap",
+     "do": "stitch",
+     "inset": 4,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "belt",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "hip_belt",
+     "do": "stitch",
+     "inset": 5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "hip_belt",
+     "do": "groove",
+     "inset": 9,
+     "width": 2.4,
+     "depth": 0.8
+    },
+    {
+     "in": "strap",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "strap_over",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "buckle",
+     "do": "groove",
+     "inset": 5,
+     "width": 2.4,
+     "depth": 0.9
+    },
+    {
+     "in": "buckle_plate",
+     "do": "groove",
+     "inset": 4,
+     "width": 2.4,
+     "depth": 0.8
+    },
+    {
+     "in": "belt_pouch",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "belt_flap",
+     "do": "stitch",
+     "inset": 3.6,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "pouch_top",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "tongue_a",
+     "do": "stitch",
+     "inset": 3,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "tongue_b",
+     "do": "stitch",
+     "inset": 3,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "pouch_mid",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "flap_mid",
+     "do": "stitch",
+     "inset": 3.6,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "pouch_mid",
+     "do": "groove",
+     "inset": 9,
+     "width": 2.4,
+     "depth": 0.8
+    },
+    {
+     "in": "chap",
+     "do": "stitch",
+     "inset": 5,
+     "pitch": 4.4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "chap",
+     "do": "stitch",
+     "inset": 9,
+     "pitch": 4.4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "drop",
+     "do": "stitch",
+     "inset": 4,
+     "pitch": 4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "knee",
+     "do": "groove",
+     "inset": 8,
+     "width": 2.6,
+     "depth": 1.4
+    },
+    {
+     "in": "knee",
+     "do": "stitch",
+     "inset": 11,
+     "pitch": 4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "knee_cloth",
+     "do": "groove",
+     "line": [
+      [
+       -200,
+       83.4
+      ],
+      [
+       200,
+       83.4
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4
+    },
+    {
+     "in": "knee_cloth",
+     "do": "groove",
+     "line": [
+      [
+       -200,
+       86.6
+      ],
+      [
+       200,
+       86.6
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4
+    },
+    {
+     "in": "knee_cloth",
+     "do": "groove",
+     "line": [
+      [
+       -200,
+       89.8
+      ],
+      [
+       200,
+       89.8
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4
+    },
+    {
+     "in": "boot",
+     "do": "stitch",
+     "inset": 5,
+     "pitch": 4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "boot",
+     "do": "groove",
+     "inset": 9,
+     "width": 2.4,
+     "depth": 1.0
+    },
+    {
+     "in": "boot",
+     "do": "seam",
+     "line": [
+      [
+       0,
+       6
+      ],
+      [
+       -2,
+       50
+      ],
+      [
+       0,
+       92
+      ]
+     ],
+     "width": 9,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "boot",
+     "do": "seam",
+     "line": [
+      [
+       178,
+       -8
+      ],
+      [
+       179,
+       50
+      ],
+      [
+       179,
+       96
+      ]
+     ],
+     "width": 9,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "boot_band_a",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "boot_band_b",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "sheath",
+     "do": "stitch",
+     "inset": 4,
+     "pitch": 4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "pommel",
+     "do": "groove",
+     "inset": 5,
+     "width": 2.4,
+     "depth": 1.0
+    },
+    {
+     "in": "gauntlet",
+     "do": "stitch",
+     "inset": 5,
+     "pitch": 4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "gauntlet",
+     "do": "groove",
+     "inset": 9,
+     "width": 2.4,
+     "depth": 0.9
+    },
+    {
+     "in": "pack_hatch",
+     "do": "groove",
+     "inset": 5,
+     "width": 2.4,
+     "depth": 1.2
+    },
+    {
+     "in": "pack_panel",
+     "do": "groove",
+     "inset": 9,
+     "width": 2.4,
+     "depth": 0.9
+    },
+    {
+     "in": "pack_hood",
+     "do": "groove",
+     "inset": 8,
+     "width": 2.4,
+     "depth": 0.9
+    },
+    {
+     "in": "vest",
+     "do": "step",
+     "outline": [
+      [
+       8,
+       77.6
+      ],
+      [
+       17,
+       77.6
+      ],
+      [
+       19,
+       86
+      ],
+      [
+       26,
+       95
+      ],
+      [
+       33,
+       101
+      ],
+      [
+       22,
+       105
+      ],
+      [
+       8,
+       104
+      ]
+     ],
+     "height": 2.6,
+     "corner": 5,
+     "soft": 4
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "outline": [
+      [
+       9.4,
+       78.8
+      ],
+      [
+       16.2,
+       78.8
+      ],
+      [
+       18,
+       86
+      ],
+      [
+       25,
+       95
+      ],
+      [
+       31,
+       100.4
+      ],
+      [
+       21.4,
+       103.6
+      ],
+      [
+       9.4,
+       102.8
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ],
+     "corner": 4
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -7.4,
+       91.4
+      ],
+      [
+       7.4,
+       91.4
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.6
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -7.4,
+       95.4
+      ],
+      [
+       7.4,
+       95.4
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.6
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -7.4,
+       99.4
+      ],
+      [
+       7.4,
+       99.4
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.6
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -7.4,
+       90.5
+      ],
+      [
+       7.4,
+       90.5
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -7.4,
+       94.5
+      ],
+      [
+       7.4,
+       94.5
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -7.4,
+       98.5
+      ],
+      [
+       7.4,
+       98.5
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -19,
+       50.6
+      ],
+      [
+       0,
+       49.9
+      ],
+      [
+       19,
+       50.6
+      ]
+     ],
+     "width": 2.8,
+     "depth": 2.0,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -19,
+       54.6
+      ],
+      [
+       0,
+       53.9
+      ],
+      [
+       19,
+       54.6
+      ]
+     ],
+     "width": 2.8,
+     "depth": 2.0,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -19,
+       58.6
+      ],
+      [
+       0,
+       57.9
+      ],
+      [
+       19,
+       58.6
+      ]
+     ],
+     "width": 2.8,
+     "depth": 2.0,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -19,
+       62.6
+      ],
+      [
+       0,
+       61.9
+      ],
+      [
+       19,
+       62.6
+      ]
+     ],
+     "width": 2.8,
+     "depth": 2.0,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -19,
+       66.6
+      ],
+      [
+       0,
+       65.89999999999999
+      ],
+      [
+       19,
+       66.6
+      ]
+     ],
+     "width": 2.8,
+     "depth": 2.0,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       -19,
+       70.6
+      ],
+      [
+       0,
+       69.89999999999999
+      ],
+      [
+       19,
+       70.6
+      ]
+     ],
+     "width": 2.8,
+     "depth": 2.0,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -19,
+       49.6
+      ],
+      [
+       0,
+       48.9
+      ],
+      [
+       19,
+       49.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ],
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -19,
+       53.6
+      ],
+      [
+       0,
+       52.9
+      ],
+      [
+       19,
+       53.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ],
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -19,
+       57.6
+      ],
+      [
+       0,
+       56.9
+      ],
+      [
+       19,
+       57.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ],
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -19,
+       61.6
+      ],
+      [
+       0,
+       60.9
+      ],
+      [
+       19,
+       61.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ],
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -19,
+       65.6
+      ],
+      [
+       0,
+       64.89999999999999
+      ],
+      [
+       19,
+       65.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ],
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "stitch",
+     "line": [
+      [
+       -19,
+       69.6
+      ],
+      [
+       0,
+       68.89999999999999
+      ],
+      [
+       19,
+       69.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ],
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       31,
+       67
+      ],
+      [
+       40,
+       67.6
+      ],
+      [
+       50,
+       67.96
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       31,
+       72
+      ],
+      [
+       40,
+       72.8
+      ],
+      [
+       50,
+       73.28
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4,
+     "round": 3
+    },
+    {
+     "in": "vest",
+     "do": "groove",
+     "line": [
+      [
+       42,
+       78
+      ],
+      [
+       50,
+       84
+      ],
+      [
+       55,
+       92
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4,
+     "round": 4
+    },
+    {
+     "in": "vest",
+     "do": "seam",
+     "line": [
+      [
+       180,
+       40
+      ],
+      [
+       180,
+       108
+      ]
+     ],
+     "width": 11,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "strap",
+     "do": "stitch",
+     "line": [
+      [
+       21,
+       52.6
+      ],
+      [
+       31,
+       52.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "strap",
+     "do": "stitch",
+     "line": [
+      [
+       21,
+       55.6
+      ],
+      [
+       31,
+       55.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "strap",
+     "do": "stitch",
+     "line": [
+      [
+       21,
+       71
+      ],
+      [
+       31,
+       71
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "strap",
+     "do": "bolt",
+     "at": [
+      25.8,
+      61
+     ],
+     "size": 9,
+     "height": 2.2,
+     "material": "steel"
+    },
+    {
+     "in": "buckle",
+     "do": "groove",
+     "line": [
+      [
+       -6,
+       39.2
+      ],
+      [
+       11.6,
+       39.2
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.2
+    },
+    {
+     "in": "buckle",
+     "do": "groove",
+     "line": [
+      [
+       -6,
+       45.2
+      ],
+      [
+       11.6,
+       45.2
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.2
+    },
+    {
+     "in": "buckle",
+     "do": "bolt",
+     "at": [
+      12,
+      39
+     ],
+     "size": 6,
+     "height": 1.0
+    },
+    {
+     "in": "buckle",
+     "do": "bolt",
+     "at": [
+      12,
+      45.3
+     ],
+     "size": 6,
+     "height": 1.0
+    },
+    {
+     "in": "belt_flap",
+     "do": "step",
+     "outline": [
+      [
+       26.6,
+       42
+      ],
+      [
+       35.2,
+       42
+      ],
+      [
+       35.2,
+       46.2
+      ],
+      [
+       26.6,
+       46.2
+      ]
+     ],
+     "height": 1.8,
+     "corner": 2,
+     "material": "steel"
+    },
+    {
+     "in": "belt_flap",
+     "do": "slot",
+     "outline": [
+      [
+       28,
+       43
+      ],
+      [
+       33.8,
+       43
+      ],
+      [
+       33.8,
+       46.2
+      ],
+      [
+       28,
+       46.2
+      ]
+     ],
+     "depth": 1.8,
+     "corner": 1
+    },
+    {
+     "in": "tongue_a",
+     "do": "bolt",
+     "at": [
+      26.92,
+      91.56
+     ],
+     "size": 8,
+     "height": 2.2,
+     "material": "steel"
+    },
+    {
+     "in": "tongue_b",
+     "do": "bolt",
+     "at": [
+      35.42,
+      91.43
+     ],
+     "size": 8,
+     "height": 2.2,
+     "material": "steel"
+    },
+    {
+     "in": "flap_mid",
+     "do": "groove",
+     "line": [
+      [
+       21.6,
+       84.8
+      ],
+      [
+       40,
+       84.4
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.0
+    },
+    {
+     "in": "hanger",
+     "do": "stitch",
+     "inset": 4.5,
+     "pitch": 4,
+     "colour": [
+      0.52,
+      0.3,
+      0.14
+     ]
+    },
+    {
+     "in": "hanger",
+     "do": "groove",
+     "inset": 8,
+     "width": 2.4,
+     "depth": 0.8
+    },
+    {
+     "in": "thigh_band",
+     "do": "stitch",
+     "inset": 3.4,
+     "pitch": 4,
+     "colour": [
+      0.16,
+      0.15,
+      0.15
+     ]
+    },
+    {
+     "in": "holster",
+     "do": "stitch",
+     "inset": 5,
+     "pitch": 4.4,
+     "colour": [
+      0.16,
+      0.15,
+      0.15
+     ]
+    },
+    {
+     "in": "holster_cover",
+     "do": "groove",
+     "inset": 7,
+     "width": 2.6,
+     "depth": 1.2
+    },
+    {
+     "in": "holster_cover",
+     "do": "stitch",
+     "inset": 11,
+     "pitch": 4.4,
+     "colour": [
+      0.16,
+      0.15,
+      0.15
+     ]
+    },
+    {
+     "in": "holster_strap",
+     "do": "stitch",
+     "inset": 3.4,
+     "pitch": 4,
+     "colour": [
+      0.16,
+      0.15,
+      0.15
+     ]
+    },
+    {
+     "in": "chap",
+     "do": "groove",
+     "outline": [
+      [
+       -10,
+       44
+      ],
+      [
+       10,
+       36
+      ],
+      [
+       34,
+       38
+      ],
+      [
+       50,
+       46
+      ],
+      [
+       52,
+       62
+      ],
+      [
+       38,
+       69.4
+      ],
+      [
+       0,
+       68.6
+      ],
+      [
+       -14,
+       60
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4,
+     "corner": 8
+    },
+    {
+     "in": "chap",
+     "do": "stitch",
+     "outline": [
+      [
+       -7.6,
+       45.4
+      ],
+      [
+       11,
+       38
+      ],
+      [
+       33,
+       40
+      ],
+      [
+       47.4,
+       47.2
+      ],
+      [
+       49.4,
+       61
+      ],
+      [
+       36.6,
+       67.4
+      ],
+      [
+       1,
+       66.8
+      ],
+      [
+       -11.4,
+       59
+      ]
+     ],
+     "pitch": 4.4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ],
+     "corner": 7
+    },
+    {
+     "in": "chap",
+     "do": "seam",
+     "line": [
+      [
+       92,
+       46
+      ],
+      [
+       92,
+       75
+      ]
+     ],
+     "width": 9,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "drop",
+     "do": "bolt",
+     "at": [
+      16,
+      16
+     ],
+     "size": 7,
+     "height": 1.6,
+     "material": "steel"
+    },
+    {
+     "in": "drop",
+     "do": "bolt",
+     "at": [
+      16,
+      22
+     ],
+     "size": 7,
+     "height": 1.6,
+     "material": "steel"
+    },
+    {
+     "in": "knee",
+     "do": "groove",
+     "line": [
+      [
+       56,
+       79.6
+      ],
+      [
+       84,
+       80.0
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.5
+    },
+    {
+     "in": "knee",
+     "do": "groove",
+     "line": [
+      [
+       56,
+       82.6
+      ],
+      [
+       84,
+       83.0
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.5
+    },
+    {
+     "in": "knee",
+     "do": "groove",
+     "line": [
+      [
+       56,
+       85.6
+      ],
+      [
+       84,
+       86.0
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.5
+    },
+    {
+     "in": "knee",
+     "do": "groove",
+     "line": [
+      [
+       56,
+       88.6
+      ],
+      [
+       84,
+       89.0
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.5
+    },
+    {
+     "in": "knee",
+     "do": "groove",
+     "line": [
+      [
+       -60,
+       90
+      ],
+      [
+       -30,
+       93.4
+      ],
+      [
+       10,
+       94.6
+      ],
+      [
+       44,
+       93.6
+      ],
+      [
+       66,
+       90.6
+      ]
+     ],
+     "width": 2.6,
+     "depth": 1.4,
+     "round": 3
+    },
+    {
+     "in": "band_buckle_a",
+     "do": "slot",
+     "outline": [
+      [
+       118,
+       20.6
+      ],
+      [
+       136,
+       20.6
+      ],
+      [
+       136,
+       25.4
+      ],
+      [
+       118,
+       25.4
+      ]
+     ],
+     "depth": 2.4,
+     "corner": 1.5,
+     "material": "brown"
+    },
+    {
+     "in": "band_buckle_b",
+     "do": "slot",
+     "outline": [
+      [
+       118,
+       53.6
+      ],
+      [
+       136,
+       53.6
+      ],
+      [
+       136,
+       58.4
+      ],
+      [
+       118,
+       58.4
+      ]
+     ],
+     "depth": 2.4,
+     "corner": 1.5,
+     "material": "brown"
+    },
+    {
+     "in": "sheath",
+     "do": "groove",
+     "line": [
+      [
+       80,
+       23
+      ],
+      [
+       128,
+       25
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.2
+    },
+    {
+     "in": "knife",
+     "do": "groove",
+     "line": [
+      [
+       91,
+       0
+      ],
+      [
+       118,
+       0
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.4
+    },
+    {
+     "in": "knife",
+     "do": "groove",
+     "line": [
+      [
+       91,
+       4
+      ],
+      [
+       118,
+       4
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.4
+    },
+    {
+     "in": "knife",
+     "do": "groove",
+     "line": [
+      [
+       91,
+       8
+      ],
+      [
+       118,
+       8
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.4
+    },
+    {
+     "in": "knife",
+     "do": "groove",
+     "line": [
+      [
+       91,
+       12
+      ],
+      [
+       118,
+       12
+      ]
+     ],
+     "width": 2.4,
+     "depth": 1.4
+    },
+    {
+     "in": "gauntlet",
+     "do": "step",
+     "outline": [
+      [
+       76,
+       44
+      ],
+      [
+       130,
+       40
+      ],
+      [
+       136,
+       50
+      ],
+      [
+       128,
+       72
+      ],
+      [
+       78,
+       74
+      ]
+     ],
+     "height": 1.8,
+     "corner": 4,
+     "soft": 2
+    },
+    {
+     "in": "gauntlet",
+     "do": "stitch",
+     "outline": [
+      [
+       80,
+       46
+      ],
+      [
+       127,
+       42.6
+      ],
+      [
+       132,
+       50
+      ],
+      [
+       124.6,
+       70
+      ],
+      [
+       82,
+       71.6
+      ]
+     ],
+     "pitch": 4,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ],
+     "corner": 4
+    },
+    {
+     "in": "gauntlet",
+     "do": "bolt",
+     "at": [
+      106,
+      47.6
+     ],
+     "size": 9,
+     "height": 2,
+     "material": "steel"
+    },
+    {
+     "in": "gauntlet",
+     "do": "seam",
+     "line": [
+      [
+       -150,
+       24
+      ],
+      [
+       -128,
+       60
+      ],
+      [
+       -120,
+       94
+      ]
+     ],
+     "width": 8,
+     "colour": [
+      0.36,
+      0.2,
+      0.11
+     ]
+    },
+    {
+     "in": "suit",
+     "do": "step",
+     "on": "trunk",
+     "line": [
+      [
+       0,
+       38
+      ],
+      [
+       0,
+       -1.5
+      ]
+     ],
+     "width": 9,
+     "height": 0.6
+    },
+    {
+     "in": "suit",
+     "do": "stitch",
+     "on": "trunk",
+     "line": [
+      [
+       1.36,
+       38
+      ],
+      [
+       1.36,
+       -1.5
+      ]
+     ],
+     "pitch": 3.2
+    },
+    {
+     "in": "suit",
+     "do": "step",
+     "on": "trunk",
+     "line": [
+      [
+       180,
+       28
+      ],
+      [
+       180,
+       -1.5
+      ]
+     ],
+     "width": 9,
+     "height": 0.6
+    },
+    {
+     "in": "suit",
+     "do": "stitch",
+     "on": "trunk",
+     "line": [
+      [
+       178.64,
+       28
+      ],
+      [
+       178.64,
+       -1.5
+      ]
+     ],
+     "pitch": 3.2
+    }
+   ],
+   "fine": {"fine_coarse_mm": 0.65, "fine_weave_mm": 0.5},
+   "materials": {
+    "suit": {"colour": [0.58, 0.69, 0.735], "creases": 0.4, "threads": 0.3, "thin": 0.7},
+    "shirt_band": {"like": "suit", "colour": [0.55, 0.665, 0.715]},
+    "pants": {"like": "suit", "colour": [0.565, 0.68, 0.73], "creases": 0.5, "faded": 0.2, "crests": 0.6, "threads": 0.3, "thin": 0.7},
+    "gusset": {"like": "leather", "colour": [0.67, 0.475, 0.235], "rough": 0.62, "folds": 0.6},
+    "ochre": {"like": "leather", "colour": [0.82, 0.53, 0.25], "rough": 0.55, "stains": 0.9},
+    "orange": {"like": "leather", "colour": [0.66, 0.31, 0.1], "rough": 0.5, "stains": 0.9},
+    "cap": {"like": "leather", "colour": [0.7, 0.325, 0.155], "rough": 0.42, "stains": 0.7},
+    "cap_dark": {"like": "leather", "colour": [0.235, 0.145, 0.115], "rough": 0.45, "stains": 0.4},
+    "vest": {"like": "leather", "colour": [0.225, 0.14, 0.115], "rough": 0.5, "stains": 0.4},
+    "strap": {"like": "leather", "colour": [0.36, 0.135, 0.095], "rough": 0.45, "stains": 0.4},
+    "brown": {"like": "leather", "colour": [0.27, 0.155, 0.1], "rough": 0.48, "stains": 0.4},
+    "boot": {"like": "leather", "colour": [0.155, 0.046, 0.039], "rough": 0.45, "stains": 0.4, "folds": 0.6},
+    "rubber": {"colour": [0.085, 0.08, 0.08], "dirt": 0.15},
+    "gauntlet": {"like": "leather", "colour": [0.137, 0.093, 0.045], "rough": 0.5, "stains": 0.4, "folds": 0.5},
+    "glove": {"colour": [0.122, 0.083, 0.042]},
+    "steel": {"tone": 0.62},
+    "iron": {"like": "steel", "metal": "iron", "tone": 0.4},
+    "green": {"like": "plate", "colour": [0.285, 0.305, 0.24], "rough": 0.45, "wear": 0.8, "stained": 0.45, "rubbed": 0.75},
+    "rose": {"like": "plate", "colour": [0.56, 0.485, 0.485], "rough": 0.42, "wear": 0.6, "stained": 0.6},
+    "canvas": {"like": "cloth", "colour": [0.68, 0.365, 0.092], "weave": "coarse", "folds": 0.7, "wear": 0.5, "threads": 0.3},
+    "black": {"like": "leather", "colour": [0.035, 0.034, 0.034], "rough": 0.36, "stains": 0.3}
+   }
+  }
+ ],
+ "parts": [
+  {
+   "name": "trunk_form",
+   "on": "trunk",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -6,
+     122
+    ],
+    [
+     46,
+     122
+    ],
+    [
+     46,
+     84
+    ],
+    [
+     28,
+     62
+    ],
+    [
+     34,
+     52
+    ],
+    [
+     48,
+     44
+    ],
+    [
+     66,
+     41
+    ],
+    [
+     100,
+     41
+    ],
+    [
+     116,
+     46
+    ],
+    [
+     122,
+     66
+    ],
+    [
+     132,
+     80
+    ],
+    [
+     134,
+     92
+    ],
+    [
+     134,
+     122
+    ],
+    [
+     186,
+     122
+    ],
+    [
+     186,
+     30
+    ],
+    [
+     -6,
+     30
+    ]
+   ],
+   "snug": 8
+  },
+  {
+   "name": "sleeve_in",
+   "on": "forearm",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     24.6
+    ],
+    [
+     -180,
+     23.6
+    ],
+    [
+     -120,
+     23
+    ],
+    [
+     -90,
+     23.4
+    ],
+    [
+     -45,
+     26.6
+    ],
+    [
+     0,
+     29.4
+    ],
+    [
+     40,
+     30
+    ],
+    [
+     80,
+     29
+    ],
+    [
+     110,
+     28
+    ],
+    [
+     140,
+     26.6
+    ],
+    [
+     180,
+     24.4
+    ],
+    [
+     200,
+     23.6
+    ],
+    [
+     200,
+     112
+    ],
+    [
+     -200,
+     112
+    ]
+   ],
+   "snug": 6
+  },
+  {
+   "name": "base",
+   "on": "trunk",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -6,
+     -30
+    ],
+    [
+     186,
+     -30
+    ],
+    [
+     186,
+     126
+    ],
+    [
+     -6,
+     126
+    ]
+   ],
+   "form": [
+    [
+     -20,
+     9
+    ],
+    [
+     16,
+     12
+    ],
+    [
+     47,
+     12
+    ],
+    [
+     96,
+     12
+    ],
+    [
+     105,
+     11
+    ]
+   ],
+   "also": [
+    {
+     "on": "top",
+     "outline": [
+      [
+       -1,
+       -12
+      ],
+      [
+       17,
+       -12
+      ],
+      [
+       17,
+       13
+      ],
+      [
+       -1,
+       13
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "base_arm",
+   "on": "upperarm",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -70
+    ],
+    [
+     200,
+     -70
+    ],
+    [
+     200,
+     130
+    ],
+    [
+     -200,
+     130
+    ]
+   ],
+   "form": [
+    [
+     -40,
+     10
+    ],
+    [
+     0,
+     13
+    ],
+    [
+     60,
+     15
+    ],
+    [
+     110,
+     15
+    ]
+   ]
+  },
+  {
+   "name": "base_sleeve",
+   "on": "forearm",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -40
+    ],
+    [
+     200,
+     -40
+    ],
+    [
+     200,
+     112
+    ],
+    [
+     -200,
+     112
+    ]
+   ],
+   "form": [
+    [
+     -10,
+     15
+    ],
+    [
+     6,
+     19
+    ],
+    [
+     16,
+     21
+    ],
+    [
+     25,
+     17
+    ],
+    [
+     45,
+     10.5
+    ],
+    [
+     70,
+     5
+    ],
+    [
+     86,
+     1
+    ]
+   ]
+  },
+  {
+   "name": "base_leg",
+   "on": "thigh",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -70
+    ],
+    [
+     200,
+     -70
+    ],
+    [
+     200,
+     130
+    ],
+    [
+     -200,
+     130
+    ]
+   ],
+   "form": [
+    [
+     -30,
+     11
+    ],
+    [
+     0,
+     13
+    ],
+    [
+     40,
+     12
+    ],
+    [
+     70,
+     10
+    ],
+    [
+     100,
+     9
+    ]
+   ]
+  },
+  {
+   "name": "base_shin",
+   "on": "shin",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -40
+    ],
+    [
+     200,
+     -40
+    ],
+    [
+     200,
+     130
+    ],
+    [
+     -200,
+     130
+    ]
+   ],
+   "form": [
+    [
+     -20,
+     9
+    ],
+    [
+     0,
+     14
+    ],
+    [
+     30,
+     12
+    ],
+    [
+     80,
+     8
+    ],
+    [
+     100,
+     10
+    ]
+   ]
+  },
+  {
+   "name": "base_foot",
+   "on": "boot",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -200,
+     -6
+    ],
+    [
+     200,
+     -6
+    ],
+    [
+     200,
+     20
+    ],
+    [
+     -200,
+     20
+    ]
+   ],
+   "form": [
+    [
+     -2,
+     3
+    ],
+    [
+     1,
+     5
+    ],
+    [
+     4,
+     8
+    ],
+    [
+     13,
+     10
+    ]
+   ]
+  },
+  {
+   "name": "calm_hip",
+   "on": "trunk",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -6,
+     20
+    ],
+    [
+     186,
+     20
+    ],
+    [
+     186,
+     52
+    ],
+    [
+     -6,
+     52
+    ]
+   ],
+   "fair": 70
+  },
+  {
+   "name": "calm_thigh",
+   "on": "thigh",
+   "kind": "zone",
+   "material": "suit",
+   "outline": [
+    [
+     -22,
+     -20
+    ],
+    [
+     56,
+     -20
+    ],
+    [
+     60,
+     60
+    ],
+    [
+     -20,
+     60
+    ]
+   ],
+   "fair": 80
+  },
+  {
+   "name": "pants_hip",
+   "on": "trunk",
+   "kind": "zone",
+   "material": "pants",
+   "outline": [
+    [
+     -6,
+     -60
+    ],
+    [
+     186,
+     -60
+    ],
+    [
+     186,
+     42
+    ],
+    [
+     -6,
+     42
+    ]
+   ]
+  },
+  {
+   "name": "pants",
+   "on": "thigh",
+   "kind": "zone",
+   "material": "pants",
+   "outline": [
+    [
+     -200,
+     -60
+    ],
+    [
+     200,
+     -60
+    ],
+    [
+     200,
+     120
+    ],
+    [
+     -200,
+     120
+    ]
+   ]
+  },
+  {
+   "name": "knee_in",
+   "on": "shin",
+   "kind": "zone",
+   "material": "gusset",
+   "outline": [
+    [
+     -200,
+     -40
+    ],
+    [
+     200,
+     -40
+    ],
+    [
+     200,
+     30
+    ],
+    [
+     -200,
+     30
+    ]
+   ]
+  },
+  {
+   "name": "knee_cloth",
+   "on": "thigh",
+   "kind": "layer",
+   "material": "gusset",
+   "seal": 0,
+   "thick": 2.0,
+   "outline": [
+    [
+     -195,
+     66
+    ],
+    [
+     195,
+     66
+    ],
+    [
+     195,
+     95.6
+    ],
+    [
+     130,
+     93.2
+    ],
+    [
+     100,
+     93.4
+    ],
+    [
+     82,
+     94.4
+    ],
+    [
+     66,
+     99.0
+    ],
+    [
+     46,
+     100.0
+    ],
+    [
+     35,
+     99.5
+    ],
+    [
+     18,
+     100.1
+    ],
+    [
+     0,
+     102.5
+    ],
+    [
+     -35,
+     102.1
+    ],
+    [
+     -55,
+     101.7
+    ],
+    [
+     -75,
+     99.0
+    ],
+    [
+     -100,
+     97.0
+    ],
+    [
+     -150,
+     96.0
+    ],
+    [
+     -195,
+     96.0
+    ]
+   ]
+  },
+  {
+   "name": "chap",
+   "on": "thigh",
+   "kind": "layer",
+   "material": "ochre",
+   "thick": 3.4,
+   "round": 1.5,
+   "over": [
+    "knee_cloth"
+   ],
+   "outline": [
+    [
+     -195,
+     56.6
+    ],
+    [
+     -180,
+     57
+    ],
+    [
+     -110,
+     57
+    ],
+    [
+     -90,
+     54
+    ],
+    [
+     -60,
+     48
+    ],
+    [
+     -40,
+     43.6
+    ],
+    [
+     -20,
+     41
+    ],
+    [
+     -2,
+     37
+    ],
+    [
+     8,
+     31
+    ],
+    [
+     15,
+     28.6
+    ],
+    [
+     24,
+     29
+    ],
+    [
+     34,
+     32
+    ],
+    [
+     60,
+     36
+    ],
+    [
+     80,
+     42
+    ],
+    [
+     100,
+     48
+    ],
+    [
+     130,
+     53
+    ],
+    [
+     160,
+     55.4
+    ],
+    [
+     195,
+     56.6
+    ],
+    [
+     195,
+     77
+    ],
+    [
+     150,
+     76.2
+    ],
+    [
+     100,
+     76.4
+    ],
+    [
+     70,
+     75
+    ],
+    [
+     40,
+     72
+    ],
+    [
+     16,
+     70.4
+    ],
+    [
+     0,
+     71
+    ],
+    [
+     -30,
+     73.4
+    ],
+    [
+     -60,
+     76.4
+    ],
+    [
+     -90,
+     78.4
+    ],
+    [
+     -180,
+     77
+    ],
+    [
+     -195,
+     77
+    ]
+   ]
+  },
+  {
+   "name": "thigh_band",
+   "on": "thigh",
+   "kind": "strap",
+   "material": "black",
+   "edge": "crisp",
+   "thick": 3,
+   "round": 1.2,
+   "lift": 0.4,
+   "line": [
+    [
+     -200,
+     23
+    ],
+    [
+     -180,
+     24
+    ],
+    [
+     -130,
+     25.4
+    ],
+    [
+     -90,
+     26.4
+    ],
+    [
+     -60,
+     24
+    ],
+    [
+     -30,
+     20
+    ],
+    [
+     0,
+     17.6
+    ],
+    [
+     40,
+     17.4
+    ],
+    [
+     90,
+     18.4
+    ],
+    [
+     140,
+     21
+    ],
+    [
+     180,
+     24
+    ],
+    [
+     200,
+     24.4
+    ]
+   ],
+   "width": 22
+  },
+  {
+   "name": "boot",
+   "on": "shin",
+   "kind": "layer",
+   "material": "boot",
+   "seal": 0,
+   "inside": 30,
+   "lift": 2.5,
+   "thick": 3.0,
+   "round": 1.5,
+   "over": [
+    "knee_cloth"
+   ],
+   "outline": [
+    [
+     -200,
+     -11
+    ],
+    [
+     -150,
+     -11
+    ],
+    [
+     -100,
+     -10
+    ],
+    [
+     -75,
+     -8
+    ],
+    [
+     -55,
+     -4.6
+    ],
+    [
+     -35,
+     -1.4
+    ],
+    [
+     0,
+     -1
+    ],
+    [
+     18,
+     -3.4
+    ],
+    [
+     35,
+     -4
+    ],
+    [
+     46,
+     -5
+    ],
+    [
+     66,
+     -8
+    ],
+    [
+     82,
+     -12.6
+    ],
+    [
+     100,
+     -13.6
+    ],
+    [
+     130,
+     -13.8
+    ],
+    [
+     200,
+     -11.4
+    ],
+    [
+     200,
+     112
+    ],
+    [
+     -200,
+     112
+    ]
+   ],
+   "also": [
+    {
+     "on": "boot",
+     "outline": [
+      [
+       -200,
+       0.6
+      ],
+      [
+       200,
+       0.6
+      ],
+      [
+       200,
+       15
+      ],
+      [
+       -200,
+       15
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "sole",
+   "on": "boot",
+   "kind": "strap",
+   "material": "rubber",
+   "edge": "crisp",
+   "thick": 4,
+   "round": 1.5,
+   "lift": 1,
+   "fair": 0,
+   "line": [
+    [
+     -200,
+     0.4
+    ],
+    [
+     200,
+     0.4
+    ]
+   ],
+   "width": 30
+  },
+  {
+   "name": "knee",
+   "on": "thigh",
+   "kind": "plate",
+   "material": "cap",
+   "edge": "round",
+   "open": false,
+   "lift": 2.5,
+   "thick": 5.5,
+   "round": 2.5,
+   "corner": 8,
+   "inside": 24,
+   "over": [
+    "knee_cloth",
+    "chap",
+    "boot"
+   ],
+   "outline": [
+    [
+     -84,
+     79.8
+    ],
+    [
+     -60,
+     77.8
+    ],
+    [
+     -30,
+     74.8
+    ],
+    [
+     0,
+     72.2
+    ],
+    [
+     18,
+     71.8
+    ],
+    [
+     40,
+     73.4
+    ],
+    [
+     66,
+     76.2
+    ],
+    [
+     84,
+     77.8
+    ],
+    [
+     86,
+     84
+    ],
+    [
+     82,
+     90
+    ],
+    [
+     68,
+     95
+    ],
+    [
+     46,
+     98
+    ],
+    [
+     20,
+     99
+    ],
+    [
+     -10,
+     98.8
+    ],
+    [
+     -36,
+     97.4
+    ],
+    [
+     -60,
+     94.6
+    ],
+    [
+     -78,
+     90
+    ],
+    [
+     -85,
+     85
+    ]
+   ]
+  },
+  {
+   "name": "vest",
+   "on": "trunk",
+   "kind": "layer",
+   "material": "vest",
+   "bends": [
+    3,
+    1
+   ],
+   "below": 5,
+   "thick": 4.2,
+   "round": 2.0,
+   "fair": 40,
+   "inside": 70,
+   "outline": [
+    [
+     -6,
+     99.6
+    ],
+    [
+     6,
+     100
+    ],
+    [
+     16,
+     102
+    ],
+    [
+     28,
+     104
+    ],
+    [
+     40,
+     105.5
+    ],
+    [
+     52,
+     106.6
+    ],
+    [
+     60,
+     107.2
+    ],
+    [
+     67,
+     106.6
+    ],
+    [
+     73,
+     102.6
+    ],
+    [
+     67,
+     100
+    ],
+    [
+     62,
+     95
+    ],
+    [
+     60,
+     90
+    ],
+    [
+     62.4,
+     85
+    ],
+    [
+     64,
+     80
+    ],
+    [
+     60,
+     77.4
+    ],
+    [
+     54,
+     74.6
+    ],
+    [
+     47,
+     70
+    ],
+    [
+     41,
+     65
+    ],
+    [
+     37.4,
+     60
+    ],
+    [
+     43.6,
+     55
+    ],
+    [
+     52,
+     51.4
+    ],
+    [
+     62,
+     49
+    ],
+    [
+     80,
+     48.4
+    ],
+    [
+     100,
+     48.4
+    ],
+    [
+     107.4,
+     51.6
+    ],
+    [
+     107.6,
+     60
+    ],
+    [
+     110.6,
+     70
+    ],
+    [
+     117.4,
+     75
+    ],
+    [
+     120,
+     80
+    ],
+    [
+     124.4,
+     85
+    ],
+    [
+     124.4,
+     90
+    ],
+    [
+     121,
+     95
+    ],
+    [
+     118,
+     99.4
+    ],
+    [
+     124,
+     103.6
+    ],
+    [
+     140,
+     108
+    ],
+    [
+     152,
+     109.4
+    ],
+    [
+     186,
+     110
+    ],
+    [
+     186,
+     47.4
+    ],
+    [
+     126,
+     47.6
+    ],
+    [
+     110,
+     46
+    ],
+    [
+     55,
+     46
+    ],
+    [
+     44,
+     46.6
+    ],
+    [
+     -6,
+     46.6
+    ]
+   ],
+   "also": [
+    {
+     "on": "top",
+     "outline": [
+      [
+       -1,
+       -12.4
+      ],
+      [
+       10,
+       -12
+      ],
+      [
+       13,
+       -6.6
+      ],
+      [
+       13.8,
+       -2.4
+      ],
+      [
+       13.8,
+       1.6
+      ],
+      [
+       13,
+       6
+      ],
+      [
+       11.4,
+       11.6
+      ],
+      [
+       7.4,
+       11.6
+      ],
+      [
+       8,
+       7.4
+      ],
+      [
+       8.2,
+       3
+      ],
+      [
+       8.2,
+       -1.4
+      ],
+      [
+       7.4,
+       -5.4
+      ],
+      [
+       5.2,
+       -8.4
+      ],
+      [
+       2.8,
+       -9.4
+      ],
+      [
+       -1,
+       -9.6
+      ]
+     ]
+    },
+    {
+     "on": "trunk",
+     "outline": [
+      [
+       58,
+       101
+      ],
+      [
+       66,
+       107.6
+      ],
+      [
+       90,
+       108.6
+      ],
+      [
+       130,
+       109.8
+      ],
+      [
+       152,
+       110.2
+      ],
+      [
+       152,
+       101
+      ],
+      [
+       128,
+       103.4
+      ],
+      [
+       108,
+       104
+      ],
+      [
+       92,
+       103.8
+      ],
+      [
+       80,
+       102
+      ]
+     ]
+    }
+   ],
+   "open": true,
+   "lift": 1.2
+  },
+  {
+   "name": "collar",
+   "on": "trunk",
+   "kind": "cloth",
+   "material": "vest",
+   "over": [
+    "vest"
+   ],
+   "lift": 0.4,
+   "inside": 50,
+   "thick": 4.4,
+   "round": 2.0,
+   "corner": 6,
+   "outline": [
+    [
+     52,
+     101.4
+    ],
+    [
+     60,
+     104.8
+    ],
+    [
+     70,
+     107.8
+    ],
+    [
+     84,
+     109.6
+    ],
+    [
+     104,
+     111
+    ],
+    [
+     130,
+     112
+    ],
+    [
+     186,
+     112.4
+    ],
+    [
+     186,
+     105.8
+    ],
+    [
+     130,
+     105.6
+    ],
+    [
+     104,
+     105
+    ],
+    [
+     84,
+     104
+    ]
+   ]
+  },
+  {
+   "name": "neckband",
+   "on": "trunk",
+   "kind": "cloth",
+   "material": "shirt_band",
+   "snug": 8.5,
+   "lift": 0.4,
+   "thick": 2.4,
+   "round": 1.1,
+   "corner": 2,
+   "outline": [
+    [
+     -6,
+     103
+    ],
+    [
+     0,
+     103
+    ],
+    [
+     30,
+     104.2
+    ],
+    [
+     60,
+     107
+    ],
+    [
+     90,
+     108.6
+    ],
+    [
+     130,
+     110
+    ],
+    [
+     186,
+     110.6
+    ],
+    [
+     186,
+     115.2
+    ],
+    [
+     130,
+     114.4
+    ],
+    [
+     90,
+     112.8
+    ],
+    [
+     60,
+     110.6
+    ],
+    [
+     30,
+     107.8
+    ],
+    [
+     0,
+     106.6
+    ],
+    [
+     -6,
+     106.6
+    ]
+   ]
+  },
+  {
+   "name": "shoulder",
+   "on": "shoulder",
+   "kind": "cloth",
+   "material": "cap_dark",
+   "lift": 1.5,
+   "thick": 5,
+   "round": 2.4,
+   "corner": 9,
+   "fair": 20,
+   "inside": 60,
+   "over": [
+    "vest"
+   ],
+   "outline": [
+    [
+     -3.6,
+     11.6
+    ],
+    [
+     -4,
+     8
+    ],
+    [
+     -4,
+     4
+    ],
+    [
+     -3.5,
+     1.6
+    ],
+    [
+     -2,
+     0
+    ],
+    [
+     0,
+     -0.5
+    ],
+    [
+     2.2,
+     -0.1
+    ],
+    [
+     4.2,
+     1.2
+    ],
+    [
+     5.3,
+     3.6
+    ],
+    [
+     5.4,
+     6.4
+    ],
+    [
+     4.8,
+     9.2
+    ],
+    [
+     3.6,
+     11.2
+    ],
+    [
+     1.6,
+     12.4
+    ],
+    [
+     -1.6,
+     12.6
+    ]
+   ]
+  },
+  {
+   "name": "wrap",
+   "on": "trunk",
+   "kind": "strap",
+   "material": "strap",
+   "bends": [
+    3,
+    1
+   ],
+   "thick": 2.4,
+   "round": 1.1,
+   "lift": 2.8,
+   "taut": 24,
+   "over": [
+    "vest"
+   ],
+   "outline": [
+    [
+     -6,
+     36.1
+    ],
+    [
+     30,
+     36.300000000000004
+    ],
+    [
+     50,
+     37.5
+    ],
+    [
+     70,
+     38.7
+    ],
+    [
+     100,
+     39.300000000000004
+    ],
+    [
+     140,
+     38.1
+    ],
+    [
+     186,
+     37.7
+    ],
+    [
+     186,
+     49.0
+    ],
+    [
+     140,
+     49.2
+    ],
+    [
+     100,
+     49.800000000000004
+    ],
+    [
+     60,
+     49.400000000000006
+    ],
+    [
+     30,
+     48.400000000000006
+    ],
+    [
+     -6,
+     48.2
+    ]
+   ]
+  },
+  {
+   "name": "hip_belt",
+   "on": "trunk",
+   "kind": "strap",
+   "material": "brown",
+   "edge": "crisp",
+   "thick": 3.6,
+   "round": 1.3,
+   "lift": 1.2,
+   "fair": 14,
+   "over": [
+    "wrap"
+   ],
+   "corner": 3,
+   "outline": [
+    [
+     9,
+     35
+    ],
+    [
+     20,
+     34.6
+    ],
+    [
+     30,
+     34
+    ],
+    [
+     42,
+     33.4
+    ],
+    [
+     60,
+     33
+    ],
+    [
+     80,
+     32.2
+    ],
+    [
+     100,
+     30.4
+    ],
+    [
+     120,
+     28.2
+    ],
+    [
+     150,
+     26.6
+    ],
+    [
+     186,
+     26
+    ],
+    [
+     186,
+     32.8
+    ],
+    [
+     150,
+     33.4
+    ],
+    [
+     120,
+     34.8
+    ],
+    [
+     100,
+     36.6
+    ],
+    [
+     80,
+     38
+    ],
+    [
+     62,
+     38.6
+    ],
+    [
+     50,
+     38.6
+    ],
+    [
+     30,
+     38.8
+    ],
+    [
+     9,
+     38.6
+    ]
+   ]
+  },
+  {
+   "name": "hanger",
+   "on": "trunk",
+   "kind": "strap",
+   "material": "brown",
+   "edge": "crisp",
+   "thick": 3.6,
+   "round": 1.3,
+   "lift": 0.4,
+   "fair": 14,
+   "corner": 3,
+   "over": [
+    "hip_belt"
+   ],
+   "outline": [
+    [
+     33,
+     37
+    ],
+    [
+     60,
+     37
+    ],
+    [
+     58,
+     30
+    ],
+    [
+     56.4,
+     22.4
+    ],
+    [
+     41.4,
+     22.4
+    ],
+    [
+     37,
+     30
+    ]
+   ]
+  },
+  {
+   "name": "strap",
+   "on": "trunk",
+   "kind": "strap",
+   "material": "strap",
+   "thick": 3.4,
+   "round": 1.3,
+   "lift": 1.0,
+   "over": [
+    "vest",
+    "wrap",
+    "collar",
+    "shoulder"
+   ],
+   "corner": 4,
+   "outline": [
+    [
+     20,
+     43
+    ],
+    [
+     33,
+     43
+    ],
+    [
+     31.6,
+     56
+    ],
+    [
+     30,
+     66
+    ],
+    [
+     31,
+     76
+    ],
+    [
+     37,
+     88
+    ],
+    [
+     43,
+     93.4
+    ],
+    [
+     47,
+     97
+    ],
+    [
+     42,
+     99
+    ],
+    [
+     32,
+     98.4
+    ],
+    [
+     27,
+     95
+    ],
+    [
+     22.6,
+     88
+    ],
+    [
+     20.4,
+     76
+    ]
+   ],
+   "also": [
+    {
+     "on": "top",
+     "outline": [
+      [
+       6.4,
+       12.4
+      ],
+      [
+       11.4,
+       12.2
+      ],
+      [
+       11.8,
+       8
+      ],
+      [
+       12.2,
+       3
+      ],
+      [
+       12.8,
+       -1
+      ],
+      [
+       13,
+       -4.6
+      ],
+      [
+       12.4,
+       -7.8
+      ],
+      [
+       8,
+       -7.6
+      ],
+      [
+       8.9,
+       -4
+      ],
+      [
+       8.9,
+       0
+      ],
+      [
+       8.3,
+       4
+      ],
+      [
+       7.2,
+       8
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "strap_over",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "strap",
+   "on_top_of": "strap",
+   "thick": 3.4,
+   "round": 1.3,
+   "corner": 4,
+   "outline": [
+    [
+     33,
+     99.6
+    ],
+    [
+     44,
+     98
+    ],
+    [
+     53,
+     101.4
+    ],
+    [
+     64,
+     104.2
+    ],
+    [
+     55,
+     105.4
+    ],
+    [
+     43,
+     103.6
+    ]
+   ],
+   "also": [
+    {
+     "on": "top",
+     "outline": [
+      [
+       7.4,
+       11.6
+      ],
+      [
+       10.4,
+       11.6
+      ],
+      [
+       10.9,
+       8
+      ],
+      [
+       11.3,
+       3
+      ],
+      [
+       11.9,
+       -1
+      ],
+      [
+       12.1,
+       -4.6
+      ],
+      [
+       11.6,
+       -7.2
+      ],
+      [
+       8.9,
+       -7.2
+      ],
+      [
+       9.7,
+       -4
+      ],
+      [
+       9.7,
+       0
+      ],
+      [
+       9.1,
+       4
+      ],
+      [
+       8.0,
+       8
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "name": "belt",
+   "on": "trunk",
+   "kind": "strap",
+   "material": "brown",
+   "edge": "crisp",
+   "thick": 4,
+   "round": 1.3,
+   "lift": 3.4,
+   "taut": 24,
+   "fair": 14,
+   "over": [
+    "wrap",
+    "strap",
+    "hip_belt"
+   ],
+   "outline": [
+    [
+     -6,
+     38
+    ],
+    [
+     30,
+     38.2
+    ],
+    [
+     50,
+     39.4
+    ],
+    [
+     70,
+     40.6
+    ],
+    [
+     100,
+     41.2
+    ],
+    [
+     140,
+     40
+    ],
+    [
+     186,
+     39.6
+    ],
+    [
+     186,
+     46.8
+    ],
+    [
+     140,
+     47
+    ],
+    [
+     100,
+     47.6
+    ],
+    [
+     60,
+     47.2
+    ],
+    [
+     30,
+     46.2
+    ],
+    [
+     -6,
+     46
+    ]
+   ]
+  },
+  {
+   "name": "buckle",
+   "on": "trunk",
+   "kind": "box",
+   "material": "steel",
+   "fair": 20,
+   "on_top_of": "belt",
+   "thick": 6.5,
+   "corner": 6,
+   "outline": [
+    [
+     -6,
+     37.4
+    ],
+    [
+     14.4,
+     37.5
+    ],
+    [
+     14.4,
+     46.8
+    ],
+    [
+     -6,
+     46.7
+    ]
+   ]
+  },
+  {
+   "name": "buckle_plate",
+   "on": "trunk",
+   "kind": "box",
+   "material": "steel",
+   "fair": 20,
+   "on_top_of": "buckle",
+   "thick": 2.4,
+   "round": 1.4,
+   "corner": 2,
+   "outline": [
+    [
+     -6,
+     40.2
+    ],
+    [
+     8.8,
+     40.3
+    ],
+    [
+     8.8,
+     43.9
+    ],
+    [
+     -6,
+     43.8
+    ]
+   ]
+  },
+  {
+   "name": "belt_pouch",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "brown",
+   "on_top_of": "belt",
+   "thick": 19,
+   "round": 4,
+   "corner": 5,
+   "outline": [
+    [
+     21,
+     35.6
+    ],
+    [
+     40.4,
+     35.6
+    ],
+    [
+     41.2,
+     47.4
+    ],
+    [
+     21,
+     47.6
+    ]
+   ]
+  },
+  {
+   "name": "belt_flap",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "brown",
+   "drape": true,
+   "on_top_of": "belt_pouch",
+   "thick": 2.8,
+   "round": 1.2,
+   "corner": 4,
+   "outline": [
+    [
+     20,
+     41.2
+    ],
+    [
+     41.8,
+     41
+    ],
+    [
+     42.2,
+     48.4
+    ],
+    [
+     20,
+     48.6
+    ]
+   ],
+   "lift": 2.6
+  },
+  {
+   "name": "pouch_top",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "strap",
+   "on_top_of": "strap",
+   "thick": 22,
+   "round": 4,
+   "corner": 4,
+   "outline": [
+    [
+     21.4,
+     88.8
+    ],
+    [
+     39.4,
+     88.4
+    ],
+    [
+     47,
+     98.4
+    ],
+    [
+     24.4,
+     99.4
+    ]
+   ]
+  },
+  {
+   "name": "tongue_a",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "strap",
+   "drape": true,
+   "on_top_of": "pouch_top",
+   "thick": 3,
+   "round": 1.2,
+   "corner": 5,
+   "outline": [
+    [
+     23.87,
+     91.06
+    ],
+    [
+     26.95,
+     90.17
+    ],
+    [
+     29.95,
+     91.05
+    ],
+    [
+     33.52,
+     100.02
+    ],
+    [
+     26.05,
+     100.43
+    ]
+   ]
+  },
+  {
+   "name": "tongue_b",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "strap",
+   "drape": true,
+   "on_top_of": "pouch_top",
+   "thick": 3,
+   "round": 1.2,
+   "corner": 5,
+   "outline": [
+    [
+     32.39,
+     90.93
+    ],
+    [
+     35.42,
+     90.04
+    ],
+    [
+     38.45,
+     90.92
+    ],
+    [
+     44.54,
+     99.51
+    ],
+    [
+     36.49,
+     99.9
+    ]
+   ]
+  },
+  {
+   "name": "pouch_mid",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "strap",
+   "on_top_of": "strap",
+   "thick": 25,
+   "round": 4.5,
+   "corner": 5,
+   "outline": [
+    [
+     19.8,
+     75.4
+    ],
+    [
+     38.4,
+     75.2
+    ],
+    [
+     40.8,
+     86.4
+    ],
+    [
+     21.6,
+     87
+    ]
+   ]
+  },
+  {
+   "name": "flap_mid",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "strap",
+   "drape": true,
+   "on_top_of": "pouch_mid",
+   "thick": 3,
+   "round": 1.2,
+   "corner": 5,
+   "outline": [
+    [
+     19.88,
+     80.85
+    ],
+    [
+     25.07,
+     78.42
+    ],
+    [
+     34.28,
+     78.33
+    ],
+    [
+     40.09,
+     80.69
+    ],
+    [
+     41.73,
+     87.33
+    ],
+    [
+     21.32,
+     87.9
+    ]
+   ],
+   "lift": 2.6
+  },
+  {
+   "name": "clip_mid",
+   "on": "trunk",
+   "kind": "pad",
+   "material": "steel",
+   "on_top_of": "flap_mid",
+   "thick": 3,
+   "round": 1.2,
+   "corner": 1.5,
+   "outline": [
+    [
+     26.13,
+     78.89
+    ],
+    [
+     33.79,
+     78.78
+    ],
+    [
+     33.85,
+     80.14
+    ],
+    [
+     26.22,
+     80.26
+    ]
+   ]
+  },
+  {
+   "name": "drop",
+   "on": "thigh",
+   "kind": "strap",
+   "material": "ochre",
+   "edge": "crisp",
+   "thick": 3.6,
+   "round": 1.3,
+   "lift": 0.4,
+   "over": [
+    "chap",
+    "thigh_band"
+   ],
+   "width": 31,
+   "line": [
+    [
+     -11,
+     -12
+    ],
+    [
+     -7,
+     -6
+    ],
+    [
+     0,
+     0
+    ],
+    [
+     10,
+     8
+    ],
+    [
+     16,
+     14
+    ],
+    [
+     18,
+     21
+    ],
+    [
+     18,
+     28
+    ]
+   ]
+  },
+  {
+   "name": "holster",
+   "on": "thigh",
+   "kind": "plate",
+   "material": "black",
+   "edge": "round",
+   "side": "right",
+   "lift": 4,
+   "thick": 13,
+   "round": 4,
+   "corner": 9,
+   "fair": 60,
+   "stiff": 8,
+   "inside": 40,
+   "over": [
+    "thigh_band",
+    "chap"
+   ],
+   "outline": [
+    [
+     58,
+     -13
+    ],
+    [
+     70,
+     -17.6
+    ],
+    [
+     100,
+     -17.6
+    ],
+    [
+     116,
+     -12
+    ],
+    [
+     114,
+     6
+    ],
+    [
+     108,
+     28
+    ],
+    [
+     102,
+     44.6
+    ],
+    [
+     74,
+     44.6
+    ],
+    [
+     66,
+     28
+    ],
+    [
+     59,
+     6
+    ]
+   ]
+  },
+  {
+   "name": "holster_cover",
+   "on": "thigh",
+   "kind": "box",
+   "material": "black",
+   "edge": "round",
+   "side": "right",
+   "on_top_of": "holster",
+   "thick": 7,
+   "round": 3,
+   "corner": 8,
+   "fair": 60,
+   "stiff": 8,
+   "outline": [
+    [
+     65,
+     -10
+    ],
+    [
+     74,
+     -13.6
+    ],
+    [
+     98,
+     -13.6
+    ],
+    [
+     109,
+     -9.6
+    ],
+    [
+     107,
+     7
+    ],
+    [
+     101.6,
+     27
+    ],
+    [
+     97,
+     39
+    ],
+    [
+     79,
+     39
+    ],
+    [
+     72.6,
+     27
+    ],
+    [
+     66,
+     7
+    ]
+   ]
+  },
+  {
+   "name": "holster_strap",
+   "on": "thigh",
+   "kind": "pad",
+   "material": "black",
+   "side": "right",
+   "on_top_of": "holster_cover",
+   "thick": 3,
+   "round": 1.2,
+   "corner": 3,
+   "outline": [
+    [
+     63,
+     -2
+    ],
+    [
+     110,
+     -2
+    ],
+    [
+     108.6,
+     4
+    ],
+    [
+     63.6,
+     4
+    ]
+   ]
+  },
+  {
+   "name": "holster_stud",
+   "on": "thigh",
+   "kind": "box",
+   "material": "steel",
+   "side": "right",
+   "on_top_of": "holster_strap",
+   "thick": 2.6,
+   "round": 1.1,
+   "corner": 2,
+   "outline": [
+    [
+     82,
+     -0.6
+    ],
+    [
+     92,
+     -0.6
+    ],
+    [
+     92,
+     2.6
+    ],
+    [
+     82,
+     2.6
+    ]
+   ]
+  },
+  {
+   "name": "gauntlet",
+   "on": "forearm",
+   "kind": "layer",
+   "material": "gauntlet",
+   "lift": 2.4,
+   "thick": 3.2,
+   "round": 1.6,
+   "inside": 50,
+   "outline": [
+    [
+     -200,
+     21.6
+    ],
+    [
+     -180,
+     20.6
+    ],
+    [
+     -120,
+     20
+    ],
+    [
+     -90,
+     20.4
+    ],
+    [
+     -45,
+     23.6
+    ],
+    [
+     0,
+     26.4
+    ],
+    [
+     40,
+     27
+    ],
+    [
+     80,
+     26
+    ],
+    [
+     110,
+     25
+    ],
+    [
+     140,
+     23.6
+    ],
+    [
+     180,
+     21.4
+    ],
+    [
+     200,
+     20.6
+    ],
+    [
+     200,
+     90
+    ],
+    [
+     -200,
+     90
+    ]
+   ]
+  },
+  {
+   "name": "boot_band_a",
+   "on": "shin",
+   "kind": "strap",
+   "material": "brown",
+   "on_top_of": "boot",
+   "thick": 2.8,
+   "round": 1.2,
+   "width": 34,
+   "line": [
+    [
+     -200,
+     23
+    ],
+    [
+     200,
+     23
+    ]
+   ]
+  },
+  {
+   "name": "boot_band_b",
+   "on": "shin",
+   "kind": "strap",
+   "material": "brown",
+   "on_top_of": "boot",
+   "thick": 2.8,
+   "round": 1.2,
+   "width": 34,
+   "line": [
+    [
+     -200,
+     56
+    ],
+    [
+     200,
+     56
+    ]
+   ]
+  },
+  {
+   "name": "band_buckle_a",
+   "on": "shin",
+   "kind": "box",
+   "material": "iron",
+   "side": "right",
+   "on_top_of": "boot_band_a",
+   "thick": 3.4,
+   "round": 1.4,
+   "corner": 3,
+   "outline": [
+    [
+     112,
+     18.4
+    ],
+    [
+     142,
+     18.4
+    ],
+    [
+     142,
+     27.6
+    ],
+    [
+     112,
+     27.6
+    ]
+   ]
+  },
+  {
+   "name": "band_buckle_b",
+   "on": "shin",
+   "kind": "box",
+   "material": "iron",
+   "side": "right",
+   "on_top_of": "boot_band_b",
+   "thick": 3.4,
+   "round": 1.4,
+   "corner": 3,
+   "outline": [
+    [
+     110,
+     51.4
+    ],
+    [
+     142,
+     51.4
+    ],
+    [
+     142,
+     60.6
+    ],
+    [
+     110,
+     60.6
+    ]
+   ]
+  },
+  {
+   "name": "sheath",
+   "on": "shin",
+   "kind": "pad",
+   "material": "brown",
+   "side": "left",
+   "on_top_of": "boot_band_a",
+   "thick": 11,
+   "round": 4,
+   "corner": 5,
+   "fair": 30,
+   "outline": [
+    [
+     82,
+     17
+    ],
+    [
+     126,
+     18.4
+    ],
+    [
+     123,
+     40
+    ],
+    [
+     119,
+     63
+    ],
+    [
+     111,
+     70.4
+    ],
+    [
+     98,
+     70.4
+    ],
+    [
+     89,
+     63.6
+    ],
+    [
+     85,
+     40
+    ]
+   ]
+  },
+  {
+   "name": "knife",
+   "on": "shin",
+   "kind": "pad",
+   "material": "brown",
+   "side": "left",
+   "on_top_of": "boot",
+   "thick": 15,
+   "round": 6,
+   "corner": 4,
+   "fair": 30,
+   "over": [
+    "boot_band_a"
+   ],
+   "outline": [
+    [
+     93,
+     -4.6
+    ],
+    [
+     116,
+     -4.2
+    ],
+    [
+     115,
+     18.6
+    ],
+    [
+     94,
+     18
+    ]
+   ]
+  },
+  {
+   "name": "pommel",
+   "on": "shin",
+   "kind": "box",
+   "material": "steel",
+   "side": "left",
+   "on_top_of": "boot",
+   "thick": 18,
+   "round": 2.5,
+   "corner": 6,
+   "fair": 30,
+   "outline": [
+    [
+     89,
+     -12
+    ],
+    [
+     119,
+     -11.6
+    ],
+    [
+     117.6,
+     -3.6
+    ],
+    [
+     91,
+     -3.8
+    ]
+   ]
+  },
+  {
+   "name": "pack_frame",
+   "on": "trunk",
+   "kind": "plate",
+   "material": "brown",
+   "lift": 3,
+   "thick": 14,
+   "over": [
+    "vest"
+   ],
+   "outline": [
+    [
+     186,
+     100
+    ],
+    [
+     148,
+     100
+    ],
+    [
+     140,
+     94
+    ],
+    [
+     139,
+     70
+    ],
+    [
+     146,
+     64
+    ],
+    [
+     186,
+     64
+    ]
+   ]
+  },
+  {
+   "name": "pack",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "green",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    145.4,
+    -14.9
+   ],
+   "turn": [
+    0,
+    180,
+    0
+   ],
+   "thick": 34.5,
+   "form": [
+    [
+     -11.48,
+     -23.25
+    ],
+    [
+     -11.64,
+     -5.22
+    ],
+    [
+     -12.79,
+     -3.42
+    ],
+    [
+     -12.71,
+     2.29
+    ],
+    [
+     -7.05,
+     6.8
+    ],
+    [
+     7.05,
+     6.8
+    ],
+    [
+     12.71,
+     2.29
+    ],
+    [
+     12.79,
+     -3.42
+    ],
+    [
+     11.64,
+     -5.22
+    ],
+    [
+     11.48,
+     -23.25
+    ]
+   ],
+   "on_top_of": "pack_frame",
+   "slope": [
+    20,
+    16
+   ],
+   "corner": 16,
+   "bow": [
+    0,
+    0
+   ]
+  },
+  {
+   "name": "pack_pad",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "brown",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    145.4,
+    -12.3
+   ],
+   "turn": [
+    0,
+    180,
+    0
+   ],
+   "thick": 28,
+   "slope": [
+    5,
+    5
+   ],
+   "corner": 16,
+   "form": [
+    [
+     -7.87,
+     -23.25
+    ],
+    [
+     -8.04,
+     -5.22
+    ],
+    [
+     -8.53,
+     -3.42
+    ],
+    [
+     -7.87,
+     2.29
+    ],
+    [
+     -4.1,
+     5.9
+    ],
+    [
+     4.1,
+     5.9
+    ],
+    [
+     7.87,
+     2.29
+    ],
+    [
+     8.53,
+     -3.42
+    ],
+    [
+     8.04,
+     -5.22
+    ],
+    [
+     7.87,
+     -23.25
+    ]
+   ],
+   "on_top_of": "pack_frame"
+  },
+  {
+   "name": "pack_panel",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "green",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    145.4,
+    -18.3
+   ],
+   "turn": [
+    0,
+    180,
+    0
+   ],
+   "thick": 17,
+   "form": [
+    [
+     4.26,
+     -22.05
+    ],
+    [
+     10.0,
+     -22.05
+    ],
+    [
+     10.17,
+     -5.22
+    ],
+    [
+     11.32,
+     -3.12
+    ],
+    [
+     11.15,
+     1.69
+    ],
+    [
+     6.23,
+     5.45
+    ],
+    [
+     -6.23,
+     5.45
+    ],
+    [
+     -11.15,
+     1.69
+    ],
+    [
+     -11.32,
+     -3.12
+    ],
+    [
+     -10.17,
+     -5.22
+    ],
+    [
+     -10.0,
+     -22.05
+    ],
+    [
+     -4.26,
+     -22.05
+    ],
+    [
+     -4.26,
+     -1.91
+    ],
+    [
+     -2.46,
+     0.79
+    ],
+    [
+     0.0,
+     1.99
+    ],
+    [
+     2.46,
+     0.79
+    ],
+    [
+     4.26,
+     -1.91
+    ]
+   ],
+   "on_top_of": "pack_frame",
+   "slope": [
+    4,
+    4
+   ],
+   "corner": 5,
+   "bow": [
+    2.5,
+    0
+   ]
+  },
+  {
+   "name": "pack_hood",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "green",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    145.4,
+    -19.7
+   ],
+   "turn": [
+    0,
+    180,
+    0
+   ],
+   "thick": 12,
+   "form": [
+    [
+     4.84,
+     -11.23
+    ],
+    [
+     5.41,
+     -7.92
+    ],
+    [
+     7.87,
+     -5.82
+    ],
+    [
+     10.99,
+     -3.42
+    ],
+    [
+     10.99,
+     -1.61
+    ],
+    [
+     10.74,
+     1.54
+    ],
+    [
+     5.99,
+     5.0
+    ],
+    [
+     -5.99,
+     5.0
+    ],
+    [
+     -10.74,
+     1.54
+    ],
+    [
+     -10.99,
+     -1.61
+    ],
+    [
+     -10.99,
+     -3.42
+    ],
+    [
+     -7.87,
+     -5.82
+    ],
+    [
+     -5.41,
+     -7.92
+    ],
+    [
+     -4.84,
+     -11.23
+    ],
+    [
+     -4.84,
+     -1.61
+    ],
+    [
+     -2.79,
+     1.39
+    ],
+    [
+     0.0,
+     2.74
+    ],
+    [
+     2.79,
+     1.39
+    ],
+    [
+     4.84,
+     -1.61
+    ]
+   ],
+   "on_top_of": "pack_frame",
+   "slope": [
+    4,
+    4
+   ],
+   "corner": 3,
+   "bow": [
+    2.5,
+    0
+   ]
+  },
+  {
+   "name": "pack_hatch",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "green",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    145.4,
+    -18.3
+   ],
+   "turn": [
+    0,
+    180,
+    0
+   ],
+   "thick": 8,
+   "form": [
+    [
+     -3.2,
+     -21.75
+    ],
+    [
+     3.2,
+     -21.75
+    ],
+    [
+     3.2,
+     -16.04
+    ],
+    [
+     2.21,
+     -14.54
+    ],
+    [
+     -2.21,
+     -14.54
+    ],
+    [
+     -3.2,
+     -16.04
+    ]
+   ],
+   "on_top_of": "pack_frame",
+   "slope": 2,
+   "corner": 4
+  },
+  {
+   "name": "pack_foot",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "steel",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    145.4,
+    -15.3
+   ],
+   "turn": [
+    0,
+    180,
+    0
+   ],
+   "thick": 30.8,
+   "form": [
+    [
+     -10.99,
+     -24.37
+    ],
+    [
+     10.99,
+     -24.37
+    ],
+    [
+     11.48,
+     -22.88
+    ],
+    [
+     -11.48,
+     -22.88
+    ]
+   ],
+   "on_top_of": "pack_frame",
+   "slope": [
+    6,
+    6
+   ],
+   "corner": 4
+  },
+  {
+   "name": "pack_vent",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "steel",
+   "bone": "torsoupr_g",
+   "at": [
+    6.4,
+    147.99,
+    -20.3
+   ],
+   "turn": [
+    0,
+    0,
+    0
+   ],
+   "thick": 1,
+   "form": [
+    [
+     -3.31,
+     0.0
+    ],
+    [
+     -3.31,
+     0.6
+    ],
+    [
+     -1.87,
+     1.33
+    ],
+    [
+     2.16,
+     1.33
+    ],
+    [
+     2.16,
+     1.5
+    ],
+    [
+     2.74,
+     1.5
+    ],
+    [
+     2.74,
+     1.12
+    ],
+    [
+     4.03,
+     1.12
+    ],
+    [
+     4.03,
+     0.0
+    ]
+   ],
+   "on_top_of": "pack_frame"
+  },
+  {
+   "name": "pack_pin",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "iron",
+   "bone": "torsoupr_g",
+   "at": [
+    6.4,
+    152.59,
+    -20.3
+   ],
+   "turn": [
+    0,
+    0,
+    0
+   ],
+   "thick": 1,
+   "on_top_of": "pack_frame",
+   "form": [
+    [
+     -1.0,
+     0
+    ],
+    [
+     -1.0,
+     0.55
+    ],
+    [
+     1.2,
+     0.5
+    ],
+    [
+     1.4,
+     0.2
+    ],
+    [
+     8.6,
+     0.16
+    ],
+    [
+     8.8,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "can_1",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "rose",
+   "bone": "torsoupr_g",
+   "at": [
+    -12.6,
+    131.2,
+    -12.6
+   ],
+   "turn": [
+    0,
+    0,
+    -4
+   ],
+   "thick": 1,
+   "form": [
+    [
+     -8.4,
+     0
+    ],
+    [
+     -8.4,
+     0.9
+    ],
+    [
+     -8,
+     1.25
+    ],
+    [
+     -5.6,
+     1.25
+    ],
+    [
+     -5.4,
+     1.1
+    ],
+    [
+     -5,
+     1.1
+    ],
+    [
+     -4.8,
+     1.25
+    ],
+    [
+     6.6,
+     1.25
+    ],
+    [
+     6.8,
+     1.1
+    ],
+    [
+     7.2,
+     1.1
+    ],
+    [
+     7.4,
+     1.2
+    ],
+    [
+     8.2,
+     0.9
+    ],
+    [
+     8.4,
+     0
+    ]
+   ],
+   "on_top_of": "pack_frame"
+  },
+  {
+   "name": "can_2",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "rose",
+   "bone": "torsoupr_g",
+   "at": [
+    -12.6,
+    131.2,
+    -15.2
+   ],
+   "turn": [
+    0,
+    0,
+    -4
+   ],
+   "thick": 1,
+   "form": [
+    [
+     -8.4,
+     0
+    ],
+    [
+     -8.4,
+     0.9
+    ],
+    [
+     -8,
+     1.25
+    ],
+    [
+     -5.6,
+     1.25
+    ],
+    [
+     -5.4,
+     1.1
+    ],
+    [
+     -5,
+     1.1
+    ],
+    [
+     -4.8,
+     1.25
+    ],
+    [
+     6.6,
+     1.25
+    ],
+    [
+     6.8,
+     1.1
+    ],
+    [
+     7.2,
+     1.1
+    ],
+    [
+     7.4,
+     1.2
+    ],
+    [
+     8.2,
+     0.9
+    ],
+    [
+     8.4,
+     0
+    ]
+   ],
+   "on_top_of": "pack_frame"
+  },
+  {
+   "name": "can_3",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "rose",
+   "bone": "torsoupr_g",
+   "at": [
+    -12.6,
+    131.2,
+    -17.8
+   ],
+   "turn": [
+    0,
+    0,
+    -4
+   ],
+   "thick": 1,
+   "form": [
+    [
+     -8.4,
+     0
+    ],
+    [
+     -8.4,
+     0.9
+    ],
+    [
+     -8,
+     1.25
+    ],
+    [
+     -5.6,
+     1.25
+    ],
+    [
+     -5.4,
+     1.1
+    ],
+    [
+     -5,
+     1.1
+    ],
+    [
+     -4.8,
+     1.25
+    ],
+    [
+     6.6,
+     1.25
+    ],
+    [
+     6.8,
+     1.1
+    ],
+    [
+     7.2,
+     1.1
+    ],
+    [
+     7.4,
+     1.2
+    ],
+    [
+     8.2,
+     0.9
+    ],
+    [
+     8.4,
+     0
+    ]
+   ],
+   "on_top_of": "pack_frame"
+  },
+  {
+   "name": "can_band",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "iron",
+   "bone": "torsoupr_g",
+   "at": [
+    -13.9,
+    128,
+    -15.2
+   ],
+   "turn": [
+    0,
+    -90,
+    0
+   ],
+   "thick": 5,
+   "slope": 1,
+   "corner": 2,
+   "form": [
+    [
+     -4.2,
+     -1.1
+    ],
+    [
+     4.2,
+     -1.1
+    ],
+    [
+     4.2,
+     1.1
+    ],
+    [
+     -4.2,
+     1.1
+    ]
+   ],
+   "on_top_of": "pack_frame"
+  },
+  {
+   "name": "roll",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "canvas",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    116.4,
+    -12.4
+   ],
+   "turn": [
+    0,
+    0,
+    90
+   ],
+   "thick": 1,
+   "on_top_of": "pack_frame",
+   "form": [
+    [
+     -12.56,
+     0
+    ],
+    [
+     -12.21,
+     1.2
+    ],
+    [
+     -12.56,
+     1.6
+    ],
+    [
+     -12.21,
+     2.6
+    ],
+    [
+     -12.56,
+     3.0
+    ],
+    [
+     -12.3,
+     4.4
+    ],
+    [
+     -11.7,
+     5.2
+    ],
+    [
+     -10.32,
+     5.5
+    ],
+    [
+     -6.88,
+     5.6
+    ],
+    [
+     -3.78,
+     5.35
+    ],
+    [
+     -1.89,
+     5.0
+    ],
+    [
+     1.89,
+     5.0
+    ],
+    [
+     3.78,
+     5.35
+    ],
+    [
+     6.88,
+     5.6
+    ],
+    [
+     10.32,
+     5.5
+    ],
+    [
+     11.7,
+     5.2
+    ],
+    [
+     12.3,
+     4.4
+    ],
+    [
+     12.56,
+     3.0
+    ],
+    [
+     12.21,
+     2.6
+    ],
+    [
+     12.56,
+     1.6
+    ],
+    [
+     12.21,
+     1.2
+    ],
+    [
+     12.56,
+     0
+    ]
+   ]
+  },
+  {
+   "name": "roll_strap",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "ochre",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    116.4,
+    -12.4
+   ],
+   "turn": [
+    0,
+    0,
+    90
+   ],
+   "thick": 1,
+   "on_top_of": "pack_frame",
+   "form": [
+    [
+     -1.5,
+     4.7
+    ],
+    [
+     -1.5,
+     5.3
+    ],
+    [
+     -1.3,
+     5.45
+    ],
+    [
+     1.3,
+     5.45
+    ],
+    [
+     1.5,
+     5.3
+    ],
+    [
+     1.5,
+     4.7
+    ],
+    [
+     -1.5,
+     4.7
+    ]
+   ]
+  },
+  {
+   "name": "roll_buckle",
+   "kind": "solid",
+   "shape": "wire",
+   "material": "steel",
+   "bone": "torsoupr_g",
+   "at": [
+    0,
+    115.2,
+    -17.95
+   ],
+   "turn": [
+    -12,
+    180,
+    0
+   ],
+   "thick": 4,
+   "corner": 4,
+   "on_top_of": "pack_frame",
+   "form": [
+    [
+     -2.1,
+     -1.4
+    ],
+    [
+     2.1,
+     -1.4
+    ],
+    [
+     2.1,
+     1.4
+    ],
+    [
+     -2.1,
+     1.4
+    ]
+   ]
+  },
+  {
+   "name": "tube",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "rose",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    0,
+    84
+   ],
+   "thick": 1,
+   "form": [
+    [
+     -10.44,
+     0.0
+    ],
+    [
+     -10.44,
+     3.58
+    ],
+    [
+     -9.72,
+     4.74
+    ],
+    [
+     -7.74,
+     4.99
+    ],
+    [
+     -7.56,
+     4.74
+    ],
+    [
+     -7.2,
+     4.74
+    ],
+    [
+     -7.02,
+     4.99
+    ],
+    [
+     2.34,
+     4.99
+    ],
+    [
+     2.52,
+     4.74
+    ],
+    [
+     2.88,
+     4.74
+    ],
+    [
+     3.06,
+     4.99
+    ],
+    [
+     7.56,
+     4.99
+    ],
+    [
+     7.74,
+     4.35
+    ],
+    [
+     9.54,
+     4.35
+    ],
+    [
+     10.26,
+     3.33
+    ],
+    [
+     10.26,
+     0.0
+    ]
+   ],
+   "on": "trunk",
+   "place": [
+    173,
+    34.6
+   ],
+   "lift": 52
+  },
+  {
+   "name": "tube_box",
+   "kind": "solid",
+   "shape": "slab",
+   "material": "rose",
+   "bone": "pelvis_g",
+   "turn": [
+    8,
+    0,
+    4
+   ],
+   "thick": 30,
+   "slope": [
+    5,
+    5
+   ],
+   "corner": 4,
+   "form": [
+    [
+     -5.4,
+     -2.1
+    ],
+    [
+     5.4,
+     -2.1
+    ],
+    [
+     5.4,
+     2.1
+    ],
+    [
+     -5.4,
+     2.1
+    ]
+   ],
+   "on": "trunk",
+   "place": [
+    186,
+    23.4
+   ],
+   "lift": 14
+  },
+  {
+   "name": "bottle",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "steel",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    0,
+    8
+   ],
+   "thick": 1,
+   "form": [
+    [
+     -7.42,
+     0.0
+    ],
+    [
+     -7.42,
+     2.09
+    ],
+    [
+     -6.57,
+     2.97
+    ],
+    [
+     -5.94,
+     3.08
+    ],
+    [
+     3.82,
+     3.08
+    ],
+    [
+     4.88,
+     2.75
+    ],
+    [
+     5.94,
+     1.65
+    ],
+    [
+     6.57,
+     1.32
+    ],
+    [
+     6.57,
+     1.59
+    ],
+    [
+     8.06,
+     1.59
+    ],
+    [
+     8.37,
+     1.21
+    ],
+    [
+     8.37,
+     0.0
+    ]
+   ],
+   "on": "trunk",
+   "side": "right",
+   "place": [
+    124,
+    33.4
+   ],
+   "lift": 33
+  },
+  {
+   "name": "bottle_strap",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "ochre",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    0,
+    8
+   ],
+   "thick": 1,
+   "form": [
+    [
+     -2.33,
+     2.75
+    ],
+    [
+     -2.33,
+     3.35
+    ],
+    [
+     1.48,
+     3.35
+    ],
+    [
+     1.48,
+     2.75
+    ],
+    [
+     -2.33,
+     2.75
+    ]
+   ],
+   "on": "trunk",
+   "side": "right",
+   "place": [
+    124,
+    33.4
+   ],
+   "lift": 33
+  },
+  {
+   "name": "tool_1",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "steel",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    20,
+    -10
+   ],
+   "thick": 1,
+   "sides": 6,
+   "form": [
+    [
+     -3.8,
+     0
+    ],
+    [
+     -3.8,
+     0.2875
+    ],
+    [
+     -2.3,
+     1.15
+    ],
+    [
+     -0.4,
+     1.15
+    ],
+    [
+     -0.2,
+     1.012
+    ],
+    [
+     0.2,
+     1.012
+    ],
+    [
+     0.4,
+     1.15
+    ],
+    [
+     2.3,
+     1.15
+    ],
+    [
+     3.8,
+     0.40249999999999997
+    ],
+    [
+     3.8,
+     0
+    ]
+   ],
+   "on": "trunk",
+   "side": "left",
+   "place": [
+    80,
+    40
+   ],
+   "lift": 13
+  },
+  {
+   "name": "tool_2",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "steel",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    40,
+    -10
+   ],
+   "thick": 1,
+   "sides": 6,
+   "form": [
+    [
+     -4.3,
+     0
+    ],
+    [
+     -4.3,
+     0.35
+    ],
+    [
+     -2.8,
+     1.4
+    ],
+    [
+     -0.4,
+     1.4
+    ],
+    [
+     -0.2,
+     1.232
+    ],
+    [
+     0.2,
+     1.232
+    ],
+    [
+     0.4,
+     1.4
+    ],
+    [
+     2.8,
+     1.4
+    ],
+    [
+     4.3,
+     0.48999999999999994
+    ],
+    [
+     4.3,
+     0
+    ]
+   ],
+   "on": "trunk",
+   "side": "left",
+   "place": [
+    94,
+    39
+   ],
+   "lift": 16
+  },
+  {
+   "name": "tool_3",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "steel",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    60,
+    -10
+   ],
+   "thick": 1,
+   "sides": 6,
+   "form": [
+    [
+     -4.9,
+     0
+    ],
+    [
+     -4.9,
+     0.425
+    ],
+    [
+     -3.4000000000000004,
+     1.7
+    ],
+    [
+     -0.4,
+     1.7
+    ],
+    [
+     -0.2,
+     1.496
+    ],
+    [
+     0.2,
+     1.496
+    ],
+    [
+     0.4,
+     1.7
+    ],
+    [
+     3.4000000000000004,
+     1.7
+    ],
+    [
+     4.9,
+     0.595
+    ],
+    [
+     4.9,
+     0
+    ]
+   ],
+   "on": "trunk",
+   "side": "left",
+   "place": [
+    110,
+    37.6
+   ],
+   "lift": 18
+  },
+  {
+   "name": "tool_4",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "steel",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    80,
+    -10
+   ],
+   "thick": 1,
+   "sides": 6,
+   "form": [
+    [
+     -3.8,
+     0
+    ],
+    [
+     -3.8,
+     0.2875
+    ],
+    [
+     -2.3,
+     1.15
+    ],
+    [
+     -0.4,
+     1.15
+    ],
+    [
+     -0.2,
+     1.012
+    ],
+    [
+     0.2,
+     1.012
+    ],
+    [
+     0.4,
+     1.15
+    ],
+    [
+     2.3,
+     1.15
+    ],
+    [
+     3.8,
+     0.40249999999999997
+    ],
+    [
+     3.8,
+     0
+    ]
+   ],
+   "on": "trunk",
+   "side": "right",
+   "place": [
+    80,
+    40
+   ],
+   "lift": 13
+  },
+  {
+   "name": "tool_5",
+   "kind": "solid",
+   "shape": "turned",
+   "material": "steel",
+   "bone": "pelvis_g",
+   "turn": [
+    0,
+    100,
+    -10
+   ],
+   "thick": 1,
+   "sides": 6,
+   "form": [
+    [
+     -4.4,
+     0
+    ],
+    [
+     -4.4,
+     0.35
+    ],
+    [
+     -2.9000000000000004,
+     1.4
+    ],
+    [
+     -0.4,
+     1.4
+    ],
+    [
+     -0.2,
+     1.232
+    ],
+    [
+     0.2,
+     1.232
+    ],
+    [
+     0.4,
+     1.4
+    ],
+    [
+     2.9000000000000004,
+     1.4
+    ],
+    [
+     4.4,
+     0.48999999999999994
+    ],
+    [
+     4.4,
+     0
+    ]
+   ],
+   "on": "trunk",
+   "side": "right",
+   "place": [
+    94,
+    39
+   ],
+   "lift": 16
+  },
+  {
+   "name": "ring_top",
+   "kind": "solid",
+   "shape": "wire",
+   "material": "steel",
+   "bone": "pelvis_g",
+   "side": "both",
+   "on": "trunk",
+   "place": [
+    48.6,
+    21.8
+   ],
+   "lift": 8.5,
+   "turn": [
+    0,
+    0,
+    0
+   ],
+   "thick": 5,
+   "corner": 6,
+   "form": [
+    [
+     -2.3,
+     -1.6
+    ],
+    [
+     2.3,
+     -1.6
+    ],
+    [
+     2.3,
+     1.6
+    ],
+    [
+     -2.3,
+     1.6
+    ]
+   ]
+  },
+  {
+   "name": "ring_low",
+   "kind": "solid",
+   "shape": "wire",
+   "material": "steel",
+   "bone": "lthigh_g",
+   "side": "left",
+   "on": "thigh",
+   "place": [
+    18,
+    28.6
+   ],
+   "lift": 9,
+   "turn": [
+    0,
+    0,
+    0
+   ],
+   "thick": 5,
+   "corner": 6,
+   "form": [
+    [
+     -2.2,
+     -1.5
+    ],
+    [
+     2.2,
+     -1.5
+    ],
+    [
+     2.2,
+     1.5
+    ],
+    [
+     -2.2,
+     1.5
+    ]
+   ]
+  },
+  {
+   "name": "ring_down",
+   "kind": "solid",
+   "shape": "wire",
+   "material": "steel",
+   "bone": "rthigh_g",
+   "side": "right",
+   "on": "thigh",
+   "place": [
+    18,
+    28.6
+   ],
+   "lift": 9,
+   "turn": [
+    0,
+    0,
+    0
+   ],
+   "thick": 5,
+   "corner": 6,
+   "form": [
+    [
+     -2.2,
+     -1.5
+    ],
+    [
+     2.2,
+     -1.5
+    ],
+    [
+     2.2,
+     1.5
+    ],
+    [
+     -2.2,
+     1.5
+    ]
+   ]
+  }
+ ],
+ "smallest": 2400,
+ "middle": 9000
+}

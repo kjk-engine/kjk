@@ -57,6 +57,8 @@ pub(crate) enum Wait {
         file: PathBuf,
         ticket: crate::picture::Ticket,
     },
+    /// A picture of the character from 3 angles.
+    Triptych,
     /// Studio opens another level or project, or shows the list of projects.
     Leave,
     /// Studio reads files or the character again.
@@ -444,7 +446,11 @@ fn finish(desk: &mut Desk, mut answer: Answer) -> Result<Answer, No> {
         }
         for command in put_off.commands {
             let words: Vec<&str> = command.split_whitespace().collect();
-            state::command(desk.state, &words, &desk.stage.cameras)?;
+            if desk.state.character_mode && crate::character::queues(&words) {
+                character(desk, &words)?;
+            } else {
+                state::command(desk.state, &words, &desk.stage.cameras)?;
+            }
         }
         for words in put_off.character {
             let done = character(desk, &strs(&words))?;
@@ -475,15 +481,60 @@ fn window(desk: &mut Desk, words: &[&str]) -> Result<(), No> {
 
 /// Runs a command of the character preview.
 fn character(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
-    let said = (desk.stage)
-        .run(words, desk.state, desk.camera_request)
-        .ok_or("The character preview has no such command.")?;
+    let words = in_folders(desk.state, words)?;
+    let words = strs(&words);
+    let said = match (words.as_slice(), desk.stage.character.as_deref_mut()) {
+        // These write what they found into the link folder.
+        (["char", ..], Some(cs)) => {
+            crate::character::run_builder_command(&words, desk.state, cs, Some(desk.folder))?
+        }
+        _ => (desk.stage)
+            .run(&words, desk.state, desk.camera_request)
+            .ok_or("The character preview has no such command.")?,
+    };
     let says = said.strip_prefix("ok: ").ok_or(said.as_str())?.to_string();
     Ok(Answer {
         says,
         wait: reloads(desk),
         json: None,
     })
+}
+
+/// The words of a command of the character preview, with its paths kept to the
+/// folders that an AI may use ([`state::link_path`]).
+fn in_folders(state: &EditorState, words: &[&str]) -> Result<Vec<String>, String> {
+    let path = |path: &str, of: agent_link::Use| {
+        state::link_path(state, path, of).map(|path| path.display().to_string())
+    };
+    let mut found: Vec<String> = words.iter().map(|word| (*word).to_string()).collect();
+    match words {
+        ["mpfb", "save", file] => found[2] = path(file, agent_link::Use::Write)?,
+        ["mpfb", "load", file] | ["char", "mhr", file] => {
+            found[2] = path(file, agent_link::Use::Read)?;
+        }
+        ["light_set", "load", file @ ..] if !file.is_empty() => {
+            found.truncate(2);
+            found.push(path(&file.join(" "), agent_link::Use::Read)?);
+        }
+        // An id names a character of the open mod.
+        ["character", "load", file @ ..]
+            if !file.is_empty() && !crate::creator::good_id(&file.join(" ")) =>
+        {
+            found.truncate(2);
+            found.push(path(&file.join(" "), agent_link::Use::Read)?);
+        }
+        ["char", "export", folder, rest @ ..] => {
+            found[2] = path(folder, agent_link::Use::Export)?;
+            // `synthetic` is no file.
+            if let [pack, ..] = rest
+                && *pack != "synthetic"
+            {
+                found[3] = path(pack, agent_link::Use::Read)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(found)
 }
 
 /// The wait for the files or the character that a command asked Studio to
@@ -616,6 +667,8 @@ fn execute(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
                 "conversation.json is written",
             )
         }
+        ["shot", "triptych", rest @ ..] => triptych(desk, rest),
+        ["film", name] => film(desk, name),
         ["shot", rest @ ..] => shot(desk, rest),
         ["ground", x, y] => {
             let (x, y) = (state::number(x)?, state::number(y)?);
@@ -704,7 +757,7 @@ fn shot(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
         ["view", rest @ ..] => (true, rest),
         rest => (false, rest),
     };
-    let (name, size) = picture_words(words)?;
+    let (name, size) = picture_words(words, "view.png")?;
     let file = desk.folder.join(&name);
     let ticket = crate::picture::Ticket::default();
     desk.state.pictures_asked.push(crate::picture::Asked {
@@ -726,10 +779,52 @@ fn shot(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
     })
 }
 
-/// The file and size of a picture: a file of the link folder, `view.png` when
+/// A picture of the previewed character from 3 angles, to a file of the link
+/// folder.
+fn triptych(desk: &mut Desk, words: &[&str]) -> Result<Answer, No> {
+    let (name, size) = picture_words(words, "triptych.png")?;
+    let file = desk.folder.join(&name);
+    let character = (desk.stage.character.as_deref_mut())
+        .filter(|_| desk.state.character_mode)
+        .ok_or(NO_CHARACTER)?;
+    if character.triptych.is_some() {
+        return Err("kjk Studio still takes the last pictures from 3 angles.".into());
+    }
+    crate::character::start_triptych(character, file, size.unwrap_or((1536, 512)));
+    Ok(Answer {
+        says: format!("{name} is written once the view was drawn from 3 angles"),
+        json: None,
+        wait: Some(Wait::Triptych),
+    })
+}
+
+/// Why a command that needs the character preview failed.
+const NO_CHARACTER: &str = "Only `kjk-studio character` has this command.";
+
+/// Makes the film of the job `name`, a file of the link folder. The job has
+/// commands of its own. An AI may run each of them now, and none of them
+/// writes files.
+fn film(desk: &mut Desk, name: &str) -> Result<Answer, No> {
+    if !desk.state.character_mode {
+        return Err(NO_CHARACTER.into());
+    }
+    let mut job = crate::film::read(name)?;
+    for (_, line) in &mut job.commands {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        permit(desk.state, &words, Effect::Edits)?;
+        *line = in_folders(desk.state, &words)?.join(" ");
+    }
+    let films = desk.stage.films.as_deref_mut().ok_or(NO_CHARACTER)?;
+    films.add(job);
+    Ok(Answer::says(
+        "the film is written once its last picture is taken",
+    ))
+}
+
+/// The file and size of a picture: a file of the link folder, `usual` when
 /// none is named, and the size for a run without a window, the current one when
 /// none is named.
-fn picture_words(words: &[&str]) -> Result<(String, Option<(u32, u32)>), String> {
+fn picture_words(words: &[&str], usual: &str) -> Result<(String, Option<(u32, u32)>), String> {
     let mut name = None;
     let mut size = None;
     for word in words {
@@ -752,7 +847,7 @@ fn picture_words(words: &[&str]) -> Result<(String, Option<(u32, u32)>), String>
             );
         }
     }
-    Ok((name.unwrap_or_else(|| "view.png".to_string()), size))
+    Ok((name.unwrap_or_else(|| usual.to_string()), size))
 }
 
 /// One line of the Agent log.

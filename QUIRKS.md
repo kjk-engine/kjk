@@ -231,7 +231,9 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Expected:   the swing the whole way.
 - Status:     reproduced only on request (`angles::Moment::quirks`,
   `kjk rig --quirks`: 9 700 m/s² at the right foot in `look`'s strafe
-  reversal, 2 000 without)
+  reversal, 2 000 without). By default the legs stay within 75° of the
+  view instead of their aim. A strafe never reaches that limit, and a
+  player who whips the view around does not twist the waist
 - Ours:       `asset_ja::angles`
 
 ### Q-0014 — The spine's motion correction switches on and off at once

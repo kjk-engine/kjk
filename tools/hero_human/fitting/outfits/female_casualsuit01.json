@@ -1,0 +1,18 @@
+{
+  "name": "female_casualsuit01",
+  "label": "Casual top and trousers",
+  "gender": "female",
+  "layer": "middle",
+  "slot": "whole body",
+  "source": "mpfb_user_data/clothes/female_casualsuit01/female_casualsuit01.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "top",
+    "trousers"
+  ],
+  "chest_fit": "supported",
+  "over": [
+    "female_shoes01"
+  ]
+}

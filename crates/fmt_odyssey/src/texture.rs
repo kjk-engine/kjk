@@ -6,7 +6,11 @@
 //! turn. Text after the pixel data is the texture's TXI.
 //!
 //! Encodings: uncompressed 1 grey, 2 RGB, 4 RGBA (0x0c, swizzled BGRA, is an
-//! Xbox layout and is refused); compressed 2 DXT1, 4 DXT5. An image six
+//! Xbox layout and is refused); compressed 2 DXT1, 4 DXT5. kjk adds two
+//! compressed encodings of its own, 5 for BC5 and 7 for BC7. The games never
+//! read those files. They are read strictly (`check_modern`): a file that is
+//! cut short, or whose pixels do not match the checksum in its header, is
+//! refused. An image six
 //! times as tall as wide is a cube map of six square faces. A TXI with
 //! `proceduretype cycle` splits the image into `numx` × `numy` frames. Both
 //! rules follow the xoreos reference, which reads these files more completely
@@ -33,9 +37,28 @@ pub enum PixelFormat {
     Rgba8,
     Dxt1,
     Dxt5,
+    /// Two channels, red and green: a normal map or a hair flow map. The blue
+    /// of a normal is worked out from them (`dxt::decode_bc5`).
+    Bc5,
+    /// Four channels in high quality.
+    Bc7,
 }
 
 impl PixelFormat {
+    /// Bytes of one 4x4 block, or `None` for a format without blocks.
+    pub fn block_bytes(self) -> Option<usize> {
+        match self {
+            PixelFormat::Dxt1 => Some(8),
+            PixelFormat::Dxt5 | PixelFormat::Bc5 | PixelFormat::Bc7 => Some(16),
+            PixelFormat::Grey8 | PixelFormat::Rgb8 | PixelFormat::Rgba8 => None,
+        }
+    }
+
+    /// Whether only kjk reads and writes TPCs of this format.
+    pub fn is_modern(self) -> bool {
+        matches!(self, PixelFormat::Bc5 | PixelFormat::Bc7)
+    }
+
     /// Bytes for one mip level, with the block formats' minimum of one block.
     pub fn size(self, width: usize, height: usize) -> usize {
         let blocks = width.div_ceil(4) * height.div_ceil(4);
@@ -44,7 +67,7 @@ impl PixelFormat {
             PixelFormat::Rgb8 => width * height * 3,
             PixelFormat::Rgba8 => width * height * 4,
             PixelFormat::Dxt1 => blocks.max(1) * 8,
-            PixelFormat::Dxt5 => blocks.max(1) * 16,
+            PixelFormat::Dxt5 | PixelFormat::Bc5 | PixelFormat::Bc7 => blocks.max(1) * 16,
         }
     }
 }
@@ -139,6 +162,8 @@ fn parse_tpc_header(bytes: &[u8]) -> Result<TpcHeader, FormatError> {
         (false, 4) => PixelFormat::Rgba8,
         (true, 2) => PixelFormat::Dxt1,
         (true, 4) => PixelFormat::Dxt5,
+        (true, 5) => PixelFormat::Bc5,
+        (true, 7) => PixelFormat::Bc7,
         (false, 0x0c) => return Err(unsupported(TPC, "swizzled BGRA (Xbox) encoding".into())),
         (compressed, other) => {
             return Err(unsupported(
@@ -167,6 +192,22 @@ fn parse_tpc_header(bytes: &[u8]) -> Result<TpcHeader, FormatError> {
     let pixel_bytes = chain_bytes.saturating_mul(layer_count as u64);
     let txi_offset = (TPC_HEADER as u64).saturating_add(pixel_bytes);
     let header_key = f32::from_le_bytes(bytes[4..8].try_into().expect("4 bytes"));
+    if format.is_modern() {
+        let whole = format.size(width, height);
+        if first_size != whole {
+            return Err(damaged(format!(
+                "its header says its first level has {first_size} bytes, \
+                 but {width}x{height} pixels of {format:?} have {whole}"
+            )));
+        }
+        let most = (usize::BITS - width.max(height).leading_zeros()) as usize;
+        if mips > most {
+            return Err(damaged(format!(
+                "its header says it has {mips} levels, \
+                 but a {width}x{height} image has at most {most}"
+            )));
+        }
+    }
 
     Ok(TpcHeader {
         format,
@@ -181,6 +222,61 @@ fn parse_tpc_header(bytes: &[u8]) -> Result<TpcHeader, FormatError> {
         txi_offset,
         header_key,
     })
+}
+
+/// Where a BC5 or BC7 TPC's header holds the checksum of its pixels: 8 bytes
+/// that the games' own TPCs leave at 0. A 0 there means that the file has none.
+pub(crate) const CHECKSUM_AT: std::ops::Range<usize> = 16..24;
+
+/// The checksum of a BC5 or BC7 TPC's pixel data. It is never 0. It reads 32
+/// bytes at a time in four lanes, so a 4096 by 4096 texture takes a few
+/// milliseconds.
+pub fn pixel_checksum(pixels: &[u8]) -> u64 {
+    const PRIME: u64 = 0x9e37_79b1_85eb_ca87;
+    let mut lanes = [1u64, 2, 3, 4];
+    let (chunks, rest) = pixels.as_chunks::<32>();
+    for chunk in chunks {
+        for (lane, word) in lanes.iter_mut().zip(chunk.as_chunks::<8>().0) {
+            *lane = (*lane ^ u64::from_le_bytes(*word))
+                .wrapping_mul(PRIME)
+                .rotate_left(29);
+        }
+    }
+    let mut sum = pixels.len() as u64;
+    for lane in lanes {
+        sum = (sum ^ lane).wrapping_mul(PRIME).rotate_left(31);
+    }
+    for &byte in rest {
+        sum = (sum ^ u64::from(byte)).wrapping_mul(PRIME).rotate_left(11);
+    }
+    sum.max(1)
+}
+
+/// Refuses a BC5 or BC7 TPC whose pixel data is cut short or is not what was
+/// written.
+fn check_modern(header: &TpcHeader, bytes: &[u8]) -> Result<(), FormatError> {
+    if !header.format.is_modern() {
+        return Ok(());
+    }
+    let needed = usize::try_from(header.txi_offset).unwrap_or(usize::MAX);
+    let Some(pixels) = bytes.get(TPC_HEADER..needed) else {
+        return Err(FormatError::Truncated {
+            format: TPC,
+            needed,
+            len: bytes.len(),
+        });
+    };
+    let stored = u64::from_le_bytes(bytes[CHECKSUM_AT].try_into().expect("8 bytes"));
+    if stored != 0 && stored != pixel_checksum(pixels) {
+        return Err(damaged(
+            "its pixels do not match the checksum in its header".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn damaged(why: String) -> FormatError {
+    unsupported(TPC, format!("damaged file: {why}"))
 }
 
 /// Parses only the trailing TXI metadata from an in-memory TPC byte slice
@@ -264,7 +360,7 @@ impl Texture {
         self.layers[0][0].height
     }
 
-    /// Whether it has alpha to draw by: an RGBA or DXT5 image (DXT1 is drawn
+    /// Whether it has alpha to draw by: an RGBA, DXT5 or BC7 image (DXT1 is drawn
     /// as RGB) with some texel of its first level less than opaque. One
     /// saved with an alpha channel it leaves opaque throughout draws as one
     /// without, so it is drawn so.
@@ -279,6 +375,7 @@ impl Texture {
                     .any(|texel| texel[3] < 255)
             }),
             PixelFormat::Dxt5 => first.any(|mip| dxt::dxt5_see_through(&mip.data)),
+            PixelFormat::Bc7 => first.any(|mip| dxt::bc7_see_through(&mip.data)),
             _ => false,
         }
     }
@@ -301,6 +398,7 @@ impl Texture {
                 !pixels.is_empty() && pixels.iter().all(|texel| texel[3] == 0)
             }),
             PixelFormat::Dxt5 => first.all(|mip| dxt::dxt5_all_transparent(&mip.data)),
+            PixelFormat::Bc7 => first.all(|mip| dxt::bc7_all_transparent(&mip.data)),
             _ => false,
         }
     }
@@ -322,6 +420,8 @@ impl Texture {
         Some(match self.format {
             PixelFormat::Dxt1 => dxt::decode(&level.data, w, h, false)?,
             PixelFormat::Dxt5 => dxt::decode(&level.data, w, h, true)?,
+            PixelFormat::Bc5 => dxt::decode_bc5(&level.data, w, h)?,
+            PixelFormat::Bc7 => dxt::decode_bc7(&level.data, w, h)?,
             PixelFormat::Rgba8 => level.data.get(..w * h * 4)?.to_vec(),
             PixelFormat::Rgb8 => level
                 .data
@@ -358,6 +458,7 @@ impl Texture {
         loose_txi: Option<&[u8]>,
     ) -> Result<Texture, FormatError> {
         let loose = loose_txi.map(Txi::parse);
+        check_modern(&parse_tpc_header(bytes)?, bytes)?;
         Texture::tpc(bytes, true, loose.as_ref())
             .or_else(|_| Texture::tpc_sheet(bytes, loose.as_ref()))
             .or_else(|_| Texture::tpc(bytes, false, loose.as_ref()))
@@ -522,16 +623,25 @@ impl Texture {
             .unwrap_or_else(Vec::new);
         let mut layers = vec![Vec::new(); cols * rows];
         match format {
-            PixelFormat::Dxt1 | PixelFormat::Dxt5
+            PixelFormat::Dxt1 | PixelFormat::Dxt5 | PixelFormat::Bc5 | PixelFormat::Bc7
                 if !fw0.is_multiple_of(4) || !fh0.is_multiple_of(4) =>
             {
                 let top = source_chain
                     .first()
                     .ok_or_else(|| unsupported(TPC, "empty TPC".into()))?;
-                let dxt5 = format == PixelFormat::Dxt5;
-                let mut rgba = dxt::decode(&top.data, top.width, top.height, dxt5)
-                    .ok_or_else(|| unsupported(TPC, "bad DXT sheet data".into()))?;
-                if !dxt5 {
+                let decoded = match format {
+                    PixelFormat::Bc5 => dxt::decode_bc5(&top.data, top.width, top.height),
+                    PixelFormat::Bc7 => dxt::decode_bc7(&top.data, top.width, top.height),
+                    _ => dxt::decode(
+                        &top.data,
+                        top.width,
+                        top.height,
+                        format == PixelFormat::Dxt5,
+                    ),
+                };
+                let mut rgba =
+                    decoded.ok_or_else(|| unsupported(TPC, "bad DXT sheet data".into()))?;
+                if format == PixelFormat::Dxt1 {
                     for px in rgba.as_chunks_mut::<4>().0 {
                         px[3] = 255;
                     }
@@ -539,8 +649,8 @@ impl Texture {
                 format = PixelFormat::Rgba8;
                 slice_pixel_mip(&rgba, (top.width, top.height), (cols, rows), 4, &mut layers);
             }
-            PixelFormat::Dxt1 | PixelFormat::Dxt5 => {
-                let block_bytes = if format == PixelFormat::Dxt1 { 8 } else { 16 };
+            PixelFormat::Dxt1 | PixelFormat::Dxt5 | PixelFormat::Bc5 | PixelFormat::Bc7 => {
+                let block_bytes = format.block_bytes().unwrap_or(16);
                 for mip in &source_chain {
                     if !mip.width.is_multiple_of(cols) || !mip.height.is_multiple_of(rows) {
                         break;

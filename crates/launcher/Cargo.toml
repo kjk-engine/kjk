@@ -19,6 +19,13 @@ kjk = { path = "../kjk", default-features = false }
 # The rendering systems in crates of their own (`kjk_game::systems`).
 game_grass = { path = "../game_grass" }
 game_effects.workspace = true
+# The code that fits the new character bodies to the floor and to their
+# weapons. The game knows only its interface (`body_fit`).
+body_fit.workspace = true
+body_motion.workspace = true
+# `kjk anim retarget` and `kjk anim audit --bodies`.
+motion_audit.workspace = true
+anim_retarget.workspace = true
 # Bevy's own features from the command line (`--features bevy/...`), as CI's
 # screenshot job builds kjk. kjk already builds Bevy, so this adds nothing.
 bevy.workspace = true

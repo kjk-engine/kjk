@@ -1,0 +1,484 @@
+# games	clip	body	check	value	reason
+ja	_humanoid/BOTH_ALORA_FLIP_2	man	arm_in	0.04776	the character turns over in the air with the upper arm pressed against the side of the chest, where the new body is fuller than the original
+ja	_humanoid/BOTH_BACK_FLIP_UP	man	arm_in	0.05291	the body is rolled up in the somersault, and the arm lies between the chest and the thigh
+ja	_humanoid/BOTH_BUTTON1	man	arm_in	0.03615	one hand is behind the back, and its upper arm lies against the flank
+ja	_humanoid/BOTH_CHOKE1START	man	arm_in	0.03588	the clip presses the arm against the body in this pose, and the new body is fuller there than the original
+ja	_humanoid/BOTH_CHOKE2	woman	arm_in	0.0365	the clip presses the arm against the body in this pose, and the new body is fuller there than the original
+ja	_humanoid/BOTH_DEAD17	man	arm_in	0.03793	the body lies on its own arm
+ja	_humanoid/BOTH_DEATH17	man	arm_in	0.08541	the body lies on its own arm
+ja	_humanoid/BOTH_DEATH17	woman	arm_in	0.03359	the clip presses the arm against the body in this pose, and the new body is fuller there than the original
+ja	_humanoid/BOTH_DEATH20	man	arm_in	0.0361	the body lies on its own arm
+ja	_humanoid/BOTH_DEATH_CROUCHED	man	arm_in	0.0791	the body lies on its own arm
+ja	_humanoid/BOTH_DEATH_CROUCHED	woman	arm_in	0.03359	the clip presses the arm against the body in this pose, and the new body is fuller there than the original
+ja	_humanoid/BOTH_FLIP_B	man	arm_in	0.03998	the body is rolled up in the somersault, and the arm lies between the chest and the thigh
+ja	_humanoid/BOTH_FLIP_F	man	arm_in	0.04424	the body crouches or turns in the air and the arm swings past it; the correction moves the arm out, but it may only turn at a limited speed
+ja	_humanoid/BOTH_FLIP_L	man	arm_in	0.04615	the body is rolled up in the somersault, and the arm lies between the chest and the thigh
+ja	_humanoid/BOTH_FORCEHEAL_STOP	man	arm_in	0.04573	the forearm rests on the raised thigh
+ja	_humanoid/BOTH_GETUP_BROLL_B	man	arm_in	0.04047	the body is rolled up, and the upper arm lies against the shin
+ja	_humanoid/BOTH_LK_S_DL_S_B_1_L	man	arm_in	0.03703	the left hand passes the raised thigh while it takes the hilt again
+ja	_humanoid/BOTH_LK_S_S_S_SB_1_L	man	arm_in	0.03332	both hands hold the hilt, and the forearms cross close to the wrists
+ja	_humanoid/BOTH_LK_S_ST_S_SB_1_L	man	arm_in	0.03332	both hands hold the hilt, and the upper arm or the forearm lies against the chest or the other arm
+ja	_humanoid/BOTH_RIGHTHANDCHOPPEDOFF	man	arm_in	0.04067	the body lies on its own arm
+ja	_humanoid/BOTH_SABERKILLEE1	man	arm_in	0.0506	the upper arm lies against the wide muscle of the back, because the hands are behind the back
+ja	_humanoid/BOTH_SIT2TOSTAND5	man	arm_in	0.03375	the clip lays the arm on the body in this pose, and the new body is fuller there than the original
+ja	_humanoid/BOTH_SLEEP6STOP	man	arm_in	0.05858	the arms lie folded against the chest while the character sleeps
+ja	_humanoid/BOTH_T1_TL_TR	man	arm_in	0.03096	the upper arm swings past the face during a quick swing
+ja	_humanoid/BOTH_T5_TL_TR	man	arm_in	0.03096	the upper arm swings past the face during a quick swing
+ja	_humanoid/BOTH_TUSKENATTACK1	woman	arm_in	0.05186	KNOWN SMALL FAULT: the left forearm goes through the right thigh for about 0.1 seconds while the hand is still on the rifle
+ja	_humanoid/BOTH_VS_LEANL	man	arm_in	0.03273	the forearm rests on the raised thigh in the saddle
+ja	_humanoid/BOTH_VS_LEANL_SR	man	arm_in	0.03953	the forearm rests on the raised thigh in the saddle
+ja	_humanoid/BOTH_VS_LEANR_SL	man	arm_in	0.04053	the forearm rests on the raised thigh in the saddle
+ja	_humanoid/BOTH_VT_TURBO	man	arm_in	0.04895	the forearm rests on the raised thigh in the saddle
+ja	_humanoid/BOTH_VT_TURBO	woman	arm_in	0.03119	the forearm rests on the raised thigh in the saddle
+ja	_humanoid/TORSO_CHOKING1	man	arm_in	0.04817	the body lies on its own arm
+ja	_humanoid/TORSO_CHOKING1	woman	arm_in	0.04584	the body lies on its own arm
+ja	_humanoid/BOTH_T7__L_BR	man	away	60.79	the clip turns the left hand round on the hilt
+ja	_humanoid/BOTH_ALORA_TAUNT	man	blade_in	0.03069	the character leads the blade closely round the neck, and the new shoulders are fuller than those of the original
+ja	_humanoid/BOTH_FJSS_TL_BR	woman	collapse	0.2644	the clip twists the forearm against the elbow so far that the skin folds there
+ja	_humanoid/BOTH_T4_BR_T_	man	collapse	0.3104	the clip twists the forearm against the elbow so far that the skin folds there
+ja	_humanoid/BOTH_T7__L_TR	man	collapse	0.3502	the clip twists the left arm over the head, and the forearm looks slim for a moment
+ja	_humanoid/BOTH_T7__L_TR	woman	collapse	0.2588	the clip twists the forearm against the elbow so far that the skin folds there
+ja	_humanoid/LEGS_S6_RUP5	man	collapse	0.2666	the clip twists the forearm against the elbow so far that the skin folds there
+ja	_humanoid/LEGS_S6_RUP5	woman	collapse	0.2888	the clip twists the forearm against the elbow so far that the skin folds there
+ja	_humanoid/BOTH_A1_SPECIAL	man	crossed	0.02363	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_A1_SPECIAL	woman	crossed	0.01397	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_A2_SPECIAL	man	crossed	0.02432	the left hand passes the right forearm and touches it
+ja	_humanoid/BOTH_A3_SPECIAL	man	crossed	0.01721	both hands hold the hilt close together in a deep bow, and the hands touch
+ja	_humanoid/BOTH_A3_T__B_	woman	crossed	0.01038	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_A7_T__B_	woman	crossed	0.01158	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_K7_S7_BL	man	crossed	0.01285	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_LK_DL_S_T_SB_1_W	man	crossed	0.0151	the clip throws the right lightsaber and lays the empty hand against the left fist
+ja	_humanoid/BOTH_LK_S_DL_S_B_1_L	man	crossed	0.02338	both hands lie side by side on the hilt or pass each other there, and their fingers overlap a little
+ja	_humanoid/BOTH_LK_S_DL_S_B_1_L	woman	crossed	0.01739	both hands hold the short hilt, and the forearms cross and touch; none goes through the other visibly
+ja	_humanoid/BOTH_LK_S_DL_S_SB_1_L	woman	crossed	0.01036	both hands lie side by side on the hilt or pass each other there, and their fingers overlap a little
+ja	_humanoid/BOTH_LK_S_S_S_SB_1_L	man	crossed	0.02767	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_LK_S_ST_S_L_1	man	crossed	0.02591	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_LK_S_ST_S_SB_1_L	man	crossed	0.02767	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_LK_S_ST_T_L_1	woman	crossed	0.01809	the left hand leaves the hilt past the right forearm and touches it
+ja	_humanoid/BOTH_LK_ST_S_T_B_1_L	man	crossed	0.02023	the forearms cross in front of the face, and the hands touch; none goes through the other visibly
+ja	_humanoid/BOTH_LK_ST_S_T_L_1	man	crossed	0.02085	the forearms cross in front of the face, and the hands touch; none goes through the other visibly
+ja	_humanoid/BOTH_LK_ST_S_T_SB_1_L	man	crossed	0.01608	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_LK_ST_ST_T_B_1_L	man	crossed	0.02023	the forearms cross in front of the face, and the hands touch; none goes through the other visibly
+ja	_humanoid/BOTH_LK_ST_ST_T_L_1	man	crossed	0.02083	the forearms cross in front of the face, and the hands touch; none goes through the other visibly
+ja	_humanoid/BOTH_LK_ST_ST_T_L_2	man	crossed	0.02083	the forearms cross in front of the face, and the hands touch; none goes through the other visibly
+ja	_humanoid/BOTH_P7_S7_BL	man	crossed	0.01184	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_PULL_IMPALE_SWING	man	crossed	0.01305	both hands hold the hilt close together, and the hands touch
+ja	_humanoid/BOTH_R2_TR_S1	woman	crossed	0.01034	both hands lie side by side on the hilt or pass each other there, and their fingers overlap a little
+ja	_humanoid/BOTH_ROSH_HEAL	man	crossed	0.01561	both arms lie crossed in front of the belly and touch
+ja	_humanoid/BOTH_SABERKILLEE1	man	crossed	0.03184	the hands meet behind the back at the hilt, and one wrist rests on the other
+ja	_humanoid/BOTH_SABERKILLEE1	woman	crossed	0.01951	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_SLEEP1GETUP	woman	crossed	0.01311	the hands lie on each other under the face, as in the original clip
+ja	_humanoid/BOTH_SLEEP6START	woman	crossed	0.02667	the arms are folded on the chest and touch each other
+ja	_humanoid/BOTH_SLEEP6STOP	woman	crossed	0.01817	the character folds the arms or lays one hand on the other, as the original does
+ja	_humanoid/BOTH_T2_TL_BL	woman	crossed	0.01447	both hands hold the hilt close together, and the heel of one touches the other
+ja	_humanoid/BOTH_T3_TL_BL	woman	crossed	0.01447	both hands hold the hilt close together, and the heel of one touches the other
+ja	_humanoid/BOTH_T4_TL_BL	woman	crossed	0.01447	both hands hold the hilt close together, and the heel of one touches the other
+ja	_humanoid/BOTH_T7__L_TR	man	crossed	0.01951	both hands lie side by side on the hilt, and their fingers overlap a little
+ja	_humanoid/BOTH_T7__L_TR	woman	crossed	0.01561	the hands meet over the head
+ja	_humanoid/BOTH_T7_BR__L	man	crossed	0.02834	both hands lie side by side on the hilt or pass each other there, and their fingers overlap a little
+ja	_humanoid/BOTH_T7_BR__L	woman	crossed	0.02079	the forearms cross over the head and touch
+ja	_humanoid/BOTH_T7_T__BR	man	crossed	0.0184	both hands lie side by side on the hilt or pass each other there, and their fingers overlap a little
+ja	_humanoid/BOTH_T7_T__TL	man	crossed	0.01341	both hands hold the staff over the head, and the hands touch
+ja	_humanoid/BOTH_T7_T__TR	man	crossed	0.01765	both hands hold the staff over the head, and the hands touch
+ja	_humanoid/BOTH_T7_TL_TR	man	crossed	0.01834	both hands lie side by side on the hilt or pass each other there, and their fingers overlap a little
+ja	_humanoid/BOTH_T7_TR_TL	man	crossed	0.01954	both hands hold the staff over the head, and the hands touch
+ja	_humanoid/BOTH_TAVION_SWORDPOWER	woman	crossed	0.01053	both hands lie side by side on the hilt or pass each other there, and their fingers overlap a little
+ja	_humanoid/BOTH_VICTORY_STAFF	man	crossed	0.0105	the character folds the arms or lays one hand on the other, as the original does
+ja	_humanoid/BOTH_A6_SABERPROTECT	woman	finger_in	0.003137	0.1 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_HANG_ATTACK	man	finger_in	0.003263	0.3 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_LK_DL_S_S_SB_1_W	man	finger_in	0.003001	less than 0.1 mm past the limit, which no picture can show
+ja	_humanoid/BOTH_T2_BL__L	man	finger_in	0.003314	0.3 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_T3_BL__L	man	finger_in	0.003314	0.3 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_T4__R__L	man	finger_in	0.003098	0.1 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_DEATH11	woman	floats	0.01276	the body rolls or falls, and its lowest part changes in this moment
+ja	_humanoid/BOTH_DEATH9	woman	floats	0.01377	the body rolls or falls, and its lowest part changes in this moment
+ja	_humanoid/BOTH_GETUP4	woman	floats	0.01029	the body rolls or falls, and its lowest part changes in this moment
+ja	_humanoid/BOTH_ROLL_F	woman	floats	0.01011	the body rolls or falls, and its lowest part changes in this moment
+ja	_humanoid/BOTH_DEADFLOP1	man	foot_high	0.01277	the body falls or lies, and this foot carries no weight
+ja	_humanoid/BOTH_DEATH15	man	foot_high	0.01705	the body falls or lies, and this foot carries no weight
+ja	_humanoid/BOTH_DEATH_LYING_DN	man	foot_high	0.01277	the body falls or lies, and this foot carries no weight
+ja	_humanoid/BOTH_B5_BR___	woman	foot_slide	0.02055	0.06 cm past the limit in the first frame, which no picture can show
+ja	_humanoid/BOTH_LK_ST_S_T_L_1	woman	foot_slide	0.02189	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+ja	_humanoid/BOTH_V1_BR_S1	man	foot_slide	0.0301	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+ja	_humanoid/BOTH_V1_BR_S1	woman	foot_slide	0.02712	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+ja	_humanoid/BOTH_A6_SABERPROTECT	woman	jump	17.33	the clip lets the lightsaber spin in front of the open left hand, and the hand turns quickly to catch it
+ja	_humanoid/BOTH_LK_DL_DL_S_SB_1_L	man	jump	20.6	the hand of the original turns by the same angle in this frame
+ja	_humanoid/BOTH_B2_BR___	man	palm	0.01379	the clip holds the hilt with the ends of the fingers in its first frame
+ja	_humanoid/BOTH_WALKBACK2	woman	seam	17.77	the last pose of the clip has the right upper arm turned a little farther than its first pose
+ja	_humanoid/BOTH_B3_BR___	man	second_in	0.003283	0.3 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_B7__L___	man	second_in	0.003181	0.2 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_LK_ST_S_S_B_1_L	woman	second_in	0.003089	0.1 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_LK_ST_ST_S_B_1_L	woman	second_in	0.003089	0.1 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_R1_BL_S1	woman	second_in	0.003908	0.9 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_R2__L_S1	man	second_in	0.003004	the heel of the hand presses a little deeper into the hilt during a quick swing
+ja	_humanoid/BOTH_VICTORY_MEDIUM	man	second_in	0.003062	0.1 mm past the limit for one moment, which no picture can show
+ja	_humanoid/BOTH_PLAYER_PA_3	woman	sunk	0.01713	the elbow of the original is 4 cm in the floor in this moment, and the one of the new body goes a little deeper
+ja	_humanoid/BOTH_A2_SPECIAL	man	twitch	0.06759	the hand follows a fast swing; the pictures show no jump
+ja	_humanoid/BOTH_A2_STABBACK1	man	twitch	0.0605	the open hand moves evenly past the chest; the pictures show no jump
+ja	_humanoid/BOTH_A6_SABERPROTECT	man	twitch	0.05689	the arm lets go of the thrown hilt; the move is smooth in every frame
+ja	_humanoid/BOTH_A6_SABERPROTECT	woman	twitch	0.06017	the raised arm moves evenly; the pictures show no jump
+ja	_humanoid/BOTH_A7_KICK_S	woman	twitch	0.1078	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_ALORA_TAUNT	man	twitch	0.1814	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_ALORA_TAUNT	woman	twitch	0.093	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_JUMPATTACK7	man	twitch	0.0713	the hand follows a fast swing; the pictures show no jump
+ja	_humanoid/BOTH_LK_S_DL_S_B_1_L	man	twitch	0.1657	the left hand goes round the right forearm to the hilt in a fast move; the pictures show no jump
+ja	_humanoid/BOTH_LK_S_DL_S_B_1_L	woman	twitch	0.1071	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_LK_S_DL_S_SB_1_L	man	twitch	0.1441	the left hand goes round the right forearm to the hilt in a fast move; the pictures show no jump
+ja	_humanoid/BOTH_LK_S_DL_S_SB_1_L	woman	twitch	0.0698	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_LK_S_ST_S_B_1_L	man	twitch	0.07604	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_LK_S_ST_S_B_1_L	woman	twitch	0.1029	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_LK_S_ST_T_L_1	woman	twitch	0.06593	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_PULL_IMPALE_SWING	man	twitch	0.1114	the elbow follows a fast swing; the pictures show no jump
+ja	_humanoid/BOTH_R3_B__S1	woman	twitch	0.06123	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_SABERKILLEE1	man	twitch	0.222	KNOWN SMALL FAULT: the arms are crossed behind the back, and at 1.25 seconds the left hand jumps from the hilt to the other side of the right forearm
+ja	_humanoid/BOTH_SABERKILLEE1	woman	twitch	0.07048	KNOWN SMALL FAULT: the arms are crossed behind the back, and the left hand jumps from the hilt to the other side of the right forearm
+ja	_humanoid/BOTH_SABERKILLER1	man	twitch	0.1322	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_SABERKILLER1	woman	twitch	0.1169	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_SHOWOFF_MEDIUM	man	twitch	0.0727	the left hand leaves the hilt and swings out; the pictures show no jump
+ja	_humanoid/BOTH_SIT2TOSTAND5	woman	twitch	0.07395	the arm gives way to the raised knee while the character sits down or stands up; the move is smooth in every frame
+ja	_humanoid/BOTH_STABDOWN	man	twitch	0.0753	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_STABDOWN	woman	twitch	0.05515	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_T7_T__BR	man	twitch	0.08646	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_T7_T__BR	woman	twitch	0.06368	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_T7_T__TR	woman	twitch	0.06497	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_T7_TL_TR	man	twitch	0.07717	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_V1_B__S1	man	twitch	0.07362	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_V1_B__S1	woman	twitch	0.09131	the hand takes the hilt, lets go of it or goes round the other arm during a quick swing; the move is smooth in every frame
+ja	_humanoid/BOTH_VICTORY_STAFF	man	twitch	0.06867	the hand moves up on the staff; the pictures show no jump
+ja	_humanoid/BOTH_VICTORY_STRONG	man	twitch	0.07524	the elbow gives way to the body while the character spins the hilt; the move is smooth in every frame
+ja	_humanoid/BOTH_VS_LAND_SR	man	twitch	0.08211	the hand catches the landing; the pictures show no jump
+ja	_humanoid/BOTH_VS_LAND_SR	woman	twitch	0.05834	the arm gives way to the raised leg; the move is smooth in every frame
+ja	_humanoid/BOTH_VS_MOUNTTHROW	woman	twitch	0.09406	the arm is thrown up by the fall; the pictures show no jump
+ja	_humanoid/BOTH_WALL_RUN_RIGHT_FLIP	woman	twitch	0.05048	the arm swings close past the body and gives way to it; the move is smooth in every frame
+k1	m01aa_c01_char01/cut012w	man	arm_in	0.03266	the character sits, and the left hand touches the thigh
+k1	m12aa_c02_char01/cut001w	woman	arm_in	0.03542	the character sits and presses the left hand on the thigh, and the clip leads the fingers through the thigh
+k1	m12aa_c05_char04/cut009w	woman	arm_in	0.03303	the hands are behind the back and rest on the buttocks
+k1	m12aa_c05_char04/cut012w	man	arm_in	0.03146	the hands are behind the back, and the upper arm lies against the wide muscle of the back; no move of the arm takes it out of there
+k1	m12aa_c06_char04/cut005w	man	arm_in	0.03578	the hands are behind the back, and the upper arm lies against the wide muscle of the back; no move of the arm takes it out of there
+k1	m12aa_c06_char04/cut009w	man	arm_in	0.04139	the hands are behind the back, and the upper arm lies against the wide muscle of the back; no move of the arm takes it out of there
+k1	m12aa_c06_char04/cut015w	man	arm_in	0.0449	the hands are behind the back, and the upper arm lies against the muscle of the back
+k1	m12aa_c06_char04/cut020w	man	arm_in	0.03355	the hands are behind the back, and the upper arm lies against the wide muscle of the back; no move of the arm takes it out of there
+k1	m12aa_c06_char05/cut020w	man	arm_in	0.03596	the arms are folded on the chest and touch it
+k1	m12aa_c06_char05/cut023w	man	arm_in	0.03144	the character folds the arms, and the hand presses against the other forearm for a moment
+k1	m12aa_c06_char06/cut005w	man	arm_in	0.03256	the arm swings back and the upper arm touches the flank; the pictures show no fault
+k1	m41ad_c01_char01/cut007w	woman	arm_in	0.04186	the character holds one hand under the other, and the right upper arm presses on the chest
+k1	m41ad_c01_char17/cut002w	man	arm_in	0.03092	the arm swings back and the upper arm touches the flank; the pictures show no fault
+k1	m44aa_c02_char02/cut007w	man	arm_in	0.04318	the arm swings back and the upper arm touches the flank; the pictures show no fault
+k1	m44aa_c02_char02/cut012w	man	arm_in	0.03083	the arm swings back and the upper arm touches the flank; the pictures show no fault
+k1	m44aa_c02_char02/cut016w	man	arm_in	0.04347	the arm swings back and the upper arm touches the flank; the pictures show no fault
+k1	m44ac_c01_char01/cut003w	man	arm_in	0.04166	the hands are behind the back, and the upper arm lies against the wide muscle of the back; no move of the arm takes it out of there
+k1	m44ac_c01_char01/cut004w	man	arm_in	0.03046	the hands are behind the back, and the upper arm lies against the muscle of the back
+k1	m44ac_c02_char01/cut001w	woman	arm_in	0.03231	the character calls with both hands at the mouth, and a finger touches the cheek
+k1	m45ad_c01_char01/cut004w	man	arm_in	0.1002	KNOWN VISIBLE FAULT: the clip moves both hands behind the back, and from 0.55 to 1.3 seconds the correction swings the right arm across the back and partly through it
+k1	m45ad_c01_char01/cut006w	man	arm_in	0.05379	the hands are behind the back, and the upper arm lies in the wide muscle of the back, which looks like a fold of skin
+k1	m45ad_c01_char02/cut002w	man	arm_in	0.03205	the hands are behind the back, and the upper arm lies against the muscle of the back
+k1	m45ad_c01_char02/cut004w	man	arm_in	0.03623	the hands are behind the back, and the upper arm lies against the wide muscle of the back; no move of the arm takes it out of there
+k1	m45ad_c01_char02/cut005w	woman	arm_in	0.03796	the left hand rests on the thigh
+k1	m45ad_c01_char02/cut006w	man	arm_in	0.03291	the hands are behind the back, and the upper arm lies against the wide muscle of the back; no move of the arm takes it out of there
+k1	n_darthmalak/choke	man	arm_in	0.03515	the character holds the hand at the throat, and the fingers press into it
+k1	n_darthrevanf/cut001w	woman	arm_in	0.03368	the character calls with both hands at the mouth, and a finger touches the cheek
+k1	n_darthrevanm/cut001w	woman	arm_in	0.03368	the character calls with both hands at the mouth, and a finger touches the cheek
+k1	n_tuskanf/pause2	man	arm_in	0.04726	a clip of the Tusken bodies: both hands gesture in front of the chest, and one finger touches it
+k1	n_tuskenf/pause2	man	arm_in	0.04729	a clip of the Tusken bodies: both hands gesture in front of the chest, and one finger touches it
+k1	n_tuskenf/pause3	man	arm_in	0.04729	a clip of the Tusken bodies: both hands gesture in front of the chest, and one finger touches it
+k1	s_female02/g3a2	woman	away	68.17	the clip turns the left hand round on the hilt by more than 140°
+k1	p_juhani/pause2	woman	bare	0.009273	KNOWN SMALL FAULT: the clip pulls the neck and the shoulders of Juhani's own skeleton far forward, and a little skin shows at the inner edge of one strap beside the neck
+k1	m01aa_c03_char01/cut002w	woman	collapse	0.2914	the clip twists the forearm against the elbow so far that the skin folds there
+k1	m44aa_c02_char02/cut006w	woman	collapse	0.2963	the clip twists the forearm against the elbow so far that the skin folds there
+k1	s_female01/c3d3	man	collapse	0.251	the clip twists the forearm against the elbow so far that the skin folds there
+k1	s_female01/c3p3	man	collapse	0.2521	the clip twists the forearm against the elbow so far that the skin folds there
+k1	m12aa_c02_char02/cut005w	man	crossed	0.03013	the arms are folded on the chest and touch each other
+k1	m12aa_c02_char02/cut005w	woman	crossed	0.02878	the arms are folded on the chest and touch each other
+k1	m12aa_c05_char04/cut012w	man	crossed	0.01299	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	m12aa_c05_char04/cut012w	woman	crossed	0.02059	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	m12aa_c06_char04/cut005w	man	crossed	0.01542	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	m12aa_c06_char04/cut009w	man	crossed	0.01859	the clip jumps to another pose at a cut of the scene, and the hands meet in front of the chest
+k1	m12aa_c06_char04/cut015w	man	crossed	0.02431	the hands are behind the back and touch each other
+k1	m12aa_c06_char04/cut025w	man	crossed	0.02212	the hands are behind the back and touch each other
+k1	m12aa_c06_char05/cut001w	man	crossed	0.01086	the arms are folded on the chest and touch each other
+k1	m12aa_c06_char05/cut004w	man	crossed	0.01083	the arms are folded on the chest and touch each other
+k1	m12aa_c06_char05/cut010w	woman	crossed	0.01428	the arms are folded on the chest and touch each other
+k1	m12aa_c06_char05/cut020w	man	crossed	0.03468	the arms are folded and rest on each other; none goes through the other visibly
+k1	m12aa_c06_char05/cut020w	woman	crossed	0.02184	the character folds the arms or lays one hand on the other, and the new arms are fuller than those of the original
+k1	m12aa_c06_char05/cut021w	man	crossed	0.0109	the character folds the arms or opens them, and the forearms press against each other for a moment
+k1	m12aa_c06_char05/cut021w	woman	crossed	0.02535	the arms are folded on the chest and touch each other
+k1	m12aa_c06_char05/cut023w	man	crossed	0.03518	the character folds the arms or opens them, and the forearms press against each other for a moment
+k1	m12aa_c06_char05/cut023w	woman	crossed	0.02828	the character folds the arms or lays one hand on the other, and the new arms are fuller than those of the original
+k1	m12aa_c06_char05/cut024w	man	crossed	0.01114	the arms are folded on the chest and touch each other
+k1	m12aa_c06_char05/cut025w	man	crossed	0.0109	the arms are folded on the chest and touch each other
+k1	m12aa_c06_char07/cut020w	woman	crossed	0.01762	the character holds the hands together behind the back
+k1	m12aa_c07_char01/cut001w	man	crossed	0.01067	the character folds the arms or lays one hand on the other, and the new arms are fuller than those of the original
+k1	m15aa_c01_char02/cut001w	man	crossed	0.02343	the arms are folded on the chest and touch each other
+k1	m40ab_c03_char01/cut006w	woman	crossed	0.02646	the arms are folded on the chest and touch each other
+k1	m40ad_c01_char01/cut006w	woman	crossed	0.02501	the arms lie across each other in front of the belly
+k1	m40ad_c01_char02/cut007w	woman	crossed	0.0186	the character holds the hands together behind the back
+k1	m40ad_c01_char02/cut009w	woman	crossed	0.01586	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	m41ad_c01_char16/cut002w	man	crossed	0.02152	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	m41ad_c01_char16/cut002w	woman	crossed	0.02074	the character holds the hands together behind the back
+k1	m41ad_c01_char17/cut002w	woman	crossed	0.01435	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	m41ad_c01_char17/cut003w	woman	crossed	0.0101	the character holds the hands together behind the back
+k1	m41ad_c01_char17/cut004w	woman	crossed	0.01026	the character holds the hands together behind the back
+k1	m44ac_c01_char02/cut003w	man	crossed	0.01003	the arms are folded on the chest and touch each other
+k1	m44ac_c01_char02/cut003w	woman	crossed	0.0236	the character folds the arms or lays one hand on the other, and the new arms are fuller than those of the original
+k1	m44ac_c01_char02/cut006w	woman	crossed	0.03122	the arms are folded on the chest and touch each other
+k1	m45ad_c01_char01/cut003w	man	crossed	0.02213	the character folds the arms or lays one hand on the other, and the new arms are fuller than those of the original
+k1	m45ad_c01_char01/cut004w	man	crossed	0.0326	KNOWN VISIBLE FAULT: the clip moves both hands behind the back, and from 0.55 to 1.3 seconds the correction swings the right arm across the back and partly through it
+k1	m45ad_c01_char01/cut004w	woman	crossed	0.03207	the clip crosses both forearms behind the back, and they touch each other
+k1	m45ad_c01_char01/cut006w	man	crossed	0.01942	the hands are behind the back and touch each other
+k1	m45ad_c01_char02/cut002w	man	crossed	0.01838	the hands are behind the back and touch each other
+k1	m45ad_c01_char02/cut002w	woman	crossed	0.01343	the character lays one hand on the other or moves the hands close past each other, in front of the body or behind the back
+k1	m45ad_c01_char02/cut003w	man	crossed	0.0148	the hands are behind the back and touch each other
+k1	m45ad_c01_char02/cut003w	woman	crossed	0.01689	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	m45ad_c01_char02/cut006w	woman	crossed	0.01919	the character holds the hands behind the back, and the fingers of one hand press into the other
+k1	n_tuskanf/pause2	man	crossed	0.0143	both hands gesture in front of the chest and touch each other
+k1	n_tuskenf/pause2	man	crossed	0.01431	both hands gesture in front of the chest and touch each other
+k1	n_tuskenf/pause3	man	crossed	0.01431	both hands gesture in front of the chest and touch each other
+k1	s_female01/c3d1	man	crossed	0.01057	both hands lie side by side on the hilt during a quick swing, and their fingers overlap a little
+k1	s_female01/c3p4	man	crossed	0.0119	the hands touch at the hilt
+k1	s_female02/c3a1	man	crossed	0.01486	both hands lie side by side on the hilt during a quick swing, and their fingers overlap a little
+k1	s_female03/pause3	woman	crossed	0.02685	the arms are folded on the chest and touch each other
+k1	s_male02/animloop03	woman	crossed	0.01071	both hands lie side by side on the hilt, and their fingers overlap a little
+k1	s_female02/g4f1	woman	finger_in	0.003439	0.4 mm past the limit for one moment, which no picture can show
+k1	s_male02/b7a3	man	finger_in	0.003209	0.2 mm past the limit for one moment, which no picture can show
+k1	s_male02/b7a4	woman	finger_in	0.003252	0.3 mm past the limit for one moment, which no picture can show
+k1	s_male02/m2d1	man	finger_in	0.003121	less than 0.2 mm past the limit for one moment, which no picture can show
+k1	s_male02/throwsab	man	finger_in	0.003102	0.2 mm past the limit for one moment, which no picture can show
+k1	m01aa_c01_char01/cut001w	woman	floats	0.0189	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut003w	man	floats	0.03375	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut003w	woman	floats	0.09881	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut005w	woman	floats	0.01811	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut006w	woman	floats	0.01403	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut007w	man	floats	0.03375	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut007w	woman	floats	0.09881	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut010w	woman	floats	0.01811	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut011w	woman	floats	0.01403	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut012w	man	floats	0.03375	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut012w	woman	floats	0.09881	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut015w	woman	floats	0.01807	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut016w	woman	floats	0.01392	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut017w	man	floats	0.03375	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut017w	woman	floats	0.09881	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut020w	woman	floats	0.01403	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m01aa_c01_char01/cut021w	woman	floats	0.01403	the character lies on a bed above the floor or gets up from it, and its lowest part changes in this moment
+k1	m02af_c10_char01/cut001w	woman	floats	0.0146	the character lies on the floor and lifts one leg, and its lowest part changes in this moment
+k1	m02af_c10_char01/cut003w	woman	floats	0.0146	the character lies on the floor and lifts one leg, and its lowest part changes in this moment
+k1	m02af_c10_char01/cut004w	woman	floats	0.0146	the character lies on the floor and lifts one leg, and its lowest part changes in this moment
+k1	m02af_c10_char01/cut005w	woman	floats	0.0146	the character lies on the floor and lifts one leg, and its lowest part changes in this moment
+k1	m13aa_c01_char02/cut002w	man	floats	0.01146	the character sits on its heels, and the shin or the foot rests a little higher because the new legs are fuller
+k1	m13aa_c01_char02/cut002w	woman	floats	0.01805	the character sits on its heels, and the shin or the foot rests a little higher because the new legs are fuller
+k1	s_male02/g1y1	man	floats	0.01359	the body rolls over its shoulders, and the head is a little over the floor for a moment
+k1	m12aa_c03_char02/cut005w	man	foot_high	0.01075	the foot rolls or turns while the weight moves off it, and the sole of the original has another shape
+k1	m13aa_c01_char01/cut005w	man	foot_high	0.02031	the character sits on its heels, and the shin or the foot rests a little higher because the new legs are fuller
+k1	m13aa_c01_char02/cut002w	man	foot_high	0.01487	the character sits on its heels, and the shin or the foot rests a little higher because the new legs are fuller
+k1	m13aa_c01_char02/cut002w	woman	foot_high	0.0187	the character sits on its heels, and the shin or the foot rests a little higher because the new legs are fuller
+k1	m28ab_c01_char01/cut006w	man	foot_high	0.01076	the foot rolls or turns while the weight moves off it, and the sole of the original has another shape
+k1	n_darthmalak/die	woman	foot_high	0.01997	the body falls or lies, and this foot carries no weight
+k1	s_female02/m3a2	man	foot_high	0.01041	the foot of the original is as high over the floor in this moment
+k1	m15aa_c01_char02/cut001w	man	foot_low	0.01109	the foot rolls or turns while the weight moves off it, and the sole of the original has another shape
+k1	m15aa_c01_char04/cut001w	man	foot_low	0.01023	the foot rolls or turns while the weight moves off it, and the sole of the original has another shape
+k1	m15aa_c01_char04/cut001w	woman	foot_low	0.01229	the foot rolls or turns while the weight moves off it, and the sole of the original has another shape
+k1	m41ad_c01_char03/cut002w	man	foot_slide	0.02893	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+k1	m41ad_c01_char03/cut002w	woman	foot_slide	0.02591	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+k1	n_tusken/die	woman	foot_slide	0.036	the body falls to its knees, and the heel slips while the legs give way
+k1	n_tusken/die1	woman	foot_slide	0.036	the body falls to its knees, and the heel slips while the legs give way
+k1	s_female02/c3a3	woman	foot_slide	0.02337	the clip slides its own standing foot by the same distance
+k1	n_darthmalak/f2a3	man	jump	16.47	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+k1	n_darthmalak/f2a4	man	jump	16.07	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+k1	n_darthmalak/f2a4	woman	jump	18.55	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+k1	n_darthmalak/g1y1	man	jump	23.52	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+k1	n_darthmalak/g1z1	man	jump	16.97	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+k1	s_female02/g4f1	woman	palm	0.01002	0.02 mm past the limit for one moment, which no picture can show
+k1	s_male02/g2a1	man	palm	0.01018	the clip turns the hilt in the hand; 0.02 cm past the limit
+k1	s_male02/m2a2	man	palm	0.01089	the clip holds the hilt with the ends of the fingers while it turns the weapon
+k1	s_female03/kneel	woman	seam	20.46	the clip starts with a foot that is twisted by more than 110° against the shin
+k1	n_darthmalak/c2d3	man	second_hand	0.07614	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+k1	n_darthmalak/c2p3	man	second_hand	0.07614	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+k1	s_female01/m3d1	woman	second_in	0.003596	0.6 mm past the limit for one moment, which no picture can show
+k1	s_female02/c2a6	woman	second_in	0.003096	0.1 mm past the limit for one moment, which no picture can show
+k1	s_female02/m3a1	woman	second_in	0.003238	the thumb of the left hand presses a little deeper into the hilt during a quick swing
+k1	s_male01/c2d1	man	second_in	0.003034	less than 0.2 mm past the limit for one moment, which no picture can show
+k1	s_male01/c2p1	man	second_in	0.003033	less than 0.2 mm past the limit for one moment, which no picture can show
+k1	s_male01/c2p2	man	second_in	0.004398	the thumb of the left hand presses a little deeper into the hilt during a quick swing
+k1	s_male01/c2p2	woman	second_in	0.003547	0.5 mm past the limit for one moment, which no picture can show
+k1	s_male02/c2a2	man	second_in	0.003226	less than 0.2 mm past the limit for one moment, which no picture can show
+k1	s_male02/g7w1	man	second_in	0.003785	0.8 mm past the limit for one moment, which no picture can show
+k1	m01aa_c01_char01/cut001w	man	sunk	0.04097	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut002w	man	sunk	0.01511	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut003w	man	sunk	0.01514	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut005w	man	sunk	0.04004	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut006w	man	sunk	0.01979	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut007w	man	sunk	0.01514	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut010w	man	sunk	0.04004	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut011w	man	sunk	0.01978	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut012w	man	sunk	0.01514	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut015w	man	sunk	0.04027	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut016w	man	sunk	0.01991	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut017w	man	sunk	0.01514	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut020w	man	sunk	0.01978	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m01aa_c01_char01/cut021w	man	sunk	0.01978	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut001w	man	sunk	0.01923	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut001w	woman	sunk	0.01445	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut003w	man	sunk	0.01923	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut003w	woman	sunk	0.01445	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut004w	man	sunk	0.01923	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut004w	woman	sunk	0.01445	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut005w	man	sunk	0.01923	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m02af_c10_char01/cut005w	woman	sunk	0.01445	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m12aa_c01_char01/cut001w	man	sunk	0.04915	the body lies on the floor, and the left forearm lies lower than in the original
+k1	m12aa_c01_char01/cut001w	woman	sunk	0.02242	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m12aa_c01_char01/cut002w	man	sunk	0.04909	the body lies on the floor, and the left forearm lies lower than in the original
+k1	m12aa_c01_char01/cut002w	woman	sunk	0.02243	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m12aa_c01_char01/cut003w	man	sunk	0.04915	the body lies on the floor, and the left forearm lies lower than in the original
+k1	m12aa_c01_char01/cut003w	woman	sunk	0.02243	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m12aa_c01_char01/cut004w	man	sunk	0.04915	the body lies on the floor, and the left forearm lies lower than in the original
+k1	m12aa_c01_char01/cut004w	woman	sunk	0.02243	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m12aa_c01_char01/cut005w	man	sunk	0.04915	the body lies on the floor, and the left forearm lies lower than in the original
+k1	m12aa_c01_char01/cut005w	woman	sunk	0.02243	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m12aa_c01_char01/cut006w	man	sunk	0.04915	the body lies on the floor, and the left forearm lies lower than in the original
+k1	m12aa_c01_char01/cut006w	woman	sunk	0.02242	the character lies on a bed or a table in this cutscene, and the fuller arm or a finger of the new body presses a little into it
+k1	m12aa_c03_char02/cut005w	man	sunk	0.01224	the foot turns on its ball in this moment
+k1	n_darthmalak/c2d1	man	tip_gap	0.03398	the clip turns the left hand round on the hilt, and the hand goes round it with open fingers
+k1	n_darthmalak/c2p1	man	tip_gap	0.03398	the clip turns the left hand round on the hilt, and the hand goes round it with open fingers
+k1	m15aa_c01_char02/cut001w	man	twitch	0.06418	the folded arms open, and the left elbow moves 6.4 cm in one step; the pictures show no jump
+k1	m15aa_c01_char04/cut002w	man	twitch	0.1439	the clip jumps to another pose at a cut of the scene, and the hands change with it
+k1	m15aa_c01_char04/cut002w	woman	twitch	0.09552	the clip jumps to another pose at a cut of the scene, and the hands change with it
+k1	m41ad_c01_char15/cut016w	man	twitch	0.05441	the arms hang beside the body and swing a little; the move is smooth in every frame
+k1	m41ad_c01_char16/cut002w	woman	twitch	0.05512	the hands part behind the back; the move is smooth in every frame
+k1	m44aa_c02_char02/cut006w	woman	twitch	0.0675	the hand goes round the hip, where the hand of the original goes through the body; the move is smooth in every frame
+k1	m45ad_c01_char01/cut004w	man	twitch	0.06692	KNOWN VISIBLE FAULT: the clip moves both hands behind the back, and from 0.55 to 1.3 seconds the correction swings the right arm across the back and partly through it
+k1	m45ad_c01_char01/cut004w	woman	twitch	0.06592	the right elbow gives way to the back while the hands part behind it; the move is smooth in every frame
+k1	n_darthmalak/pause2	man	twitch	0.05827	the character folds the arms, and each arm gives way to the other; the move is smooth in every frame
+k1	p_juhani/pausetrd	woman	twitch	0.1062	KNOWN SMALL FAULT: the right elbow turns by up to 11 cm in the first 0.1 second of the clip while the arm is stretched to the side, and then it stays
+k1	s_female02/g3f1	woman	twitch	0.06701	the left hand gives way to the turning blade evenly
+k1	s_female02/g3w1	woman	twitch	0.06701	the left hand gives way to the turning blade evenly
+k1	s_male02/g5g1	woman	twitch	0.05318	the pistols twirl; 0.3 cm past the limit, and the pictures show no jump
+k1	s_female01/m4g2	woman	weapon_in	0.03683	the character lunges deep, and the end of the hilt touches the lowered leg
+modern	modern/rbx_clap	woman	crossed	0.01673	the character claps, and the hands touch
+modern	modern/kay_dual	man	finger_in	0.00335	the clip turns the hilt in the opening hand; 0.4 mm past the limit for one moment, which no picture can show
+modern	modern/sty_walk	man	foot_slide	0.0204	the recorded person slides by 1.8 cm in the same step
+modern	modern/cmu_crouch	woman	twitch	0.06359	the arm gives way to the raised thigh; the move is smooth in every frame
+modern	modern/kay_slice	woman	twitch	0.05275	the hand gives way to the turning staff; the pictures show no jump
+modern	modern/mix_death	man	twitch	0.06599	the arm gives way to the body while the character falls; the move is smooth in every frame
+modern	modern/mix_death	woman	twitch	0.0614	the arm gives way to the body while the character falls; the move is smooth in every frame
+tsl	n_darthmalak/choke	man	arm_in	0.03515	the character holds the throat with this hand, and one finger presses into the neck
+tsl	n_darthnihilus/choke	man	arm_in	0.03515	the character holds the throat with this hand, and one finger presses into the neck
+tsl	n_darthrevanf/cut001w	woman	arm_in	0.03368	both hands are in front of the mouth, and one finger touches the chin
+tsl	n_darthrevanm/cut001w	woman	arm_in	0.03368	both hands are in front of the mouth, and one finger touches the chin
+tsl	n_tuskanf/pause2	man	arm_in	0.04726	a clip of the Tusken bodies: both hands gesture in front of the chest, and one finger touches it
+tsl	n_tuskenf/pause2	man	arm_in	0.04729	a clip of the Tusken bodies: both hands gesture in front of the chest, and one finger touches it
+tsl	n_tuskenf/pause3	man	arm_in	0.04729	a clip of the Tusken bodies: both hands gesture in front of the chest, and one finger touches it
+tsl	p_kreiaevil02/cut004w	woman	arm_in	0.03767	both arms fold in front of the chest and the face and touch them; the pictures show no arm that goes through the body
+tsl	p_mirabb/cut027	man	arm_in	0.05063	the character holds a hand to the face, and one finger presses into the cheek
+tsl	s_female01/crushdamage	man	arm_in	0.06026	KNOWN SMALL FAULT: the Force crush folds the arms into the shoulders, and the original arm goes into the body in the same way
+tsl	s_female02/cut014	man	arm_in	0.04958	the body lies on its arm
+tsl	s_male01/cut027	man	arm_in	0.05018	the character holds a hand to the face, and one finger presses into the cheek
+tsl	s_male01/m10g1	man	arm_in	0.0344	the character folds the arms or lays a hand on the other arm, and the hand presses into it a little
+tsl	s_female02/g3a2	woman	away	68.12	the clip turns the left hand round on the hilt by more than 140°
+tsl	s_female02/f3a2b	man	bent	75.42	the wrist is strongly bent on the weapon, and the hand has already given way by the most that it may
+tsl	s_female02/f4a3c	man	bent	75.93	0.9 degrees past the limit for one moment, which no picture can show
+tsl	s_female02/f4a3c	woman	bent	75.39	the clip bends this wrist by more than 120° while the weapon hits, and a weapon that hits turns back by less
+tsl	s_female01/f4d3b	man	blade_in	0.03764	the clip leads the blade closely past the front leg, and the new leg is fuller than the one of the original
+tsl	s_female01/f4d3c	man	blade_in	0.03764	the clip leads the blade closely past the front leg, and the new leg is fuller than the one of the original
+tsl	n_gand/g7w1	man	collapse	0.3373	the clip twists the forearm against the elbow so far that the skin folds there
+tsl	n_gand/g7w1	woman	collapse	0.3482	the clip twists the forearm against the elbow so far that the skin folds there
+tsl	p_kreiaevil02/cut004w	woman	collapse	0.2734	the body bends far forward and the upper arm looks slim; the pictures show no fault
+tsl	s_female01/c3d3	man	collapse	0.251	the clip twists the forearm against the elbow so far that the skin folds there
+tsl	s_female01/c3p3	man	collapse	0.2521	the clip twists the forearm against the elbow so far that the skin folds there
+tsl	s_male02/g9f1	man	collapse	0.342	the clip twists the forearm against the elbow so far that the skin folds there
+tsl	s_male02/g9f1	woman	collapse	0.3669	the clip twists the forearm against the elbow so far that the skin folds there
+tsl	s_male02/g9g1	man	collapse	0.2694	the left forearm supports a heavy gun and turns; the pictures show no fault
+tsl	n_darthnihilus/c2d2	man	crossed	0.01908	the forearms touch while both hands hold the hilt
+tsl	n_tuskanf/pause2	man	crossed	0.0143	both hands gesture in front of the chest and touch each other
+tsl	n_tuskenf/pause2	man	crossed	0.01431	both hands gesture in front of the chest and touch each other
+tsl	n_tuskenf/pause3	man	crossed	0.01431	both hands gesture in front of the chest and touch each other
+tsl	p_kreia1hbb/onhood	woman	crossed	0.01075	the character lays one hand on the other or moves the hands close past each other, in front of the body or behind the back
+tsl	p_kreiaevil02/cut004w	woman	crossed	0.01084	both arms fold in front of the chest and touch each other
+tsl	p_kreiaevilbb/onhood	woman	crossed	0.01075	the character lays one hand on the other or moves the hands close past each other, in front of the body or behind the back
+tsl	s_female01/c3d1	man	crossed	0.01057	both hands lie side by side on the hilt, and their fingers overlap a little
+tsl	s_female01/c3p4	man	crossed	0.0119	the hands touch at the hilt
+tsl	s_female02/c3a1	man	crossed	0.01462	both hands lie side by side on the hilt, and their fingers overlap a little
+tsl	s_female03/pause3	woman	crossed	0.02685	the arms are folded on the chest and touch each other
+tsl	s_male01/c10d3	man	crossed	0.01159	the forearms touch in this moment, and none goes through the other visibly
+tsl	s_male01/c10p3	man	crossed	0.01583	the hands touch at the hilt
+tsl	s_male02/animloop03	woman	crossed	0.01071	the character folds the hands or strikes one with the other, as the original does
+tsl	s_male02/c2a3	woman	crossed	0.0131	both hands lie side by side on the hilt, and their fingers overlap a little
+tsl	s_male02/f2a2c	woman	crossed	0.01261	both hands lie side by side on the hilt, and their fingers overlap a little
+tsl	s_female02/f4a3c	man	finger_in	0.003069	less than 0.2 mm past the limit for one moment, which no picture can show
+tsl	s_female02/g4a4	man	finger_in	0.003756	0.8 mm past the limit for one moment, which no picture can show
+tsl	s_female02/g4f1	woman	finger_in	0.003439	the clip turns the hilt in the open hand; 0.4 mm past the limit for one moment, which no picture can show
+tsl	s_male02/b7a3	man	finger_in	0.003155	0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male02/b7a4	woman	finger_in	0.003055	less than 0.1 mm past the limit, which no picture can show
+tsl	s_male02/c2a2	woman	finger_in	0.003015	less than 0.1 mm past the limit, which no picture can show
+tsl	s_male02/f2a3c	man	finger_in	0.003215	0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male02/g1x1	man	finger_in	0.003017	less than 0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male02/g1y1	man	finger_in	0.003017	less than 0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male02/m2d1	man	finger_in	0.003121	less than 0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male02/throwsab	man	finger_in	0.003176	0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male02/g1y1	man	floats	0.01359	the body rolls over its shoulders, and the head is a little over the floor for a moment
+tsl	n_darthmalak/die	woman	foot_high	0.01997	the body falls or lies, and this foot carries no weight
+tsl	n_darthnihilus/die	woman	foot_high	0.01997	the body falls or lies, and this foot carries no weight
+tsl	n_darthnihilus/die1	woman	foot_high	0.01997	the body falls or lies, and this foot carries no weight
+tsl	n_darthnihilus/die2	woman	foot_high	0.01997	the body falls or lies, and this foot carries no weight
+tsl	n_darthnihilus/die3	woman	foot_high	0.01997	the body falls or lies, and this foot carries no weight
+tsl	s_female02/m3a2	man	foot_high	0.01041	the foot of the original is as high over the floor in this moment
+tsl	n_darthnihilus/cut028	man	foot_slide	0.02264	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+tsl	n_darthnihilus/f2d3a	man	foot_slide	0.0214	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+tsl	n_darthnihilus/f2d3b	man	foot_slide	0.0214	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+tsl	n_darthnihilus/f2d3c	man	foot_slide	0.0214	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+tsl	n_sithappren/pause2	man	foot_slide	0.02426	the foot slips a little farther than the foot of the original in the same moment, while the weight moves off it
+tsl	n_tusken/die	woman	foot_slide	0.036	the body falls, and the heel slips while the legs give way
+tsl	n_tusken/die1	woman	foot_slide	0.036	the body falls, and the heel slips while the legs give way
+tsl	s_female02/c3a3	woman	foot_slide	0.02337	the clip slides its own standing foot by the same distance
+tsl	s_male01/cut030	man	foot_slide	0.03135	the character gets up from a roll and turns on the ball of this foot
+tsl	s_male02/f2a1c	woman	foot_slide	0.02368	a deep lunge; 0.4 cm past the limit
+tsl	n_darthmalak/f2a3	man	jump	16.47	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+tsl	n_darthmalak/f2a4	man	jump	16.07	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+tsl	n_darthmalak/f2a4	woman	jump	18.55	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+tsl	n_darthmalak/g1y1	man	jump	23.52	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+tsl	n_darthmalak/g1z1	man	jump	16.97	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+tsl	n_darthnihilus/g1y1	man	jump	19.01	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+tsl	s_male02/diveroll	woman	jump	18.18	the clip throws the leg round, and the knee needs one frame more to follow when the foot comes to the floor
+tsl	s_female02/f4a3c	man	palm	0.01484	the hand opens while the clip turns the hilt in it
+tsl	s_female02/g4f1	woman	palm	0.01002	the clip turns the hilt in the open hand; 0.02 mm past the limit
+tsl	s_male02/g2a5	man	palm	0.0118	the clip holds the hilt with the ends of the fingers while it turns the weapon
+tsl	s_male02/m2a2	man	palm	0.01178	the clip holds the hilt with the ends of the fingers while it turns the weapon
+tsl	s_male02/throwsab	man	palm	0.01168	the clip throws the weapon and the hand opens
+tsl	s_female03/kneel	woman	seam	20.46	the clip starts with a foot that is twisted by more than 110° against the shin
+tsl	n_darthmalak/c2d3	man	second_hand	0.07614	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+tsl	n_darthmalak/c2p3	man	second_hand	0.07614	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+tsl	n_darthnihilus/c2d2	man	second_hand	0.06241	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+tsl	n_darthnihilus/c2d3	man	second_hand	0.07617	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+tsl	n_darthnihilus/c2p2	man	second_hand	0.06241	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+tsl	n_darthnihilus/c2p3	man	second_hand	0.07617	the clip moves the left hand to the hilt by about 8 cm in each frame, and the new hand arrives two or three frames later
+tsl	s_male01/f2d2c	man	second_hand	0.06972	the left hand lets go of the hilt about 0.1 seconds before the original hand, because its forearm would go through the thigh
+tsl	s_female01/f3d2b	woman	second_in	0.003483	0.5 mm past the limit for one moment, which no picture can show
+tsl	s_female01/f3p2b	woman	second_in	0.003483	0.5 mm past the limit for one moment, which no picture can show
+tsl	s_female01/m3d1	woman	second_in	0.003596	0.6 mm past the limit for one moment, which no picture can show
+tsl	s_female02/f3a1a	woman	second_in	0.003063	0.1 mm past the limit for one moment, which no picture can show
+tsl	s_female02/g3a2	woman	second_in	0.003015	less than 0.1 mm past the limit, which no picture can show
+tsl	s_female02/m3a1	woman	second_in	0.003515	the clip turns the weapon under the left hand, and one part of the hand touches it for a moment
+tsl	s_male01/c2d1	man	second_in	0.003023	less than 0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male01/c2p1	man	second_in	0.003023	less than 0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male01/c2p2	man	second_in	0.004149	the clip turns the weapon under the left hand, and one part of the hand touches it for a moment
+tsl	s_male01/c2p2	woman	second_in	0.003546	0.5 mm past the limit for one moment, which no picture can show
+tsl	s_male01/f2p1b	man	second_in	0.003302	the clip turns the weapon under the left hand, and one part of the hand touches it for a moment
+tsl	s_male01/f2p1c	man	second_in	0.003377	the clip turns the weapon under the left hand, and one part of the hand touches it for a moment
+tsl	s_male01/f2p1c	woman	second_in	0.003653	0.7 mm past the limit for one moment, which no picture can show
+tsl	s_male02/c2a2	man	second_in	0.003141	less than 0.2 mm past the limit for one moment, which no picture can show
+tsl	s_male02/f2a2c	man	second_in	0.003549	the heel of the left hand touches the hilt for one frame
+tsl	s_male02/g2a3	man	second_in	0.003292	the heel of the left hand presses a little deeper into the hilt during a quick swing
+tsl	s_male02/g2a4	man	second_in	0.01364	the left hand closes round the turning hilt in this moment, and its thumb passes through the hilt within two or three frames
+tsl	s_male01/f10p2c	woman	sunk	0.02919	the character stands on its hands, and one finger goes into the floor
+tsl	n_darthmalak/c2d1	man	tip_gap	0.03398	the clip turns the left hand round on the hilt, and the hand goes round it with open fingers
+tsl	n_darthmalak/c2p1	man	tip_gap	0.03398	the clip turns the left hand round on the hilt, and the hand goes round it with open fingers
+tsl	n_gand/g7w1	man	tip_gap	0.03459	the clip turns the weapon in the left hand, and the fingers open a little for it
+tsl	n_darthmalak/pause2	man	twitch	0.05827	the character folds the arms, and each arm gives way to the other; the move is smooth in every frame
+tsl	n_darthnihilus/c2a4	man	twitch	0.06823	the left hand lets go of the hilt; the move is smooth in every frame
+tsl	p_kreiaevil02/cut004w	woman	twitch	0.09417	the arm gives way to the other arm and to the head while the character stands up; the move is smooth in every frame
+tsl	s_female02/g3f1	woman	twitch	0.06701	the left hand gives way to the turning blade evenly
+tsl	s_female02/g3w1	woman	twitch	0.06701	the left hand gives way to the turning blade evenly
+tsl	s_male02/g5g1	woman	twitch	0.0505	the pistols twirl; 0.05 cm past the limit, and the pictures show no jump
+tsl	s_male02/g6f1	man	twitch	0.05144	the pistols twirl; 0.1 cm past the limit, and the pictures show no jump
+tsl	s_male02/g6f1	woman	twitch	0.05801	the hand spins the pistol, and the wrist follows the turn; the move is smooth in every frame
+tsl	s_male02/g9f1	woman	twitch	0.06139	the left hand takes the front of the gun within two frames
+tsl	s_female01/m4g2	woman	weapon_in	0.03683	a deep lunge, and the hilt touches the thigh

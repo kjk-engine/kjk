@@ -99,7 +99,8 @@ pub(super) fn rest_poses() -> Result<String, String> {
                             * thigh.rotation,
                         ..thigh
                     };
-                    let around = Around::of(&rig, shape, side, (lifted, shin), Vec3::NEG_Z);
+                    let around =
+                        crate::hilt_stow::around(&rig, shape, side, (lifted, shin), Vec3::NEG_Z);
                     let pose = rest_pose(shape, &rig, side, &around);
                     (pose, pose.clearance(shape, &around.capsules))
                 };
@@ -223,7 +224,7 @@ pub(super) fn robes() -> Result<String, String> {
         for side in 0..2 {
             let fit = super::fit::of(&rig, &shape, side);
             let legs = (local(rig.thighs[side]), local(rig.shins[side]));
-            let around = Around::of(&rig, &shape, side, legs, Vec3::NEG_Z);
+            let around = crate::hilt_stow::around(&rig, &shape, side, legs, Vec3::NEG_Z);
             let pose = rest_pose(&shape, &rig, side, &around);
             let stands = pose.along.angle_between(Vec3::NEG_Z).to_degrees();
             let to_loop = fit.belt.x.abs();
@@ -342,8 +343,13 @@ pub(super) fn survey() -> Result<String, String> {
                                 rotation: spread_thigh * thigh.rotation,
                                 ..thigh
                             };
-                            let around =
-                                Around::of(&rig, shape, side, (posed_thigh, shin), gravity);
+                            let around = crate::hilt_stow::around(
+                                &rig,
+                                shape,
+                                side,
+                                (posed_thigh, shin),
+                                gravity,
+                            );
                             let pose = rest_pose(shape, &rig, side, &around);
                             let turn_deg = pose.along.angle_between(around.down).to_degrees();
                             let sink = whole_length_sink(shape, &pose, &around);
@@ -478,7 +484,7 @@ pub(super) fn reported_pose() -> Result<String, String> {
             rotation: counter * thigh.rotation,
             ..thigh
         };
-        let around = Around::of(&rig, &shape, 0, (posed_thigh, shin), gravity);
+        let around = crate::hilt_stow::around(&rig, &shape, 0, (posed_thigh, shin), gravity);
         let pose = rest_pose(&shape, &rig, 0, &around);
         let fit = super::fit::of(&rig, &shape, 0);
         let fit_lean = fit.lean.0.hypot(fit.lean.1);

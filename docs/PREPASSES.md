@@ -125,7 +125,11 @@ camera's view in every other respect, through every change of settings,
 so it was not done.
 
 Under a coverage of none, every mesh is taken out of the prepass after
-Bevy queues the frame's meshes.
+Bevy queues the frame's meshes. Only a mesh with `NeedsDepthPrepass` stays
+in it. That is hair on cards. Its main pass writes no depth, so that the
+GPU lights only the nearest card, and it counts on the prepass for the
+depth. Without that depth, cards at the back were drawn over cards at the
+front whenever multisampling left the prepass empty.
 
 Bevy keeps its prepass phases from frame to frame. It queues a mesh again
 only when the mesh becomes visible, or when its pipeline is specialized

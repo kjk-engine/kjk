@@ -205,6 +205,7 @@ impl<'a> Pair<'a> {
             off_bolt: None,
             hold: Vec::new(),
             ja_sole,
+            ..Options::default()
         };
         let names: Vec<&str> = VICTIM_BONES.iter().map(|(_, kotor)| *kotor).collect();
         let retargeted = rig::retarget_with(victim, gla, clips.1, &options);

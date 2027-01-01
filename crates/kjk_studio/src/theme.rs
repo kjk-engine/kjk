@@ -41,6 +41,8 @@ pub const WARN: Color32 = Color32::from_rgb(0xF2, 0xAD, 0x4D);
 pub const ERROR: Color32 = Color32::from_rgb(0xF2, 0x73, 0x6B);
 /// AI blue. It marks the names of AIs and nothing else.
 pub const AI: Color32 = Color32::from_rgb(0x8F, 0xB8, 0xFF);
+/// The tint that leaves a picture's own colors as they are.
+pub const NO_TINT: Color32 = Color32::WHITE;
 
 /// Body text's size, in points.
 pub const BODY: f32 = 14.0;
@@ -220,6 +222,17 @@ pub fn primary_button(text: impl Into<String>) -> egui::Button<'static> {
         .fill(INK)
         .stroke(Stroke::NONE)
         .min_size(vec2(88.0, CONTROL))
+}
+
+/// The color of a thing in the game, such as skin, hair or a garment, for a
+/// control that picks it.
+pub fn of_thing([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+/// A button that shows the color it picks, such as the color of a garment.
+pub fn swatch(text: &str, color: [u8; 3]) -> egui::Button<'_> {
+    egui::Button::new(text).fill(of_thing(color))
 }
 
 /// A choice in a row of choices that filter a list (a game): outlined, and

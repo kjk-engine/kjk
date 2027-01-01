@@ -281,7 +281,9 @@ pub fn effective_coverage_of(texture: &TextureIr) -> f32 {
         Encoding::Rgba8 => (data.len() >= width * height * 4).then(|| data.clone()),
         Encoding::Rgba16Float => decode_rgba16f(data, width, height),
         Encoding::Bc1 | Encoding::Bc1Holes => dxt::decode(data, width, height, false),
-        Encoding::Bc3 => dxt::decode(data, width, height, true),
+        Encoding::Bc3 | Encoding::Bc5 | Encoding::Bc7 => {
+            crate::texture::level_rgba(texture.encoding, data, width, height)
+        }
     };
     let Some(rgba) = rgba else {
         return texture.facts.alpha_mean.unwrap_or(1.0);

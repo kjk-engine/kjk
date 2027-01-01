@@ -20,7 +20,7 @@
 //!   and `f64`-wrapped shader phase precision.
 //! - M3-8: `RenderOrigin` lockstep shift across `CellSceneRoot`, `FlyCamera`,
 //!   atmosphere, `Culling`, `RoomQueries`, `Dangly` (`JUMP_M` invariance),
-//!   `Draping`/`Combing`/`SwaySlots` (`SwaySpace::Local` vs `World` even-only
+//!   `Draping`/`SwaySlots` (`SwaySpace::Local` vs `World` even-only
 //!   slot shift), `TemporalCut`, `fog_grid` `prev_vfw`, lights, water SDF,
 //!   rain map, and audio listener `eye_of_with_origin`.
 //! - M3-9: RT cell-local BLAS & `SlotOrigins` zero-rebuild / zero-moving-ban
@@ -187,6 +187,7 @@ fn make_synthetic_room_model(name: &str, tex_name: &str, child_nodes: usize) -> 
         });
     }
     ModelIr {
+        face: None,
         id: 0,
         name: name.to_string(),
         supermodel: None,

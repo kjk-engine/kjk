@@ -584,6 +584,8 @@ pub struct AuditArgs {
     /// The default is 4, or half the cores with `--quick`
     #[arg(long)]
     jobs: Option<usize>,
+    #[command(flatten)]
+    bodies: crate::body_verbs::BodiesArgs,
 }
 
 impl AuditArgs {
@@ -602,6 +604,16 @@ impl AuditArgs {
 
 /// Runs the cases `args` choose and writes their report.
 pub fn run(args: &AuditArgs) -> ExitCode {
+    if !args.bodies.bodies.is_empty() {
+        let words = args.only.iter().flat_map(|only| only.split(','));
+        return crate::body_verbs::audit(&crate::body_verbs::Bodies {
+            args: &args.bodies,
+            only: words.map(|word| word.trim().to_string()).collect(),
+            jobs: args.jobs,
+            out: args.out.clone().unwrap_or_else(default_out),
+            against: args.against.clone(),
+        });
+    }
     match audit(args) {
         Ok(code) => code,
         Err(error) => {

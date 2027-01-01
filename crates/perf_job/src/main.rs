@@ -381,7 +381,12 @@ fn same_start(paths: &Paths, now: &Started, want: &Started) -> bool {
         return true;
     }
     match (load_area(paths, &now.area), load_area(paths, &want.area)) {
-        (Ok(a), Ok(b)) => a.env == b.env && a.settings == b.settings && a.profile == b.profile,
+        (Ok(a), Ok(b)) => {
+            a.env == b.env
+                && a.settings == b.settings
+                && a.profile == b.profile
+                && a.setup == b.setup
+        }
         _ => false,
     }
 }
@@ -494,7 +499,11 @@ fn launch(
     command
         .args(area.profile_args())
         .args(["play", "--stage", &area.module, "--class", "jedi", "--no-splash", "--headless"])
-        .args(["--size", "1920x1080", "--cmds", "wait world; wait 10000000s"])
+        .args(["--size", "1920x1080", "--cmds"])
+        .arg(match &area.setup {
+            Some(setup) => format!("wait world; {setup}; wait 10000000s"),
+            None => "wait world; wait 10000000s".into(),
+        })
         .current_dir(&work)
         .env_remove("KJK_PASS_TIMES")
         .env_remove(LOCK_HELD)

@@ -205,6 +205,8 @@ pub const LIVE_SETTINGS: &[&str] = &[
     "KJK_RT_REFLECTIONS",
     "KJK_OVERLAY_KEY",
     "KJK_AA",
+    "KJK_WEAPON_LEVEL",
+    "KJK_HAIR",
 ];
 
 impl Job {
@@ -355,6 +357,10 @@ pub struct Area {
     /// install.
     #[serde(default)]
     pub profile: Option<PathBuf>,
+    /// Script commands (`docs/RUN.md`) that the server runs once the area is
+    /// up, before its first job. They can place characters, for example.
+    #[serde(default)]
+    pub setup: Option<String>,
     #[serde(default)]
     pub views: Vec<View>,
 }

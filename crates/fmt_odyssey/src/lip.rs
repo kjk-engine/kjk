@@ -13,6 +13,11 @@ const FORMAT: &str = "LIP";
 const HEADER_LEN: usize = 16;
 const KEY_LEN: usize = 5;
 pub const SHAPES: u8 = 16;
+/// How far apart the shapes' poses are in a head's `talk` animation
+/// (seconds). Every original head keys them so. A few heads (Carth in one
+/// of his outfits) have no pose for the last shape and stay on the one
+/// before it.
+pub const SHAPE_SECONDS: f32 = 1.0 / 30.0;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Lip {

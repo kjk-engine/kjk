@@ -155,6 +155,8 @@ pub struct Model {
     /// a sheet.
     pub(crate) solver: Option<Solver>,
     pub(crate) sheet: Option<Skirt>,
+    /// The loose cloth of remade garments (`crate::dressed`).
+    pub garments: Option<crate::dressed::Garments>,
     /// The bones the solvers move, and their rest frames in their parents'.
     /// The strand solver turns its own. A sheet's bones stay at rest, so
     /// that the skin they carry outside the sheet meets it.
@@ -358,6 +360,7 @@ impl Model {
             name: ir.name.to_ascii_lowercase(),
             solver,
             sheet,
+            garments: None,
             bones,
             hoods,
             feet,
@@ -368,6 +371,22 @@ impl Model {
             hair,
             nodes: ir.nodes.len(),
         })
+    }
+
+    /// The model of a body whose only loose parts are remade garments.
+    pub(crate) fn of_garments(ir: &ModelIr, garments: crate::dressed::Garments) -> Model {
+        Model {
+            name: ir.name.to_ascii_lowercase(),
+            solver: None,
+            sheet: None,
+            garments: Some(garments),
+            bones: Vec::new(),
+            hoods: Vec::new(),
+            feet: Vec::new(),
+            hair: None,
+            nodes: ir.nodes.len(),
+            head: None,
+        }
     }
 
     pub fn bones(&self) -> &[(usize, Frame)] {

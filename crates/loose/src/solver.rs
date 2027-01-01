@@ -42,6 +42,13 @@ pub struct Settings {
     /// How far a free point may move in one substep (metres). This stops a
     /// point from passing through a thin capsule in a fast move.
     pub max_step: f32,
+    /// Whether the points are hair. Its strands are threads and not cloth, so
+    /// air drags them along without the lift that makes a flag flutter, and
+    /// they meet the slow swells of the wind (`Air::breeze`). They keep off
+    /// the head and the trunk as they are drawn (`Body::relieve`) and not off
+    /// those capsules. The pull toward the rest shape grows with the distance
+    /// from it, so a lock slows down before it reaches its limit.
+    pub hair: bool,
     /// Whether each step records what each substep did, in `Solver::trace`
     /// (`trace`). It is a debugging aid.
     pub trace: bool,
@@ -71,6 +78,7 @@ impl Default for Settings {
             anchor_turn: 15f32.to_radians(),
             tether_slack: 0.02,
             max_step: 0.08,
+            hair: false,
             trace: false,
         }
     }
@@ -223,6 +231,9 @@ struct Shape {
     /// The pinned point each point is tethered to, with the tether's length.
     tethers: Vec<Distance>,
     collision: Option<Collision>,
+    /// How far each point keeps outside each of the body's reliefs (metres).
+    /// It is the point's thickness, or less for a point that starts closer.
+    keeps: Vec<Vec<f32>>,
     /// Each point's way out of its garment at rest, in the frame of the
     /// node its tree hangs on: level and away from that node.
     outward_rest: Vec<(usize, Vec3)>,
@@ -256,6 +267,16 @@ pub struct Solver {
     capsules: Vec<Capsule>,
     capsules_now: Vec<Capsule>,
     capsules_was: Vec<Capsule>,
+    /// The body's reliefs in the anchor's space: this frame, at the last
+    /// substep's end, and in this substep and the one before it.
+    reliefs: Vec<Frame>,
+    reliefs_before: Vec<Frame>,
+    reliefs_now: Vec<Frame>,
+    reliefs_was: Vec<Frame>,
+    /// Which points of hair the reliefs moved in this substep.
+    pushed: Vec<bool>,
+    /// The air that each point of hair meets this frame.
+    breezes: Vec<Vec3>,
     /// The length of the last substep (seconds). A point's speed is its
     /// move over that substep, which may be longer or shorter than the next
     /// one.
@@ -462,8 +483,36 @@ impl Solver {
                     cape: false,
                 })
                 .collect();
-            contacts(&resting, body, &posed)
+            let mut collision = contacts(&resting, body, &posed);
+            if settings.hair && !body.reliefs.is_empty() {
+                // The arms' capsules are thicker than the arms, and a
+                // ponytail that met one was thrown off with a jolt.
+                for list in (collision.contacts.iter_mut()).chain(&mut collision.segments) {
+                    list.clear();
+                }
+                collision.backstops.fill(None);
+            }
+            collision
         });
+        let keeps = (rig.points.iter().zip(&at).enumerate())
+            .map(|(index, (point, &at))| {
+                let reliefs = body.iter().flat_map(|body| &body.reliefs);
+                let held_by = points[root_of[index]].attach.unwrap_or(skeleton.anchor);
+                reliefs
+                    .map(|relief| {
+                        // The trunk turns under the head, so the rest pose
+                        // does not say how near a ponytail may come to it.
+                        if relief.node != held_by {
+                            return point.thickness * RELIEF_FLAT;
+                        }
+                        let place = rest[relief.node].then(relief.place);
+                        let resting = relief.beside(place.inverse().point(at));
+                        let start = resting.map_or(f32::MAX, |(out, _)| out - RELIEF_MARGIN);
+                        point.thickness.min(start)
+                    })
+                    .collect()
+            })
+            .collect();
         let outward_rest = (0..count)
             .map(|index| {
                 let node = points[root_of[index]].attach.unwrap_or(skeleton.anchor);
@@ -495,6 +544,7 @@ impl Solver {
             apart,
             tethers,
             collision,
+            keeps,
             outward_rest,
             rest_up,
         };
@@ -512,6 +562,12 @@ impl Solver {
             capsules: Vec::new(),
             capsules_now: Vec::new(),
             capsules_was: Vec::new(),
+            reliefs: Vec::new(),
+            reliefs_before: Vec::new(),
+            reliefs_now: Vec::new(),
+            reliefs_was: Vec::new(),
+            pushed: Vec::new(),
+            breezes: Vec::new(),
             h_was: 1.0 / settings.rate,
             carried: 0.0,
             uncollided: Vec::with_capacity(count),
@@ -654,6 +710,11 @@ impl Solver {
         let mut capsules = std::mem::take(&mut self.capsules);
         if let Some(body) = &self.shape.body {
             body.pose(|node| to_anchor.then(frames[node]), &mut capsules);
+            self.reliefs.clear();
+            (self.reliefs).extend(
+                (body.reliefs.iter())
+                    .map(|relief| to_anchor.then(frames[relief.node]).then(relief.place)),
+            );
         }
         let (substeps, reset) = self.advance(seconds, anchor, &capsules, floor);
         self.capsules = capsules;
@@ -687,6 +748,11 @@ impl Solver {
             return (0, false);
         }
         let most = self.settings.most.max(1);
+        if self.settings.hair {
+            self.breezes.clear();
+            (self.breezes)
+                .extend((self.positions.iter()).map(|&at| self.air.breeze(anchor.point(at))));
+        }
         let (substeps, h, span) = schedule(&mut self.carried, seconds, self.settings.rate, most);
         let share = |k: u32| match span {
             Some(due) => (k as f32 * h / due).min(1.0),
@@ -728,6 +794,7 @@ impl Solver {
         self.previous.clone_from(&self.targets);
         self.capsules_now.clear();
         self.capsules_now.extend_from_slice(capsules);
+        self.reliefs_now.clone_from(&self.reliefs);
         self.h_was = 1.0 / self.settings.rate;
         self.carried = 0.0;
         self.remember(anchor, capsules);
@@ -743,6 +810,7 @@ impl Solver {
         before.targets.clone_from(&self.targets);
         before.capsules.clear();
         before.capsules.extend_from_slice(capsules);
+        self.reliefs_before.clone_from(&self.reliefs);
     }
 
     /// The body `share` of the way from the frame before to this frame,
@@ -752,6 +820,10 @@ impl Solver {
             .is_some_and(|before| before.part((anchor, &self.targets, capsules), share));
         if !parted {
             self.remember(anchor, capsules);
+            return;
+        }
+        for (was, &now) in self.reliefs_before.iter_mut().zip(&self.reliefs) {
+            *was = blend(*was, now, share);
         }
     }
 
@@ -831,6 +903,11 @@ impl Solver {
                     .map(|(a, b)| a.lerp(b, to)),
             );
         }
+        std::mem::swap(&mut self.reliefs_was, &mut self.reliefs_now);
+        self.reliefs_now.clear();
+        (self.reliefs_now).extend(
+            (self.reliefs_before.iter().zip(&self.reliefs)).map(|(&a, &b)| blend(a, b, to)),
+        );
         let gravity = anchor_to.rotation.inverse() * self.settings.gravity;
         self.air.tick(h);
         let to_anchor = anchor_to.rotation.inverse();
@@ -845,9 +922,10 @@ impl Solver {
             let mut velocity = (start - self.previous[index]) / self.h_was * keep + gravity * h;
             let felt_move = (felt.point(start) - start) * self.shape.points[index].inertia;
             let point = self.shape.points[index];
-            let wind = match point.aero > 0.0 {
-                true => self.air.at(anchor_to.point(start)),
-                false => self.air.wind(),
+            let wind = match (self.settings.hair, point.aero > 0.0) {
+                (true, _) => self.breezes[index],
+                (false, true) => self.air.at(anchor_to.point(start)),
+                (false, false) => self.air.wind(),
             };
             let air = (delta.point(start) - start - felt_move) / h + to_anchor * wind;
             self.airflow[index] = air.distance(velocity);
@@ -856,7 +934,9 @@ impl Solver {
                 None => Vec3::ZERO,
             };
             let face = chain.cross(self.around[index]).try_normalize();
-            if point.aero > 0.0 {
+            if self.settings.hair {
+                velocity = dragged(velocity, air, chain, point.aero, h);
+            } else if point.aero > 0.0 {
                 velocity = match face {
                     Some(face) => {
                         aerodynamic(velocity, air, face, (point.aero, AERO_ALONG, 1.0), h)
@@ -1031,7 +1111,15 @@ impl Solver {
             if let Some(drive) = self.shape.points[index].drive {
                 let target = self.targets_now[index];
                 let was = self.positions[index];
-                self.toward(index, target, drive * scale);
+                let far = match self.settings.hair {
+                    true => {
+                        let most = self.shape.points[index].max_distance.max(1e-6);
+                        let share = was.distance(target) / most;
+                        1.0 + (share / STIFFENS).powi(4)
+                    }
+                    false => 1.0,
+                };
+                self.toward(index, target, drive * scale / far);
                 if self.settings.trace {
                     self.record.drive[index] += was.distance(self.positions[index]);
                 }
@@ -1195,6 +1283,7 @@ impl Solver {
             }
             self.positions[index] = at;
         }
+        self.points_off_reliefs(felt);
         for index in 0..self.shape.points.len() {
             if let Some(touched) = self.touched[index] {
                 let depth = self.positions[index].distance(self.uncollided[index]);
@@ -1210,6 +1299,81 @@ impl Solver {
                     FRICTION,
                 );
             }
+        }
+    }
+
+    /// How deep `at` lies inside relief `relief` with `keep` around it, and
+    /// the way out, both in the anchor's space.
+    fn in_relief(&self, relief: usize, at: Vec3, keep: f32) -> Option<(f32, Vec3)> {
+        let body = self.shape.body.as_ref()?;
+        let place = *self.reliefs_now.get(relief)?;
+        let (deep, way) = body.reliefs[relief].within(place.inverse().point(at), keep)?;
+        Some((deep, place.rotation * way))
+    }
+
+    /// Each point of hair kept off the reliefs and at its bone's length from
+    /// the point above it. The way out adds no speed. A point that lies on
+    /// the surface keeps its speed along it, less a little, and loses its
+    /// speed into it, so it never bounces. A strand that was pushed longer
+    /// than it is would spring back in the next substep, and tremble.
+    fn points_off_reliefs(&mut self, felt: Frame) {
+        if self.reliefs_now.is_empty() {
+            return;
+        }
+        self.pushed.clear();
+        self.pushed.resize(self.shape.points.len(), false);
+        for index in 0..self.shape.points.len() {
+            if self.shape.points[index].weight == 0.0 {
+                continue;
+            }
+            let from = self.positions[index];
+            let mut at = from;
+            let parent = self.shape.points[index].parent;
+            let hung = parent.is_some_and(|parent| self.pushed[parent]);
+            let mut met = None;
+            for pass in 0..=RELIEF_PASSES {
+                let was = at;
+                if let Some(parent) = parent
+                    && (hung || met.is_some())
+                {
+                    let root = self.positions[parent];
+                    let length = self.shape.points[index].offset.length();
+                    if let Some(way) = (at - root).try_normalize() {
+                        at = root + way * length;
+                    }
+                }
+                for relief in 0..self.reliefs_now.len() {
+                    let keep = self.shape.keeps[index][relief];
+                    if let Some((deep, way)) = self.in_relief(relief, at, keep) {
+                        at += way * deep;
+                        met = Some((relief, way));
+                    }
+                }
+                if pass > 0 && at.distance_squared(was) < 1e-9 {
+                    break;
+                }
+            }
+            if at == from {
+                continue;
+            }
+            self.pushed[index] = true;
+            let moved = from - self.previous[index];
+            let moved = match met {
+                None => moved,
+                Some((relief, way)) => {
+                    let carried = self.reliefs_was[relief]
+                        .point(self.reliefs_now[relief].inverse().point(from));
+                    // The substep began by moving the point along with the body
+                    // by its inertia, so a point that rests on the surface has
+                    // that much less far to go.
+                    let inertia = self.shape.points[index].inertia;
+                    let surface = from - carried - (felt.point(carried) - carried) * inertia;
+                    let along = moved - surface;
+                    surface + (along - way * along.dot(way).min(0.0)) * RELIEF_GLIDE
+                }
+            };
+            self.positions[index] = at;
+            self.previous[index] = at - moved;
         }
     }
 
@@ -1472,6 +1636,23 @@ pub(crate) fn aerodynamic(
     out
 }
 
+/// How much of the air's speed the drag along a thread takes, against the
+/// drag across it.
+const DRAG_ALONG: f32 = 0.15;
+
+/// A point's `velocity` after one substep `h` of air that moves at `air`, on
+/// a thread that runs along `chain`, with the drag `aero` (per metre) across
+/// it. As in `aerodynamic`, the speed decays toward the air's and never
+/// passes it. A thread has no face, so the air never lifts it across the
+/// flow.
+#[inline]
+fn dragged(velocity: Vec3, air: Vec3, chain: Vec3, aero: f32, h: f32) -> Vec3 {
+    let against = air - velocity;
+    let along = against.project_onto_normalized(chain.normalize_or(Vec3::Z));
+    let taken = 1.0 - (-aero * against.length() * h).exp();
+    velocity + (against - along + along * DRAG_ALONG) * taken
+}
+
 /// The XPBD distance constraint between two points.
 fn keep_distance(positions: &mut [Vec3], points: &[Resolved], distance: Distance, scale: f32) {
     let Distance {
@@ -1594,6 +1775,21 @@ fn keep_apart(positions: &mut [Vec3], points: &[Resolved], targets: &[Vec3], apa
 /// itself and stuck to the body at a friction of 5, and behaved at 0.5
 /// (`docs/research/2026-11-19-loose-parts-plan.md`, 2026-11-24).
 pub(crate) const FRICTION: f32 = 0.3;
+/// How much closer to a relief than at rest a point of hair may come that
+/// starts nearer to it than its thickness (metres).
+const RELIEF_MARGIN: f32 = 0.001;
+/// How deep a lock is from front to back, as a share of its width. A ponytail
+/// lies against the back with its flat side.
+const RELIEF_FLAT: f32 = 0.86;
+/// The share of its speed along a relief that a point of hair keeps in each
+/// substep while it lies on it.
+const RELIEF_GLIDE: f32 = 0.98;
+/// How many times a point of hair is put back at its bone's length and out of
+/// the reliefs again.
+const RELIEF_PASSES: usize = 2;
+/// The share of a hair point's greatest distance from its target at which
+/// the pull back has twice its strength.
+const STIFFENS: f32 = 0.35;
 /// The share of its rest length below which a link pushes its strands
 /// apart. At 0.5 a leg kicked through a skirt pushed one strand 6 mm into
 /// the capsule. At 0.85 a robe held its flare 16% less than with links

@@ -202,7 +202,7 @@ impl Stand {
         let planted = feet.plant(
             &self.legs,
             &self.nodes,
-            (root, at.z),
+            (root, at.z, 0.0),
             (share, most, self.slope),
             floor,
             ms,
@@ -741,10 +741,10 @@ fn cost() -> Result<String, String> {
         slope(from, bottom)
     };
     let height = |at: Vec3| at.with_z(ground.z + at.x * SLOPE_DEG.to_radians().tan());
-    let (mut total, mut bare) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
-    let frames = 200;
-    for frame in 0..frames {
+    let mut frames: Vec<f64> = Vec::new();
+    for frame in 0..200 {
         let ms = frame as f64 * FRAME_MS;
+        let (mut total, mut bare) = (0.0, 0.0);
         for (n, (stand, feet, none)) in stands.iter_mut().enumerate() {
             let at = height(Vec3::new(n as f32 * 0.7, frame as f32 * 0.03, 0.0));
             let started = std::time::Instant::now();
@@ -755,7 +755,7 @@ fn cost() -> Result<String, String> {
                 None,
                 ms,
             );
-            total += started.elapsed();
+            total += started.elapsed().as_secs_f64();
             // The posing at rest is the probe's own cost, not the
             // planting's: taken off as measured with nothing planted.
             let started = std::time::Instant::now();
@@ -766,14 +766,19 @@ fn cost() -> Result<String, String> {
                 None,
                 ms,
             );
-            bare += started.elapsed();
+            bare += started.elapsed().as_secs_f64();
         }
+        frames.push((total - bare) * 1000.0);
     }
-    let ms = total.saturating_sub(bare).as_secs_f64() * 1000.0 / f64::from(frames);
+    // The middle frame: another program that takes the processor in the
+    // middle of a frame makes that frame long, and not the planting.
+    let mean = frames.iter().sum::<f64>() / frames.len() as f64;
+    frames.sort_by(f64::total_cmp);
+    let ms = frames[frames.len() / 2];
     check(
         ms < COST_MS,
         format!(
-            "{ms:.4} ms a frame for 20 bodies ({:.2} µs each)",
+            "{ms:.4} ms a frame for 20 bodies ({:.2} µs each), {mean:.4} ms in the mean",
             ms * 1000.0 / 20.0
         ),
     )
@@ -964,6 +969,7 @@ fn reach_and_aim() -> Result<String, String> {
         along: Vec3::Z,
         share: 1.0,
         most: asset_ja::rig::REACH,
+        leash: f32::INFINITY,
         turn: 1.0,
         free: 0.0,
         carries: false,

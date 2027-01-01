@@ -269,6 +269,7 @@ fn textures_incremental_skips_unchanged_and_reloads_dirty() {
             affected_by_fog: false,
             refusals: Vec::new(),
             folded: Vec::new(),
+            face: None,
         },
         [0.0; 3],
     );

@@ -79,6 +79,7 @@ fn snap_turn_marks_swing_stale() -> Result<String, String> {
         arms: Surface::default(),
     };
     let around = Around {
+        fit: super::fit::of(&rig, &shape, 0),
         capsules: vec![capsule],
         down: Vec3::NEG_Z,
     };
@@ -324,13 +325,13 @@ fn blade(origin: [f32; 3], dir: [f32; 3], follows: Option<usize>) -> BladeSpec {
 /// upper end. A model with no mesh takes the fallback shape.
 fn made_up_hilts() -> Result<String, String> {
     let up = [0.0, 0.0, 1.0];
-    let single = HiltStowShape::of(
+    let single = super::shape(
         &boxed("single", [-0.02, -0.015, -0.1], [0.02, 0.015, 0.15]),
         &[blade([0.0, 0.0, 0.15], up, None)],
         false,
     );
     let cross = crossguard_shape();
-    let staff = HiltStowShape::of(
+    let staff = super::shape(
         &boxed("staff", [-0.015, -0.015, -0.3], [0.015, 0.015, 0.3]),
         &[
             blade([0.0, 0.0, 0.3], up, None),
@@ -338,7 +339,7 @@ fn made_up_hilts() -> Result<String, String> {
         ],
         false,
     );
-    let empty = HiltStowShape::of(&crate::course::model_of("empty", Vec::new()), &[], false);
+    let empty = super::shape(&crate::course::model_of("empty", Vec::new()), &[], false);
     let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
     let quarter = std::f32::consts::FRAC_PI_2;
     let wrong: Vec<&str> = [
@@ -410,7 +411,7 @@ fn sabers(hilts: BTreeMap<String, Arc<JaHilt>>) -> Sabers {
 }
 
 /// The sabers `arm` draws with, with no JA hilt in KOTOR's place.
-pub(super) fn plain_sabers() -> Sabers {
+pub(crate) fn plain_sabers() -> Sabers {
     sabers(BTreeMap::new())
 }
 
@@ -561,7 +562,7 @@ impl Tally {
 /// blade up +Z and its two side blades along +X and −X.
 pub(super) fn crossguard_shape() -> HiltStowShape {
     let up = [0.0, 0.0, 1.0];
-    HiltStowShape::of(
+    super::shape(
         &boxed("cross", [-0.015, -0.015, -0.12], [0.015, 0.015, 0.1]),
         &[
             blade([0.0, 0.0, 0.1], up, None),

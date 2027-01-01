@@ -107,7 +107,7 @@ pub(super) const DISPLAY: [Row; 6] = [
     )),
 ];
 
-pub(super) const QUALITY: [Row; 14] = [
+pub(super) const QUALITY: [Row; 19] = [
     row(
         "display.preset",
         strings::GRAPHICS_PRESET,
@@ -192,6 +192,36 @@ pub(super) const QUALITY: [Row; 14] = [
         strings::CLOTH_HELP,
         Kind::Step(Values::Choice(CLOTH, "medium")),
     ),
+    row(
+        CHARACTER_DETAIL_KEY,
+        strings::CHARACTER_DETAIL,
+        strings::CHARACTER_DETAIL_HELP,
+        Kind::Step(Values::Choice(CHARACTER_DETAIL, "high")),
+    ),
+    row(
+        TEXTURE_DETAIL_KEY,
+        strings::TEXTURE_DETAIL,
+        strings::TEXTURE_DETAIL_HELP,
+        Kind::Step(Values::Choice(TEXTURE_DETAIL, "high")),
+    ),
+    sub(row(
+        TEXTURE_HEADS_KEY,
+        strings::TEXTURE_HEADS,
+        strings::TEXTURE_HEADS_HELP,
+        Kind::Step(Values::Choice(CHARACTER_TEXTURES, "auto")),
+    )),
+    sub(row(
+        TEXTURE_BODIES_KEY,
+        strings::TEXTURE_BODIES,
+        strings::TEXTURE_BODIES_HELP,
+        Kind::Step(Values::Choice(CHARACTER_TEXTURES, "auto")),
+    )),
+    sub(row(
+        TEXTURE_HAIR_KEY,
+        strings::TEXTURE_HAIR,
+        strings::TEXTURE_HAIR_HELP,
+        Kind::Step(Values::Choice(CHARACTER_TEXTURES, "auto")),
+    )),
 ];
 
 pub(super) const LIGHTING_AND_EFFECTS: [Row; 17] = [
@@ -412,6 +442,28 @@ pub(super) const CLOTH: &[(&str, &str)] = &[
     ("low", strings::CLOTH_LOW),
     ("medium", strings::CLOTH_MEDIUM),
     ("high", strings::CLOTH_HIGH),
+];
+
+/// Character Detail: character geometry LOD selection.
+pub(super) const CHARACTER_DETAIL: &[(&str, &str)] = &[
+    ("low", strings::CHARACTER_DETAIL_LOW),
+    ("medium", strings::CHARACTER_DETAIL_MEDIUM),
+    ("high", strings::CHARACTER_DETAIL_HIGH),
+];
+
+/// Texture Detail: 3D scene diffuse and companion PBR mip capping.
+pub(super) const TEXTURE_DETAIL: &[(&str, &str)] = &[
+    ("low", strings::TEXTURE_DETAIL_LOW),
+    ("medium", strings::TEXTURE_DETAIL_MEDIUM),
+    ("high", strings::TEXTURE_DETAIL_HIGH),
+];
+
+/// Head, Body and Hair Textures: the longest side of a character's textures.
+pub(super) const CHARACTER_TEXTURES: &[(&str, &str)] = &[
+    ("auto", strings::CHARACTER_TEXTURES_AUTO),
+    ("1024", strings::CHARACTER_TEXTURES_1024),
+    ("2048", strings::CHARACTER_TEXTURES_2048),
+    ("4096", strings::CHARACTER_TEXTURES_4096),
 ];
 
 pub(super) const TONEMAPS: &[(&str, &str)] = &[

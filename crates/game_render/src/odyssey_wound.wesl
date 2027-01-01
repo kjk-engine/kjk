@@ -78,12 +78,24 @@ fn eval_wound_cap(cut_uv: vec2<f32>, color_attr: vec4<f32>, age_s: f32, kind: f3
     let seed_off = vec3<f32>(cut_seed * 19.7, cut_seed * 37.3, cut_seed * 11.1);
     let cut_local = vec3<f32>(cut_uv.x, cut_uv.y, signed_z) + seed_off;
 
+    // The cut end of a garment (kind 4 for a lightsaber, 5 for a blade). The
+    // vertex alpha is 1 where the garment is metal and 0 where it is cloth.
+    let is_garment = base_kind >= 3.5;
+    let is_cloth = is_garment && !is_collar && color_attr.a < 0.5;
+    let is_cold = select(base_kind >= 1.5, base_kind >= 4.5, is_garment) || age_s < 0.0;
+
     // Cold blade cut (vibroblade / sword): 1-tap raw flesh/metal, zero collar.
-    if base_kind >= 1.5 || age_s < 0.0 {
+    if is_cold {
         if is_collar {
             return WoundSample(vec3<f32>(0.0), vec3<f32>(0.0), 0.0);
         }
         let fine = wound_noise3(cut_local * 140.0);
+        if is_cloth {
+            // Torn fibres.
+            let fibres = wound_noise3(vec3<f32>(cut_uv * 900.0, 0.0) + seed_off);
+            let cloth = vec3<f32>(0.115, 0.102, 0.088) * (0.55 + 0.35 * fine + 0.45 * fibres);
+            return WoundSample(cloth, vec3<f32>(0.0), 1.0);
+        }
         let is_metal = base_kind >= 2.5;
         let raw_albedo = select(
             vec3<f32>(0.24, 0.055, 0.050) + vec3<f32>(0.10, 0.030, 0.025) * fine,
@@ -136,7 +148,17 @@ fn eval_wound_cap(cut_uv: vec2<f32>, color_attr: vec4<f32>, age_s: f32, kind: f3
     let tail_out = 1.0 - smoothstep(12.0, 18.0, age_s);
     let cooling = main_cool * tail_out;
     let slow_mod = 1.0 + 0.045 * sin(globals.time * 2.5 + cut_seed * 6.2831);
-    let full_emissive = wound_slag_color(heat) * coverage * burst * cooling * slow_mod;
+    var full_emissive = wound_slag_color(heat) * coverage * burst * cooling * slow_mod;
+    // The skin below the clothes hangs on the closed end of a limb, with a
+    // vertex alpha of 0 (`severing::with_skin`). It glows only next to the cut.
+    if !is_garment && !is_collar && color_attr.a < 0.5 {
+        full_emissive *= 1.0 - smoothstep(0.0, 0.02, abs(signed_z));
+    }
+    if is_cloth {
+        // Cloth chars. Its few sparks are weak, and they are out after 2 s.
+        full_emissive = wound_slag_color(heat * 0.45) * coverage * 0.35
+            * (1.0 - smoothstep(0.3, 2.0, age_s));
+    }
 
     if !is_collar {
         return WoundSample(char_albedo, full_emissive, 1.0);

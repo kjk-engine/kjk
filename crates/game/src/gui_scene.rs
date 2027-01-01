@@ -1925,8 +1925,10 @@ fn spawn(
     {
         let images = spawning.images();
         for ((name, variant, frame), id) in known_images {
-            if images.contains(id) {
-                view_shared.seed_handle(&name, variant, frame, id);
+            if let Some(texture) = textures.get(&name)
+                && images.contains(id)
+            {
+                view_shared.seed_handle((&name, texture), variant, frame, id);
             }
         }
         textures.retain(|name, tex| {
@@ -2414,6 +2416,7 @@ fn probe_member_stripped_textures() -> Result<String, String> {
         lights: Vec::new(),
         emitters: Vec::new(),
         animations: Vec::new(),
+        face: None,
         refusals: Vec::new(),
     };
     mesh.texture = Some("pmhc01".into());
@@ -2489,8 +2492,10 @@ fn probe_member_stripped_textures() -> Result<String, String> {
     }
     let view_shared = SharedImages::default();
     for ((name, variant, frame), id) in snapshot {
-        if images.contains(id) {
-            view_shared.seed_handle(&name, variant, frame, id);
+        if let Some(texture) = scene.textures.get(&name)
+            && images.contains(id)
+        {
+            view_shared.seed_handle((&name, texture), variant, frame, id);
         }
     }
     let before = crate::scene::upload_fallback_count();

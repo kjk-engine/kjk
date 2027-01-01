@@ -672,6 +672,7 @@ pub fn model(name: &str, md3: &fmt_ja::md3::Md3) -> ModelIr {
         affected_by_fog: true,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 
@@ -865,6 +866,7 @@ fn one_node(name: &str) -> ModelIr {
         affected_by_fog: true,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     }
 }
 

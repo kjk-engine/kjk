@@ -841,6 +841,19 @@ impl Outside {
         matches!(self, Outside::Rifle | Outside::Repeater)
     }
 
+    /// How far ahead of the shoulders the grip stands at least (metres,
+    /// `GRIP_AHEAD_M`), and how much of that counts (0 to 1). `ready` is how
+    /// much the gun follows the look (`Carry::follows_view`). A pistol that
+    /// hangs in one hand at the low ready stays beside the thigh.
+    pub(crate) fn grip_ahead(self, ready: f32) -> (f32, f32) {
+        let [one, two, stocked] = GRIP_AHEAD_M;
+        match self {
+            Outside::Pair(_) => (one, ready),
+            Outside::Pistol(both) => (one + (two - one) * both, both + (1.0 - both) * ready),
+            Outside::Rifle | Outside::Repeater | Outside::Heavy => (stocked, 1.0),
+        }
+    }
+
     /// Which way the gun arm's elbow points at the low ready, ready and
     /// aiming: degrees out from straight down, and how far back as a share
     /// of that way's length (`asset_ja::rig::Aim::elbow_back`). None for a
@@ -1314,6 +1327,39 @@ pub(crate) fn carried_outside_looking(
     held(pose, shape, [0.0; 3], axes)
 }
 
+/// How far ahead of the middle between its shoulders a body seen from outside
+/// holds the grip of its gun at least (metres, `before_belly`): of a ready
+/// pistol in one hand, of any pistol in both hands, and of a gun with a
+/// stock.
+const GRIP_AHEAD_M: [f32; 3] = [0.12, 0.27, 0.16];
+
+/// How far a gun carried by a body seen from outside moves straight ahead so
+/// that its holder's hands stay before the belly (metres, in the frame of
+/// `carried_outside_looking`). The holds place a pistol by its muzzle, and a
+/// gun with a stock by its rear end, in a frame that tips with the look. A
+/// pistol that points down has its grip far behind its muzzle, and the longer
+/// the pistol is, the nearer the grip comes to the body. A gun with a stock
+/// that is held under the arm swings back past the hip as the look goes down.
+///
+/// `muzzle` and `aim` are where it is held, and `grip` is how far its grip
+/// lies from its muzzle, along the barrel and toward its top. `least` is how
+/// far ahead the grip stands at least, and how much of that counts
+/// (`Outside::grip_ahead`). `reach` is the length of the holder's arms as a
+/// share of the player's (`BodyRig::reach`).
+pub(crate) fn before_belly(
+    (muzzle, aim): (Vec3, Vec3),
+    grip: [f32; 2],
+    yaw: f32,
+    (least, counts): (f32, f32),
+    reach: f32,
+) -> Vec3 {
+    let [ahead, ..] = carry_axes([0.0, yaw, 0.0], CARRY_PITCH);
+    let barrel = (aim - muzzle).normalize_or(ahead);
+    let top = (Vec3::Z - barrel * barrel.z).normalize_or(ahead);
+    let grip = (muzzle + barrel * grip[0] + top * grip[1]).dot(ahead);
+    ahead * ((least * reach - grip).max(0.0) * counts)
+}
+
 /// The probes of this module (`kjk sim probes --only "first person guns"`).
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
@@ -1686,6 +1732,40 @@ mod checks {
             let (muzzle, _) = carried_outside(pose, (0.0, 1.0), 0.0);
             if ahead(muzzle) < 0.40 || right(muzzle) < 0.1 || muzzle.z > -0.2 {
                 return Err(format!("a pistol's muzzle {muzzle:.2}"));
+            }
+        }
+        // The grip of a pistol in both hands and of a gun with a stock stands
+        // before the belly, for a short and a long gun and however far down it
+        // points.
+        let both = Outside::Pistol(1.0);
+        let looks = [0.0, 25.0, 55.0];
+        for (stance, poses, length, long) in [
+            (both, OUTSIDE_PISTOL_BOTH, 0.0, 0.18),
+            (both, OUTSIDE_PISTOL_BOTH, 0.0, 0.36),
+            (Outside::Rifle, OUTSIDE_RIFLE, 0.75, 0.75 - GRIP),
+            (Outside::Heavy, OUTSIDE_HEAVY, 0.8, 0.8 - GRIP),
+            (Outside::Heavy, OUTSIDE_HEAVY, 1.2, 1.2 - GRIP),
+        ] {
+            let Poses {
+                ready,
+                ready_run,
+                relaxed,
+                relaxed_run,
+                ..
+            } = poses;
+            for pose in [ready, ready_run, relaxed, relaxed_run] {
+                for pitch in looks {
+                    let held = carried_outside_looking(pose, (length, 1.0), [pitch, 0.0]);
+                    let least = stance.grip_ahead(0.0);
+                    let out = before_belly(held, [-long, -0.076], 0.0, least, 1.0);
+                    let (muzzle, aim) = held;
+                    let barrel = (aim - muzzle).normalize_or_zero();
+                    let top = (Vec3::Z - barrel * barrel.z).normalize_or_zero();
+                    let grip = muzzle + out - barrel * long - top * 0.076;
+                    if ahead(grip) < least.0 - 1e-4 {
+                        return Err(format!("a gun's grip {grip:.2}, {pitch} degrees down"));
+                    }
+                }
             }
         }
         // Turned a quarter left, ahead is the game's +Y.

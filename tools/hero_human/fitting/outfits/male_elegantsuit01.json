@@ -1,0 +1,19 @@
+{
+  "name": "male_elegantsuit01",
+  "label": "Suit with a tie",
+  "gender": "male",
+  "layer": "middle",
+  "slot": "whole body",
+  "source": "mpfb_user_data/clothes/male_elegantsuit01/male_elegantsuit01.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "suit",
+    "shirt",
+    "tie"
+  ],
+  "chest_fit": "natural",
+  "over": [
+    "male_shoes02"
+  ]
+}

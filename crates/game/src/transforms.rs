@@ -4,6 +4,8 @@
 use bevy::ecs::entity::EntityHashMap;
 use bevy::platform::collections::hash_map::Entry;
 use bevy::prelude::*;
+/// Named here for callers that do not build on Bevy themselves.
+pub use bevy::transform::components::Transform;
 
 pub trait Transforms {
     fn read(&self, entity: Entity) -> Option<&Transform>;

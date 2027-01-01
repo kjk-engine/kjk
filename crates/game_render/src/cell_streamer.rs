@@ -244,7 +244,12 @@ impl CellUploadQueue {
                 discarded_bytes = discarded_bytes.saturating_add(entry.bytes);
                 continue;
             }
-            shared.seed_handle(&entry.name, entry.variant, entry.frame, entry.handle.id());
+            shared.seed_handle(
+                (&entry.name, tex),
+                entry.variant,
+                entry.frame,
+                entry.handle.id(),
+            );
             adopted.push(entry);
         }
 
@@ -494,16 +499,10 @@ impl CellUploadQueue {
                     let frame_u16 = frame_step as u16;
                     let more_frames = frame_step < fb_count;
 
-                    let pkey = TexturePoolKey {
-                        name: name.to_ascii_lowercase(),
-                        provenance: prov.clone(),
-                        variant: 0,
-                        frame: frame_u16,
-                        builder: ImageBuilder::Material,
-                        blocks_on_gpu: cur_blocks,
-                        fitted_side: cur_side,
-                        clamp: tex.facts.clamp,
-                        aniso: cur_aniso,
+                    let Some(pkey) =
+                        (scene.images).pool_key(&name, tex, 0, frame_u16, ImageBuilder::Material)
+                    else {
+                        return UnitAction::Skip { more_frames: false };
                     };
 
                     if let Some((handle, bytes)) = pool.lookup(&pkey, images) {

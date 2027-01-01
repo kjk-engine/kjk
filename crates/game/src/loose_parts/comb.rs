@@ -7,23 +7,30 @@
 //! after Bevy propagates the transforms and draws each lock. A danglymesh
 //! gets its vertices in its node's space in its own sway slots, as the sway
 //! writes them (`dangly`), and the sway leaves it alone meanwhile. A skinned
-//! lock is replaced by a copy that gives each free vertex two slots, for
-//! its place in the world now and in the frame before and for its normal,
-//! as a robe's sheet does (`drape`). The shader skins its held vertices. A
-//! body whose locks are no longer stepped gets its meshes back.
+//! lock is replaced by a copy whose free vertices are skinned to its node
+//! and to one more joint for each point of its strands. Each frame moves
+//! only those joints, about ten for a ponytail, and the graphics card moves
+//! the vertices with the rest of the head. A body whose locks are no longer
+//! stepped gets its meshes back.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
 use bevy::camera::visibility::NoFrustumCulling;
 use bevy::mesh::VertexAttributeValues;
-use bevy::mesh::skinning::SkinnedMesh;
+use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::prelude::*;
+use loose::Tresses;
 use loose_wear::hair::Drawn;
 pub(crate) use loose_wear::hair::Hairdo;
 
 use super::Solving;
-use crate::dangly::{Dangly, NO_SLOT, SLOT, SwaySlots, SwaySpace};
+use crate::dangly::{Dangly, SwaySlots};
+
+/// A joint that carries hair as one point of its strand moves. It hangs on
+/// the node of its lock.
+#[derive(Component)]
+pub struct StrandJoint;
 
 /// How one lock's mesh is drawn now, and whether the comb turned its
 /// frustum culling off (`unculled`), which a release turns back on.
@@ -31,10 +38,11 @@ enum Held {
     /// The danglymesh's entity.
     Dangly { entity: Entity, unculled: bool },
     /// The skinned mesh entities (one, or a body/head split pair), each
-    /// entity's own mesh, whether it was unculled, and the shared copy's first slot.
+    /// with its own mesh and skin and whether it was unculled, and the
+    /// joints of the strands, each with its number among `Tress::moves`.
     Skinned {
-        entities: Vec<(Entity, Handle<Mesh>, bool)>,
-        first: u32,
+        entities: Vec<(Entity, Handle<Mesh>, SkinnedMesh, bool)>,
+        joints: Vec<(usize, Entity)>,
     },
 }
 
@@ -43,7 +51,6 @@ enum Held {
 struct Combed {
     held: Vec<Option<Held>>,
     was: Vec<Vec<Vec3>>,
-    now: Vec<(Vec3, Vec3)>,
     /// The body's tresses and its node entities, to notice a change of
     /// model or a body spawned again.
     tresses: usize,
@@ -53,23 +60,6 @@ struct Combed {
 #[derive(Resource, Default)]
 pub struct Combing {
     combed: HashMap<Entity, Combed>,
-}
-
-impl Combing {
-    /// Shifts cached previous Bevy-world vertex positions by `-shift_bevy` ONLY
-    /// for `Held::Skinned` locks (`SwaySpace::World`). `Held::Dangly` locks live
-    /// in mesh-local space and are NOT shifted (`B7`).
-    pub fn shift_origin(&mut self, shift_bevy: Vec3) {
-        for combed in self.combed.values_mut() {
-            for (held, was) in combed.held.iter().zip(&mut combed.was) {
-                if matches!(held, Some(Held::Skinned { .. })) {
-                    for p in was {
-                        *p -= shift_bevy;
-                    }
-                }
-            }
-        }
-    }
 }
 
 type Danglies<'w, 's> = Query<
@@ -89,24 +79,91 @@ type Skinned<'w, 's> = Query<
     (
         Entity,
         &'static Mesh3d,
+        &'static SkinnedMesh,
         &'static ChildOf,
         Has<NoFrustumCulling>,
     ),
-    With<SkinnedMesh>,
 >;
+
+/// The numbers of the joints at each vertex, and their weights.
+type Shares = (Vec<[u16; 4]>, Vec<[f32; 4]>);
+
+fn weights(mesh: &Mesh) -> Option<Shares> {
+    let joints = match mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX)? {
+        VertexAttributeValues::Uint16x4(joints) => joints.clone(),
+        _ => return None,
+    };
+    let weights = match mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)? {
+        VertexAttributeValues::Float32x4(weights) => weights.clone(),
+        _ => return None,
+    };
+    Some((joints, weights))
+}
+
+/// Skins the vertices of `mesh` that the strands of lock `index` carry to
+/// the joint `first`, which is the lock's node, and to the joints after it,
+/// one for each strand node in `used`. A vertex that two of the mesh's own
+/// joints hold keeps them, and only the two strongest strand nodes carry it,
+/// since a vertex has four joints.
+fn carry(
+    mesh: &mut Mesh,
+    (tresses, index, lock): (&Tresses, usize, &loose_wear::hair::Skinned),
+    (first, used): (usize, &[usize]),
+) -> Option<()> {
+    let (mut joints, mut shares) = weights(mesh)?;
+    let mut places = match mesh.attribute(Mesh::ATTRIBUTE_POSITION)? {
+        VertexAttributeValues::Float32x3(places) => places.clone(),
+        _ => return None,
+    };
+    for v in 0..lock.count {
+        let Some(carried) = tresses.carried(index, v) else {
+            continue;
+        };
+        let at = carried.map(|(node, _)| used.binary_search(&node).unwrap_or(0));
+        let [a, b, c] = at.map(|at| (first + 1 + at) as u16);
+        joints[v] = [first as u16, a, b, c];
+        let [a, b, c] = carried.map(|(_, share)| share);
+        shares[v] = [1.0 - a - b - c, a, b, c];
+        if let Some(&[one, two]) = lock.held.get(v).filter(|held| held[1].1 > 0.0) {
+            let free = a + b + c;
+            let mut nodes = [1, 2, 3].map(|k| (joints[v][k], shares[v][k]));
+            nodes.sort_unstable_by(|x, y| y.1.total_cmp(&x.1));
+            let whole = |sum: f32, of: f32| if sum > 0.0 { of / sum } else { 0.0 };
+            let (hold, pull) = (
+                whole(one.1 + two.1, 1.0 - free),
+                whole(nodes[0].1 + nodes[1].1, free),
+            );
+            joints[v] = [one.0, two.0, nodes[0].0, nodes[1].0];
+            shares[v] = [
+                one.1 * hold,
+                two.1 * hold,
+                nodes[0].1 * pull,
+                nodes[1].1 * pull,
+            ];
+        }
+        places[v] = lock.rest[v];
+    }
+    mesh.insert_attribute(
+        Mesh::ATTRIBUTE_JOINT_INDEX,
+        VertexAttributeValues::Uint16x4(joints),
+    );
+    mesh.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, shares);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, places);
+    Some(())
+}
 
 /// Each lock's mesh: the child of its mesh node with a `Dangly` of the
 /// lock's number of vertices, or the skinned child with that number, which
-/// is replaced by a copy with slots. `None` for a lock whose mesh is
-/// missing, or when the slots do not fit in the sway list.
+/// is replaced by a copy with the strands' joints. `None` for a lock whose
+/// mesh is missing.
 fn attach(
     (hairdo, nodes): (&Hairdo, &[Entity]),
     (danglies, skinned): (&mut Danglies, &Skinned),
-    (meshes, slots): (&mut Assets<Mesh>, &mut SwaySlots),
+    (meshes, binds): (&mut Assets<Mesh>, &mut Assets<SkinnedMeshInverseBindposes>),
     commands: &mut Commands,
 ) -> Vec<Option<Held>> {
-    (hairdo.locks.iter())
-        .map(|lock| {
+    (hairdo.locks.iter().enumerate())
+        .map(|(index, lock)| {
             let parent = *nodes.get(lock.mesh_node)?;
             match &lock.drawn {
                 Drawn::Dangly(count) => {
@@ -123,44 +180,59 @@ fn attach(
                         unculled: !culled_off,
                     })
                 }
-                Drawn::Skinned(count, free) => {
-                    let matching: Vec<(Entity, Handle<Mesh>, Mesh, bool)> = skinned
-                        .iter()
-                        .filter_map(|(entity, mesh, child_of, culled_off)| {
-                            if child_of.parent() != parent {
-                                return None;
-                            }
-                            let copy = meshes
-                                .get(&mesh.0)
-                                .filter(|m| m.count_vertices() == *count)
-                                .cloned()?;
-                            Some((entity, mesh.0.clone(), copy, culled_off))
-                        })
+                Drawn::Skinned(own) => {
+                    let head = *nodes.get(lock.node)?;
+                    let mut used: Vec<usize> = (0..own.count)
+                        .filter_map(|v| hairdo.tresses.carried(index, v))
+                        .flat_map(|carried| carried.map(|(node, _)| node))
                         .collect();
-                    if matching.is_empty() {
+                    used.sort_unstable();
+                    used.dedup();
+                    let mut joints: Vec<(usize, Entity)> = Vec::new();
+                    let mut entities = Vec::new();
+                    for (entity, mesh, skin, child_of, culled_off) in skinned.iter() {
+                        if child_of.parent() != parent {
+                            continue;
+                        }
+                        let copy =
+                            (meshes.get(&mesh.0)).filter(|m| m.count_vertices() == own.count);
+                        let (Some(mut copy), Some(bind)) =
+                            (copy.cloned(), binds.get(&skin.inverse_bindposes))
+                        else {
+                            continue;
+                        };
+                        let first = skin.joints.len();
+                        let of = (&*hairdo.tresses, index, own);
+                        if carry(&mut copy, of, (first, &used)).is_none() {
+                            continue;
+                        }
+                        let bind = (bind.iter().copied())
+                            .chain(std::iter::repeat_n(own.bind, 1 + used.len()))
+                            .collect::<Vec<Mat4>>();
+                        if joints.is_empty() {
+                            joints.extend(used.iter().map(|&node| {
+                                let joint = (StrandJoint, Transform::IDENTITY, ChildOf(head));
+                                (node, commands.spawn(joint).id())
+                            }));
+                        }
+                        let carried = SkinnedMesh {
+                            inverse_bindposes: binds.add(SkinnedMeshInverseBindposes::from(bind)),
+                            joints: (skin.joints.iter().copied())
+                                .chain([head])
+                                .chain(joints.iter().map(|&(_, joint)| joint))
+                                .collect(),
+                        };
+                        commands.entity(entity).try_insert((
+                            Mesh3d(meshes.add(copy)),
+                            carried,
+                            NoFrustumCulling,
+                        ));
+                        entities.push((entity, mesh.0.clone(), skin.clone(), !culled_off));
+                    }
+                    if entities.is_empty() {
                         return None;
                     }
-                    let wanted = 2 * free.len() as u32;
-                    let first = slots.take(wanted)?;
-                    let mut slot_of = vec![NO_SLOT; *count];
-                    for (k, &vertex) in free.iter().enumerate() {
-                        slot_of[vertex as usize] = first + 2 * k as u32;
-                    }
-                    let mut entities = Vec::with_capacity(matching.len());
-                    for (idx, (entity, own, mut copy, culled_off)) in
-                        matching.into_iter().enumerate()
-                    {
-                        copy.insert_attribute(SLOT, VertexAttributeValues::Uint32(slot_of.clone()));
-                        let handle = meshes.add(copy);
-                        if idx == 0 {
-                            slots.hold_run_with_space(handle.id(), first, wanted, SwaySpace::World);
-                        }
-                        commands
-                            .entity(entity)
-                            .try_insert((Mesh3d(handle), NoFrustumCulling));
-                        entities.push((entity, own, !culled_off));
-                    }
-                    Some(Held::Skinned { entities, first })
+                    Some(Held::Skinned { entities, joints })
                 }
             }
         })
@@ -178,9 +250,12 @@ fn release(combed: Combed, danglies: &mut Danglies, commands: &mut Commands) {
                     commands.entity(entity).try_remove::<NoFrustumCulling>();
                 }
             }
-            Held::Skinned { entities, .. } => {
-                for (entity, own, unculled) in entities {
-                    commands.entity(entity).try_insert(Mesh3d(own));
+            Held::Skinned { entities, joints } => {
+                for (_, joint) in joints {
+                    commands.entity(joint).try_despawn();
+                }
+                for (entity, own, skin, unculled) in entities {
+                    commands.entity(entity).try_insert((Mesh3d(own), skin));
                     if unculled {
                         commands.entity(entity).try_remove::<NoFrustumCulling>();
                     }
@@ -198,8 +273,10 @@ pub(crate) fn comb(
     solving: Res<Solving>,
     mut danglies: Danglies,
     skinned: Skinned,
-    globals: Query<&GlobalTransform>,
+    globals: Query<&GlobalTransform, Without<StrandJoint>>,
+    mut strands: Query<(&mut Transform, &mut GlobalTransform), With<StrandJoint>>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut binds: ResMut<Assets<SkinnedMeshInverseBindposes>>,
     mut slots: ResMut<SwaySlots>,
     mut commands: Commands,
 ) {
@@ -229,11 +306,10 @@ pub(crate) fn comb(
             held: attach(
                 (hairdo, nodes),
                 (&mut danglies, &skinned),
-                (&mut meshes, &mut slots),
+                (&mut meshes, &mut binds),
                 &mut commands,
             ),
             was: vec![Vec::new(); hairdo.locks.len()],
-            now: Vec::new(),
             tresses: Arc::as_ptr(&hairdo.tresses) as usize,
             nodes: nodes.as_ptr() as usize,
         });
@@ -244,48 +320,35 @@ pub(crate) fn comb(
             let Some(held) = held else {
                 continue;
             };
-            combed.now.clear();
-            let first = match (held, &lock.drawn) {
-                (Held::Dangly { entity, .. }, _) => {
-                    let Ok((_, dangly, ..)) = danglies.get(*entity) else {
+            let entity = match held {
+                Held::Dangly { entity, .. } => *entity,
+                Held::Skinned { joints, .. } => {
+                    let Some(head) = nodes.get(lock.node).and_then(|&n| globals.get(n).ok()) else {
                         continue;
                     };
-                    combed.now.extend_from_slice(drawn);
-                    dangly.slots().0
+                    for &(node, joint) in joints {
+                        if let Ok((mut local, mut global)) = strands.get_mut(joint) {
+                            let moved = tress.moves()[node];
+                            *local = GlobalTransform::from(moved).compute_transform();
+                            *global = GlobalTransform::from(head.affine() * moved);
+                        }
+                    }
+                    continue;
                 }
-                (Held::Skinned { first, .. }, Drawn::Skinned(_, free)) => {
-                    let Some(global) = nodes.get(lock.node).and_then(|&n| globals.get(n).ok())
-                    else {
-                        continue;
-                    };
-                    combed.now.extend(free.iter().map(|&v| {
-                        let (at, normal) = drawn[v as usize];
-                        (
-                            global.transform_point(at),
-                            (global.affine().transform_vector3(normal)).normalize_or_zero(),
-                        )
-                    }));
-                    *first
-                }
-                _ => continue,
             };
-            if was.len() != combed.now.len() || !moved {
+            let Ok((_, dangly, ..)) = danglies.get(entity) else {
+                continue;
+            };
+            if was.len() != drawn.len() || !moved {
                 was.clear();
-                was.extend(combed.now.iter().map(|&(at, _)| at));
+                was.extend(drawn.iter().map(|&(at, _)| at));
             }
-            match held {
-                Held::Dangly { .. } => slots.write(
-                    first,
-                    (combed.now.iter().zip(was.iter())).map(|(&(at, _), &was)| (at, was)),
-                ),
-                Held::Skinned { .. } => slots.write(
-                    first,
-                    (combed.now.iter().zip(was.iter()))
-                        .flat_map(|(&(at, normal), &was)| [(at, was), (normal, normal)]),
-                ),
-            }
+            slots.write(
+                dangly.slots().0,
+                (drawn.iter().zip(was.iter())).map(|(&(at, _), &was)| (at, was)),
+            );
             was.clear();
-            was.extend(combed.now.iter().map(|&(at, _)| at));
+            was.extend(drawn.iter().map(|&(at, _)| at));
         }
     }
 }

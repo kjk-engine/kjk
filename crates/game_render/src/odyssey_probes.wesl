@@ -89,7 +89,7 @@ fn probe_is_character(owner: u32) -> bool {
     if owner >= PROBE_SLOTS {
         return false;
     }
-    let kind = probe_list.entries[owner].light[5].w;
+    let kind = probe_list.entries[min(owner, PROBE_SLOTS - 1u)].light[5].w;
     return kind > 1.5 || kind < -0.5;
 }
 

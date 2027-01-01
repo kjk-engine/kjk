@@ -1,0 +1,14 @@
+{
+  "name": "male_shoes03",
+  "label": "Leather shoes with straps",
+  "gender": "male",
+  "layer": "middle",
+  "slot": "feet",
+  "source": "mpfb_user_data/clothes/shoes03/shoes03.mhclo",
+  "author": "Data Collection AB, Joel Palmius, Jonas Hauquier (MakeHuman)",
+  "licence": "CC0",
+  "tints": [
+    "leather"
+  ],
+  "chest_fit": "natural"
+}

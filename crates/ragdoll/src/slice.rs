@@ -5,9 +5,60 @@
 //!
 //! All plane and pose math runs in Game Z-up metres.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::Arc;
 
 use glam::{Mat3, Mat4, Vec2, Vec3};
+
+use crate::Group;
+use crate::enclosed::Points;
+use crate::outline::Outline;
+
+/// A quick hash for the small whole numbers that the tables of a cut have as
+/// keys. A cut looks up tens of thousands of them within one frame. The order
+/// of such a table is the same in every run, and so is the cut.
+#[derive(Default, Clone, Copy)]
+struct QuickHash(u64);
+
+impl Hasher for QuickHash {
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.write_u64(u64::from(byte));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u16(&mut self, value: u16) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.write_u64(u64::from(value));
+    }
+
+    fn write_i32(&mut self, value: i32) {
+        self.write_u64(u64::from(value.cast_unsigned()));
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.write_u64(value as u64);
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.0 = (self.0.rotate_left(23) ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+}
+
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<QuickHash>>;
 
 /// A 3D cut plane in Game Z-up metres. `normal` is unit length and points from
 /// `Side::Neg` (stays on the original root) toward `Side::Pos` (severs away).
@@ -136,6 +187,10 @@ pub struct SliceArgs<'a> {
     /// Optional Game Z-up world position of each bone slot (for nearest-bone
     /// fallback when a vertex's original weights all lie on the opposite side).
     pub slot_positions: &'a [Vec3],
+    /// How the bones belong together. A vertex whose own bones are all on the
+    /// other side binds to the nearest of its kin, and the place only decides
+    /// between equal ones. With `Kin::NONE` the place alone decides.
+    pub kin: &'a Kin,
     /// Optional physics island ID per bone slot on the `-` side (`0` if the bone
     /// has no `-`-side body, `1..` for each disconnected `-`-side island). When
     /// multiple `-` islands exist, each connected mesh component of `out.neg`,
@@ -269,6 +324,20 @@ pub fn node_drivers(
         .collect()
 }
 
+/// The island that moves the node `node` on `side`. A node that no body poses
+/// there hangs on the node above it. 0 when no node above it has a body either.
+pub fn moved_by(drivers: &[NodeDriver], parents: &[Option<usize>], node: usize, side: Side) -> u8 {
+    let mut at = Some(node);
+    for _ in 0..=parents.len() {
+        let Some(node) = at else { break };
+        match drivers.get(node).map_or(0, |driver| driver.island(side)) {
+            0 => at = parents.get(node).copied().flatten(),
+            island => return island,
+        }
+    }
+    0
+}
+
 /// The island number of a `-` body from `SliceResult::body_islands`: 1 for
 /// the main piece and 2 or more for each piece cut loose on `-`.
 #[inline]
@@ -345,6 +414,353 @@ pub fn skin_slots(drivers: &[NodeDriver], slots: &[SlotNode], hook: Option<usize
     out
 }
 
+/// The connected pieces that a cut through the whole body leaves of its skin,
+/// and the loose piece of the ragdoll that each one follows.
+///
+/// The ragdoll falls apart by its parts, and a cut can leave skin on a side
+/// where none of its bones has a body. Everything that still hangs together has
+/// to move as one, so the skin decides and not the nearest bone. Clothes and
+/// closed ends follow the skin below them.
+#[derive(Debug, Default)]
+pub struct SkinPieces([Vec<BoneSkin>; 2]);
+
+/// The skin of one node on one side: its points and the island of each.
+#[derive(Clone, Debug, Default)]
+struct BoneSkin {
+    points: Vec<(Vec3, u8)>,
+    /// Whether the points have more than one island.
+    is_mixed: bool,
+}
+
+impl BoneSkin {
+    /// How far the nearest point is from `at`, squared, and its island.
+    fn nearest(&self, at: Vec3) -> Option<(f32, u8)> {
+        (self.points.iter())
+            .map(|(point, island)| (point.distance_squared(at), *island))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    fn island(&self, at: Vec3) -> Option<u8> {
+        match self.is_mixed {
+            true => self.nearest(at).map(|(_, island)| island),
+            false => self.points.first().map(|(_, island)| *island),
+        }
+    }
+}
+
+/// The pieces of the whole skin `skin` of a body after a cut along `plane`, and
+/// `drivers` for the skin and the clothes. `nodes` has the node that moves each
+/// bone slot of the skin, and `bones` has the matrix and the place of each slot
+/// and how they belong together.
+///
+/// A cut through the shoulder can take the upper arm away and leave the forearm
+/// as a loose piece of the ragdoll, while the skin of the arm still hangs on the
+/// trunk below the armpit. Such a loose piece stays with the larger one that it
+/// hangs on: no skin follows its own bodies any more.
+pub fn skin_pieces(
+    skin: &MeshData,
+    bones: (&[Mat4], &[Vec3], &Kin),
+    plane: SlicePlane,
+    nodes: &[usize],
+    drivers: &[NodeDriver],
+) -> (Vec<NodeDriver>, SkinPieces) {
+    let (matrices, places, kin) = bones;
+    let mut out = drivers.to_vec();
+    let mut held = SkinPieces::default();
+    let mut posed: Vec<(Vec3, f32)> = Vec::new();
+    for side in [Side::Neg, Side::Pos] {
+        let mut islands: Vec<u8> = (nodes.iter())
+            .map(|&node| drivers.get(node).map_or(0, |driver| driver.island(side)))
+            .collect();
+        let mut present = islands.iter().filter(|&&island| island > 0);
+        let first = present.next();
+        if present.all(|island| Some(island) == first) {
+            continue;
+        }
+        if posed.is_empty() {
+            posed = (0..skin.positions.len())
+                .map(|at| {
+                    let rest = Vec3::from_array(skin.positions[at]);
+                    let at = blend_skin_pos(matrices, skin.joints[at], skin.weights[at], rest);
+                    let away = plane.signed_distance(at);
+                    (at, away)
+                })
+                .collect();
+        }
+        let is_there = |at: u32| (posed[at as usize].1 > 0.0) == (side == Side::Pos);
+        let mut pieces = Pieces::new(&islands);
+        let mut there: Vec<(u32, u32, f32)> = Vec::new();
+        for corners in skin.indices.as_chunks::<3>().0 {
+            let [a, b, c] = corners.map(|at| posed[at as usize].0);
+            let area = (b - a).cross(c - a).length() / 6.0;
+            let mut last = None;
+            let mut join = |pieces: &mut Pieces, point: u32| {
+                if let Some(last) = last.replace(point) {
+                    pieces.join([last, point, point]);
+                }
+            };
+            for n in 0..3 {
+                let (from, to) = (corners[n], corners[(n + 1) % 3]);
+                if is_there(from) {
+                    let point = pieces.point(posed[from as usize].0);
+                    there.push((from, point, area));
+                    join(&mut pieces, point);
+                }
+                // A thin strip hangs together only by the points of the cut.
+                if is_there(from) != is_there(to) {
+                    let [(from, before), (to, after)] = [from, to].map(|at| posed[at as usize]);
+                    let point = pieces.point(from.lerp(to, before / (before - after)));
+                    join(&mut pieces, point);
+                }
+            }
+        }
+        let bone = |at: u32| main_bone(skin.joints[at as usize], skin.weights[at as usize]);
+        for &(at, point, area) in &there {
+            let piece = pieces.piece(point);
+            pieces.middle[piece].0 += posed[at as usize].0;
+            pieces.middle[piece].1 += 1;
+            let Some(bone) = bone(at) else { continue };
+            match islands.get(usize::from(bone)) {
+                Some(&island) if island > 0 => pieces.weigh(piece, island, area),
+                _ => pieces.miss(piece, bone, area),
+            }
+        }
+        // The piece of skin that has most of each island decides.
+        let sizes: Vec<&[f32]> = pieces.scores.chunks(pieces.islands).collect();
+        let hangs = |island: u8| {
+            let own = usize::from(island);
+            (sizes.iter())
+                .max_by(|a, b| a[own].total_cmp(&b[own]))
+                .is_some_and(|piece| piece.iter().any(|&size| size > piece[own]))
+        };
+        let hanging: Vec<u8> = (1..pieces.islands as u8).filter(|&at| hangs(at)).collect();
+        for driver in &mut out {
+            let island = match side {
+                Side::Neg => &mut driver.neg,
+                Side::Pos => &mut driver.pos,
+            };
+            if hanging.contains(island) {
+                *island = 0;
+            }
+        }
+        for island in islands.iter_mut().filter(|own| hanging.contains(own)) {
+            *island = 0;
+        }
+        let settled: Vec<u8> = (pieces.scores.chunks(pieces.islands).enumerate())
+            .map(|(piece, sizes)| {
+                let own = (sizes.iter().enumerate())
+                    .filter(|(island, size)| **size > 0.0 && !hanging.contains(&(*island as u8)))
+                    .max_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(island, _)| island as u8);
+                let (sum, count) = pieces.middle[piece];
+                let middle = sum / count.max(1) as f32;
+                let lost = pieces.missed(piece);
+                own.or_else(|| {
+                    let is_there = |slot: u16| islands[usize::from(slot)] > 0;
+                    let bone = kin.nearest(lost, middle, places, &is_there)?;
+                    Some(islands[usize::from(bone)])
+                })
+                .unwrap_or(0)
+            })
+            .collect();
+        let bones = &mut held.0[usize::from(side == Side::Pos)];
+        bones.resize(drivers.len(), BoneSkin::default());
+        let mut known = vec![false; skin.positions.len()];
+        for &(at, point, _) in &there {
+            let node = bone(at).and_then(|bone| nodes.get(usize::from(bone)));
+            let Some(bone) = node.and_then(|&node| bones.get_mut(node)) else {
+                continue;
+            };
+            let island = settled[pieces.piece(point)];
+            if island > 0 && !std::mem::replace(&mut known[at as usize], true) {
+                bone.is_mixed |= bone.points.first().is_some_and(|(_, own)| *own != island);
+                bone.points.push((posed[at as usize].0, island));
+            }
+        }
+    }
+    (out, held)
+}
+
+/// How the bones of a skin belong together.
+///
+/// A slice of a thigh can lie on a side where the ragdoll has no thigh. The
+/// hand often hangs nearer to it than the joint of the hip does, but the slice
+/// belongs to the hip.
+#[derive(Clone, Debug, Default)]
+pub struct Kin {
+    /// How many steps along the skeleton lie between each two bones, row by row.
+    /// Bones that have nothing in common, such as the joints of a head model,
+    /// are 255 steps apart.
+    steps: Vec<u8>,
+    /// The arm or the leg that each bone moves with. The head counts as trunk.
+    limbs: Vec<Group>,
+    /// Whether each bone lies beyond the elbow or the knee.
+    is_outer: Vec<bool>,
+    /// The node of the body that moves each bone.
+    nodes: Vec<Option<usize>>,
+    /// The skin of the body, after a cut through all of it.
+    skin: Option<Arc<SkinPieces>>,
+}
+
+impl Kin {
+    /// Nothing is known about the bones.
+    pub const NONE: Self = Self {
+        steps: Vec::new(),
+        limbs: Vec::new(),
+        is_outer: Vec::new(),
+        nodes: Vec::new(),
+        skin: None,
+    };
+
+    /// `parents[i]` is the parent of node `i` of the body that `template` is the
+    /// ragdoll of.
+    pub fn of(slots: &[SlotNode], parents: &[Option<usize>], template: &crate::Template) -> Self {
+        let way_up = |slot: &SlotNode| -> Vec<usize> {
+            let mut way = Vec::new();
+            let mut at = match *slot {
+                SlotNode::Body(node) => Some(node),
+                SlotNode::Child => None,
+            };
+            while let Some(node) = at.filter(|_| way.len() < usize::from(u8::MAX) / 2) {
+                way.push(node);
+                at = parents.get(node).copied().flatten();
+            }
+            way
+        };
+        let ways: Vec<Vec<usize>> = slots.iter().map(way_up).collect();
+        let mut steps = Vec::with_capacity(slots.len() * slots.len());
+        for from in &ways {
+            for to in &ways {
+                let shared = (from.iter().rev().zip(to.iter().rev()))
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                steps.push(match shared {
+                    0 => u8::MAX,
+                    _ => (from.len() + to.len() - 2 * shared) as u8,
+                });
+            }
+        }
+        // The parts of the ragdoll on the way from each bone to the root.
+        let parts: Vec<Vec<Group>> = (ways.iter())
+            .map(|way| {
+                let part = |node: &usize| template.parts.iter().find(|part| part.node == *node);
+                way.iter().filter_map(part).map(|part| part.group).collect()
+            })
+            .collect();
+        let limb = |groups: &Vec<Group>| match groups.first() {
+            None | Some(Group::Head) => Group::Core,
+            Some(&group) => group,
+        };
+        let is_outer =
+            |groups: &Vec<Group>| limb(groups) != Group::Core && groups.get(1) == groups.first();
+        Self {
+            limbs: parts.iter().map(limb).collect(),
+            is_outer: parts.iter().map(is_outer).collect(),
+            nodes: (slots.iter())
+                .map(|slot| match *slot {
+                    SlotNode::Body(node) => Some(node),
+                    SlotNode::Child => None,
+                })
+                .collect(),
+            skin: None,
+            steps,
+        }
+    }
+
+    /// The same bones on a body whose skin a cut left in the pieces `skin`.
+    pub fn with_skin(self, skin: Option<&Arc<SkinPieces>>) -> Self {
+        Self {
+            skin: skin.cloned(),
+            ..self
+        }
+    }
+
+    /// How many steps along the skeleton lie between the bones `from` and `to`.
+    fn steps(&self, from: Option<u16>, to: usize) -> u8 {
+        let row = |from: u16| usize::from(from) * self.nodes.len();
+        (from
+            .and_then(|from| self.steps.get(row(from) + to))
+            .copied())
+        .unwrap_or(0)
+    }
+
+    /// The slot that `valid` accepts and that is the fewest bones away from the
+    /// bone `own`. Of equal ones it is the one nearest to `at`. `places` has the
+    /// place of each slot.
+    fn nearest(
+        &self,
+        own: Option<u16>,
+        at: Vec3,
+        places: &[Vec3],
+        valid: &dyn Fn(u16) -> bool,
+    ) -> Option<u16> {
+        (places.iter().enumerate())
+            .filter(|(slot, _)| valid(*slot as u16))
+            .map(|(slot, place)| {
+                let steps = self.steps(own, slot);
+                (steps, place.distance_squared(at), slot as u16)
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)))
+            .map(|(_, _, slot)| slot)
+    }
+
+    /// The island of the skin on `side` that is nearest to `at`, on the bone
+    /// `own` or on the nearest bones that have skin there. None when the pieces
+    /// of the skin are not known or do not matter.
+    pub fn skin_island(&self, side: Side, own: Option<u16>, at: Vec3) -> Option<u8> {
+        let bones = &self.skin.as_ref()?.0[usize::from(side == Side::Pos)];
+        let skin = |slot: usize| {
+            let bone = bones.get((*self.nodes.get(slot)?)?)?;
+            (!bone.points.is_empty()).then_some(bone)
+        };
+        let own = own.filter(|own| {
+            self.nodes
+                .get(usize::from(*own))
+                .is_some_and(Option::is_some)
+        })?;
+        if let Some(bone) = skin(usize::from(own)) {
+            return bone.island(at);
+        }
+        let near: Vec<(u8, &BoneSkin)> = (0..self.nodes.len())
+            .filter_map(|slot| Some((self.steps(Some(own), slot), skin(slot)?)))
+            .collect();
+        let fewest = near.iter().map(|(steps, _)| *steps).min()?;
+        (near.iter().filter(|(steps, _)| *steps == fewest))
+            .filter_map(|(_, bone)| bone.nearest(at))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, island)| island)
+    }
+
+    /// The arm or the leg that the bone `slot` moves with, or the trunk.
+    pub fn limb(&self, slot: u16) -> Group {
+        (self.limbs.get(usize::from(slot)).copied()).unwrap_or(Group::Core)
+    }
+
+    /// Whether a surface can reach from the bone `a` to the bone `b` without a
+    /// long stretch: both are on one arm or leg, or none of them lies beyond the
+    /// elbow or the knee.
+    pub fn is_beside(&self, a: u16, b: u16) -> bool {
+        self.limb(a) == self.limb(b) || self.outer_limb(a) == self.outer_limb(b)
+    }
+
+    /// The arm or the leg of a bone beyond the elbow or the knee. The skin of the
+    /// upper arm and the thigh runs on into the trunk, so they count as trunk.
+    fn outer_limb(&self, slot: u16) -> Group {
+        match self.is_outer.get(usize::from(slot)) {
+            Some(true) => self.limb(slot),
+            _ => Group::Core,
+        }
+    }
+}
+
+/// The bone with the most weight.
+pub fn main_bone(joints: [u16; 4], weights: [f32; 4]) -> Option<u16> {
+    (joints.into_iter().zip(weights))
+        .filter(|(_, weight)| *weight > 0.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(joint, _)| joint)
+}
+
 /// What a cut does to a rigid mesh hung on one body node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RigidCut {
@@ -390,6 +806,7 @@ pub fn settle_whole_side(data: &mut MeshData, side: Side, args: &SliceArgs<'_>) 
     let rules = SlotRules { args };
     let used = used_vertices(&data.indices, n_verts);
     let side = match weighted_sides(data, &used, rules) {
+        _ if rules.follows_skin() => side,
         (true, true) => side,
         (true, false) => Side::Neg,
         (false, true) => Side::Pos,
@@ -411,77 +828,40 @@ pub fn settle_whole_side(data: &mut MeshData, side: Side, args: &SliceArgs<'_>) 
         && data.indices.len() >= 3
     {
         let islands = rules.islands(side);
-        let mut spatial_id: HashMap<(i32, i32, i32), usize> = HashMap::new();
-        let mut parent: Vec<usize> = Vec::new();
-        let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
-            while parent[x] != x {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            x
-        };
+        let mut pieces = Pieces::new(islands);
         let mut posed_pos = vec![Vec3::ZERO; n_verts];
-        let mut v_node = vec![0usize; n_verts];
+        let mut points = vec![0u32; n_verts];
         for vi in (0..n_verts).filter(|&vi| used[vi]) {
-            let p = posed(data, vi);
-            posed_pos[vi] = p;
-            let key = (
-                (p.x * 500.0).round() as i32,
-                (p.y * 500.0).round() as i32,
-                (p.z * 500.0).round() as i32,
-            );
-            v_node[vi] = *spatial_id.entry(key).or_insert_with(|| {
-                let id = parent.len();
-                parent.push(id);
-                id
-            });
+            posed_pos[vi] = posed(data, vi);
+            points[vi] = pieces.point(posed_pos[vi]);
         }
         for tri in data.indices.as_chunks::<3>().0 {
-            if tri.iter().any(|&i| i as usize >= n_verts) {
-                continue;
-            }
-            let r0 = find(&mut parent, v_node[tri[0] as usize]);
-            let r1 = find(&mut parent, v_node[tri[1] as usize]);
-            let r2 = find(&mut parent, v_node[tri[2] as usize]);
-            if r1 != r0 {
-                parent[r1] = r0;
-            }
-            if r2 != r0 {
-                parent[r2] = r0;
+            if tri.iter().all(|&i| (i as usize) < n_verts) {
+                pieces.join(tri.map(|i| points[i as usize]));
             }
         }
-        let mut comp_scores: HashMap<usize, HashMap<u8, f32>> = HashMap::new();
-        let mut comp_cent: HashMap<usize, (Vec3, usize)> = HashMap::new();
         for vi in (0..n_verts).filter(|&vi| used[vi]) {
-            let r = find(&mut parent, v_node[vi]);
-            let scores = comp_scores.entry(r).or_default();
-            let c = comp_cent.entry(r).or_insert((Vec3::ZERO, 0));
-            c.0 += posed_pos[vi];
-            c.1 += 1;
+            let piece = pieces.piece(points[vi]);
+            pieces.middle[piece].0 += posed_pos[vi];
+            pieces.middle[piece].1 += 1;
+            let bone = main_bone(data.joints[vi], data.weights[vi]);
+            if let Some(island) = args.kin.skin_island(side, bone, posed_pos[vi]) {
+                pieces.weigh(piece, island, 1.0);
+                continue;
+            }
             for k in 0..4 {
-                let w = data.weights[vi][k];
-                let slot = data.joints[vi][k];
+                let (w, slot) = (data.weights[vi][k], data.joints[vi][k]);
                 if w > 0.0 && rules.on(slot, side) {
                     let isl = islands.get(usize::from(slot)).copied().unwrap_or(0);
-                    *scores.entry(isl).or_insert(0.0) += w;
+                    pieces.weigh(piece, isl, w);
+                } else if w > 0.0 {
+                    pieces.miss(piece, slot, w);
                 }
             }
         }
-        let mut comp_isl: HashMap<usize, u8> = HashMap::new();
-        for (&r, scores) in &comp_scores {
-            let chosen = scores
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
-                .map(|(&isl, _)| isl)
-                .unwrap_or_else(|| {
-                    let (sum_p, cnt) = comp_cent[&r];
-                    rules.nearest_island(side, sum_p / cnt.max(1) as f32, first_isl)
-                });
-            comp_isl.insert(r, chosen);
-        }
+        let settled = pieces.settle(rules, side, first_isl);
         for vi in (0..n_verts).filter(|&vi| used[vi]) {
-            let r = find(&mut parent, v_node[vi]);
-            vert_target_isl[vi] = comp_isl.get(&r).copied().unwrap_or(first_isl);
+            vert_target_isl[vi] = settled[pieces.piece(points[vi])];
         }
     }
 
@@ -494,7 +874,7 @@ pub fn settle_whole_side(data: &mut MeshData, side: Side, args: &SliceArgs<'_>) 
             data.weights[vi],
             wp,
             &|slot| rules.valid(slot, side, target_isl),
-            args.slot_positions,
+            args,
             fallbacks.of(target_isl),
         );
         if !changed {
@@ -558,6 +938,18 @@ impl SlotRules<'_, '_> {
         self.on(slot, side) && (isl == 0 || self.islands(side).get(usize::from(slot)) == Some(&isl))
     }
 
+    /// Whether the plane alone divides the mesh. The cut left the skin of the body
+    /// in known pieces, and each point of clothes on that body follows the piece
+    /// next to it, also where none of its own bones is on that side.
+    fn follows_skin(&self) -> bool {
+        let kin = self.args.kin;
+        let is_posed = |side| (0..self.slot_count()).any(|slot| self.on(slot as u16, side));
+        kin.skin.is_some()
+            && kin.nodes.iter().any(Option::is_some)
+            && is_posed(Side::Neg)
+            && is_posed(Side::Pos)
+    }
+
     fn slot_count(&self) -> usize {
         self.args
             .skin_matrices
@@ -583,22 +975,25 @@ impl SlotRules<'_, '_> {
         None
     }
 
-    /// The island of the posed slot on `side` nearest to `at`, or `default`.
-    fn nearest_island(&self, side: Side, at: Vec3, default: u8) -> u8 {
-        let islands = self.islands(side);
-        let mut best = default;
-        let mut best_d2 = f32::MAX;
-        for (slot, &pos) in self.args.slot_positions.iter().enumerate() {
-            let isl = islands.get(slot).copied().unwrap_or(0);
-            if isl > 0 && self.on(slot as u16, side) {
-                let d2 = pos.distance_squared(at);
-                if d2 < best_d2 {
-                    best_d2 = d2;
-                    best = isl;
-                }
-            }
+    /// The island of the posed slots of `side`, when they have the same one. 0
+    /// when there is no such slot or no table.
+    fn only_island(&self, side: Side) -> u8 {
+        (self.islands(side).iter().enumerate())
+            .find(|&(slot, &isl)| isl > 0 && self.on(slot as u16, side))
+            .map_or(0, |(_, &isl)| isl)
+    }
+
+    /// The island of the skin at the place `at` on the bone `own`. When the skin
+    /// is not known, it is the island of the posed slot on `side` that
+    /// `nearest_valid_slot` finds, or `default` when there is none.
+    fn nearest_island(&self, side: Side, own: Option<u16>, at: Vec3, default: u8) -> u8 {
+        if let Some(island) = self.args.kin.skin_island(side, own, at) {
+            return island;
         }
-        best
+        let islands = self.islands(side);
+        let island = |slot: u16| islands.get(usize::from(slot)).copied().unwrap_or(0);
+        let valid = |slot: u16| island(slot) > 0 && self.on(slot, side);
+        nearest_valid_slot(own, at, &valid, self.args, None).map_or(default, island)
     }
 }
 
@@ -646,6 +1041,117 @@ impl SideFallbacks {
     }
 }
 
+/// The connected pieces of a mesh, and how much of the weights of each piece
+/// lies on each island of one side. Points closer than 2 mm count as one
+/// point, so a seam of the texture does not part a piece.
+struct Pieces {
+    /// The point of the grid that each place has.
+    grid: HashMap<(i32, i32, i32), u32>,
+    /// The next point on the way to the first point of the piece.
+    parent: Vec<u32>,
+    /// The number of the piece that each first point begins, or `u32::MAX`.
+    number: Vec<u32>,
+    /// For each piece and each island, the sum of the weights.
+    scores: Vec<f32>,
+    /// For each piece, the sum of its points and their count.
+    middle: Vec<(Vec3, usize)>,
+    /// How much each bone that is not on the side weighs in each piece.
+    missing: HashMap<(usize, u16), f32>,
+    /// How many islands the side has, and one more for the number 0.
+    islands: usize,
+}
+
+impl Pieces {
+    fn new(islands: &[u8]) -> Self {
+        Self {
+            grid: HashMap::default(),
+            parent: Vec::new(),
+            number: Vec::new(),
+            scores: Vec::new(),
+            middle: Vec::new(),
+            missing: HashMap::default(),
+            islands: 1 + usize::from(islands.iter().copied().max().unwrap_or(0)),
+        }
+    }
+
+    /// The point of the grid at the place `at`.
+    fn point(&mut self, at: Vec3) -> u32 {
+        let key = (at * 500.0).round().as_ivec3();
+        *(self.grid.entry((key.x, key.y, key.z))).or_insert_with(|| {
+            let point = self.parent.len() as u32;
+            self.parent.push(point);
+            point
+        })
+    }
+
+    /// The first point of the piece that `point` belongs to.
+    fn first(&mut self, mut point: u32) -> u32 {
+        while self.parent[point as usize] != point {
+            let next = self.parent[point as usize];
+            self.parent[point as usize] = self.parent[next as usize];
+            point = self.parent[point as usize];
+        }
+        point
+    }
+
+    /// Joins the pieces of the three corners of a triangle.
+    fn join(&mut self, corners: [u32; 3]) {
+        let [a, b, c] = corners.map(|corner| self.first(corner));
+        self.parent[b as usize] = a;
+        self.parent[c as usize] = a;
+    }
+
+    /// The number of the piece of `point`. All triangles have to be joined.
+    fn piece(&mut self, point: u32) -> usize {
+        let first = self.first(point) as usize;
+        self.number.resize(self.parent.len(), u32::MAX);
+        if self.number[first] == u32::MAX {
+            self.number[first] = self.middle.len() as u32;
+            self.middle.push((Vec3::ZERO, 0));
+            self.scores.resize(self.scores.len() + self.islands, 0.0);
+        }
+        self.number[first] as usize
+    }
+
+    fn weigh(&mut self, piece: usize, island: u8, weight: f32) {
+        self.scores[piece * self.islands + usize::from(island)] += weight;
+    }
+
+    /// Counts a weight on a bone that is not on the side.
+    fn miss(&mut self, piece: usize, slot: u16, weight: f32) {
+        *self.missing.entry((piece, slot)).or_insert(0.0) += weight;
+    }
+
+    /// The bone with the most weight in a piece that has none on the side.
+    fn missed(&self, piece: usize) -> Option<u16> {
+        (self.missing.iter())
+            .filter(|((own, _), _)| *own == piece)
+            .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.1.cmp(&a.0.1)))
+            .map(|((_, slot), _)| *slot)
+    }
+
+    /// The island of each piece: the one with most of its weights, or the
+    /// nearest one when no weight counts.
+    fn settle(&self, rules: SlotRules<'_, '_>, side: Side, first_isl: u8) -> Vec<u8> {
+        (self.scores.chunks(self.islands))
+            .zip(&self.middle)
+            .enumerate()
+            .map(|(piece, (scores, &(sum, count)))| {
+                (scores.iter().enumerate())
+                    .filter(|(_, score)| **score > 0.0)
+                    .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(&a.0)))
+                    .map_or_else(
+                        || {
+                            let middle = sum / count.max(1) as f32;
+                            rules.nearest_island(side, self.missed(piece), middle, first_isl)
+                        },
+                        |(island, _)| island as u8,
+                    )
+            })
+            .collect()
+    }
+}
+
 /// Marks the vertices that some whole triangle of `indices` uses.
 fn used_vertices(indices: &[u32], n_verts: usize) -> Vec<bool> {
     let mut used = vec![false; n_verts];
@@ -680,10 +1186,213 @@ fn weighted_sides(mesh: &MeshData, used: &[bool], rules: SlotRules<'_, '_>) -> (
     (any_on(Side::Neg), any_on(Side::Pos))
 }
 
+/// The share of its weights that a point needs on the bones of a limb to go
+/// with it in a cut of that limb alone (`SliceArgs::allow_pos_slots`). Right at
+/// the plane a small share is enough, so the plane alone draws the line of the
+/// cut there, also in the cloth and skin next to a joint. `SCOPE_FAR_M` metres
+/// past the plane and farther, half of the weights have to be on the limb.
+const SCOPE_AT_PLANE: f32 = 0.1;
+const SCOPE_FAR: f32 = 0.5;
+const SCOPE_FAR_M: f32 = 0.08;
+
+/// How many metres of skin or cloth one whole share of the weights stands for.
+/// Near a joint the share goes from 0 to 1 over about this length.
+const SCOPE_METRES: f32 = 0.12;
+
+/// Whether a point goes with the limb in a cut of that limb alone. `share` is
+/// the share of its weights on the bones of the limb, and `past` is how far it
+/// lies past the plane, in metres. The point goes with the limb where the
+/// result is 0 or more. The result changes evenly from point to point, so the
+/// line where it is 0 is smooth.
+#[inline]
+pub fn scope_of(share: f32, past: f32) -> f32 {
+    let far = (past / SCOPE_FAR_M).clamp(0.0, 1.0);
+    share - (SCOPE_AT_PLANE + (SCOPE_FAR - SCOPE_AT_PLANE) * far)
+}
+
+/// The two bounds of the piece that a cut takes away, for each point of a
+/// mesh. A point goes with the piece where both are 0 or more.
+#[derive(Default)]
+struct Bounds {
+    /// How far the point lies past the plane, in metres.
+    plane: Vec<f32>,
+    /// `scope_of` of the point. Empty when the cut goes through the whole body.
+    scope: Vec<f32>,
+    /// The share of the weights on the bones of the limb, or empty.
+    share: Vec<f32>,
+}
+
+impl Bounds {
+    /// Where the edge from the point `from` of the piece to the point `to`
+    /// outside of it leaves the piece: 0 at `from` and 1 at `to`.
+    fn exit(&self, from: usize, to: usize) -> f32 {
+        [&self.plane, &self.scope]
+            .into_iter()
+            .filter_map(|bound| Some((*bound.get(from)?, *bound.get(to)?)))
+            .map(|(inside, outside)| exit_of(inside, outside))
+            .fold(1.0, f32::min)
+    }
+}
+
+/// Where an edge leaves a bound whose value is `inside` at its first end, which
+/// is 0 or more, and `outside` at its second: 0 at the first end, 1 at the
+/// second, and 1 when the second end keeps the bound too.
+#[inline]
+fn exit_of(inside: f32, outside: f32) -> f32 {
+    match outside < 0.0 {
+        true => (inside / (inside - outside)).clamp(0.0, 1.0),
+        false => 1.0,
+    }
+}
+
+/// An edge of a posed mesh between a point that belongs to a limb and a point
+/// that belongs to the rest of the body. Each end has its place and the share
+/// of its weights on the bones of the limb.
+#[derive(Clone, Copy, Debug)]
+pub struct LimbEdge([(Vec3, f32); 2]);
+
+/// How far the end of a limb may leave the plane of its cut and still count as
+/// flat, in metres.
+const FLAT_END_M: f32 = 0.001;
+
+impl LimbEdge {
+    /// Whether the cut of the limb alone leaves `plane` on this edge.
+    fn leaves(&self, plane: SlicePlane) -> bool {
+        let past = self.0.map(|(at, _)| plane.signed_distance(at));
+        if past[0].max(past[1]) <= FLAT_END_M {
+            return false;
+        }
+        let scope = [0, 1].map(|end| scope_of(self.0[end].1, past[end]));
+        [(0, 1), (1, 0)].into_iter().any(|(from, to)| {
+            past[from] >= 0.0 && scope[from] >= 0.0 && scope[to] < 0.0 && {
+                let along = exit_of(past[from], past[to]).min(exit_of(scope[from], scope[to]));
+                past[from] + (past[to] - past[from]) * along > FLAT_END_M
+            }
+        })
+    }
+}
+
+/// The edges of a skinned mesh where it stops belonging to a limb. `limb` says
+/// for each bone slot whether the bone belongs to the limb. Edges between two
+/// points of `open_verts` are left out, because a cut closes no single cloth.
+pub fn limb_edges(
+    mesh: &MeshData,
+    skin_matrices: &[Mat4],
+    limb: &[bool],
+    open_verts: Option<&[bool]>,
+) -> Vec<LimbEdge> {
+    if !mesh.is_skinned() {
+        return Vec::new();
+    }
+    let shares: Vec<f32> = (mesh.joints.iter().zip(&mesh.weights))
+        .map(|(joints, weights)| {
+            let (mut on_limb, mut all) = (0.0, 0.0);
+            for (joint, weight) in joints.iter().zip(weights).filter(|(_, w)| **w > 0.0) {
+                all += weight;
+                if limb.get(usize::from(*joint)).copied().unwrap_or(false) {
+                    on_limb += weight;
+                }
+            }
+            if all > 0.0 { on_limb / all } else { 0.0 }
+        })
+        .collect();
+    let is_open = |at: u32| open_verts.is_some_and(|open| open.get(at as usize) == Some(&true));
+    let mut edges: Vec<(u32, u32)> = Vec::new();
+    for &[a, b, c] in mesh.indices.as_chunks::<3>().0 {
+        for (from, to) in [(a, b), (b, c), (c, a)] {
+            let (Some(first), Some(second)) = (shares.get(from as usize), shares.get(to as usize))
+            else {
+                continue;
+            };
+            if first.max(*second) >= SCOPE_AT_PLANE
+                && first.min(*second) < SCOPE_FAR
+                && !(is_open(from) && is_open(to))
+            {
+                edges.push((from.min(to), from.max(to)));
+            }
+        }
+    }
+    edges.sort_unstable();
+    edges.dedup();
+    let end = |at: u32| {
+        let at = at as usize;
+        let rest = Vec3::from_array(mesh.positions[at]);
+        let place = blend_skin_pos(skin_matrices, mesh.joints[at], mesh.weights[at], rest);
+        (place, shares[at])
+    };
+    (edges.into_iter())
+        .map(|(from, to)| LimbEdge([end(from), end(to)]))
+        .collect()
+}
+
+/// A bone of a limb: the joint it starts at, its direction and its length.
+#[derive(Clone, Copy, Debug)]
+pub struct LimbBone {
+    pub joint: Vec3,
+    pub along: Vec3,
+    pub length: f32,
+}
+
+/// How far a cut may move down the bone to find a flat end, in metres and as a
+/// share of the bone from its joint, and how far apart the tried places are.
+const MOVE_MOST_M: f32 = 0.12;
+const MOVE_MOST_SHARE: f32 = 0.8;
+const MOVE_STEP_M: f32 = 0.01;
+
+/// The plane nearest to `plane` that goes through the limb alone.
+///
+/// A plane that crosses the armpit or the crotch also crosses the trunk. A cut
+/// of the limb alone then has to leave the plane where the trunk begins, and
+/// its end is bent. This function moves the plane down the bone and turns it
+/// toward a right angle to the bone, as little as it can, until the end is flat.
+/// `layers` has the `limb_edges` of each mesh that the cut goes through. When no
+/// plane gives all of them a flat end, the plane with the most flat ends wins.
+pub fn plane_through_limb(
+    plane: SlicePlane,
+    bone: LimbBone,
+    layers: &[Vec<LimbEdge>],
+) -> SlicePlane {
+    let bent = |plane: SlicePlane| {
+        (layers.iter())
+            .filter(|edges| edges.iter().any(|edge| edge.leaves(plane)))
+            .count()
+    };
+    let mut best = (bent(plane), plane);
+    if best.0 == 0 {
+        return plane;
+    }
+    let start = (plane.point - bone.joint).dot(bone.along);
+    let most = (bone.length * MOVE_MOST_SHARE - start).min(MOVE_MOST_M);
+    let steps = (most / MOVE_STEP_M).floor().max(0.0) as usize;
+    let mut tries: Vec<(f32, SlicePlane)> = Vec::new();
+    for turn in [0.0, 0.25, 0.5, 0.75, 1.0] {
+        let normal = plane.normal.lerp(bone.along, turn).normalize_or_zero();
+        for step in 0..=steps {
+            let moved = step as f32 * MOVE_STEP_M;
+            // A turn by 10 degrees counts as much as a move by 1 cm.
+            let cost = moved * 100.0 + plane.normal.angle_between(normal).to_degrees() * 0.1;
+            let point = plane.point + bone.along * moved;
+            tries.push((cost, SlicePlane::new(point, normal)));
+        }
+    }
+    tries.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for (_, tried) in tries {
+        let count = bent(tried);
+        if count < best.0 {
+            best = (count, tried);
+        }
+        if count == 0 {
+            break;
+        }
+    }
+    best.1
+}
+
 const PLANE_EPS: f32 = 1.0e-5;
 const WELD_SCALE: f32 = 2000.0; // 0.5 mm spatial weld grid
 const MAX_BRIDGE_GAP: f32 = 0.022; // 2.2 cm KOTOR seam bridge tolerance
 const MIN_LOOP_AREA: f32 = 1.5e-4; // 1.5 cm^2 minimum cappable cross-section
+const MIN_GARMENT_AREA: f32 = 1.0e-5; // 0.1 cm^2, for a strap or a buckle beside a limb
 const COLLAR_PUSH_M: f32 = 0.0016; // 1.6 mm outward push against Z-fighting
 /// A cap vertex whose rim distance (the cap colour's red) is below this lies
 /// on the cut's seam with the body and stays on the cut plane.
@@ -702,6 +1411,8 @@ struct CutVert {
     color: [f32; 4],
     joints: [u16; 4],
     weights: [f32; 4],
+    /// The point of the whole mesh that lies next to it.
+    near: u32,
 }
 
 /// An oriented cut-plane segment `(a -> b)` in CCW order as seen from `+normal`
@@ -710,6 +1421,73 @@ struct CutVert {
 struct CutSeg {
     a: usize,
     b: usize,
+}
+
+/// The edge that a cut leaves on one garment, before it is closed
+/// (`close_garments`).
+#[derive(Default)]
+pub struct Rim {
+    verts: Vec<CutVert>,
+    segs: Vec<CutSeg>,
+    /// The island of each point on the `-` and on the `+` side.
+    islands: [Vec<u8>; 2],
+}
+
+impl Rim {
+    /// Gives the points the bone slots of another model. `slots_of` has the slots
+    /// that follow a bone there, with the share of each one. A weight on a bone
+    /// without a slot is left out.
+    pub fn rebind(&mut self, slots_of: &dyn Fn(u16) -> Vec<(u16, f32)>) {
+        let mut known: HashMap<u16, Vec<(u16, f32)>> = HashMap::default();
+        for vert in &mut self.verts {
+            let mut all: Vec<(u16, f32)> = Vec::new();
+            for (joint, weight) in vert.joints.into_iter().zip(vert.weights) {
+                if weight <= 0.0 {
+                    continue;
+                }
+                for &(slot, share) in &*known.entry(joint).or_insert_with(|| slots_of(joint)) {
+                    match all.iter_mut().find(|(own, _)| *own == slot) {
+                        Some((_, own)) => *own += weight * share,
+                        None => all.push((slot, weight * share)),
+                    }
+                }
+            }
+            (vert.joints, vert.weights) = top4_normalized(&mut all, None);
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        let first = self.verts.len();
+        self.segs.extend(other.segs.iter().map(|seg| CutSeg {
+            a: first + seg.a,
+            b: first + seg.b,
+        }));
+        self.verts.extend(other.verts);
+        for (own, other) in self.islands.iter_mut().zip(other.islands) {
+            own.extend(other);
+        }
+    }
+
+    /// Where each point lies in `plane`, as in `CapMesh::uvs`, and the number of
+    /// the point of the whole mesh next to it.
+    pub fn points(&self, plane: SlicePlane) -> impl Iterator<Item = (Vec2, u32)> + '_ {
+        let (u_axis, v_axis) = plane.basis();
+        self.verts.iter().map(move |vert| {
+            let from = vert.world_pos - plane.point;
+            (Vec2::new(from.dot(u_axis), from.dot(v_axis)), vert.near)
+        })
+    }
+}
+
+/// What `slice` does with the edge that the cut leaves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    /// Closes it. A hole in the mesh stays a hole in the end.
+    Closed,
+    /// Closes it, and the holes inside of it too.
+    Covered,
+    /// Leaves it open and gives it back.
+    Open,
 }
 
 #[inline]
@@ -825,27 +1603,18 @@ fn slot_allowed(slot: u16, side: Side, slot_side: &dyn Fn(u16) -> Option<Side>) 
     }
 }
 
-/// The slot nearest to `world_pos` that `valid` accepts, or `fallback` when
-/// no slot position is known or no slot is accepted.
+/// The slot that `valid` accepts and that is the fewest bones away from the bone
+/// `own` (`SliceArgs::kin`). Of equal ones it is the one nearest to
+/// `world_pos`. It is `fallback` when no slot position is known or no slot is
+/// accepted.
 fn nearest_valid_slot(
+    own: Option<u16>,
     world_pos: Vec3,
     valid: &dyn Fn(u16) -> bool,
-    slot_positions: &[Vec3],
+    args: &SliceArgs<'_>,
     fallback: Option<u16>,
 ) -> Option<u16> {
-    let mut best = None;
-    let mut best_d2 = f32::MAX;
-    for (j, &pos) in slot_positions.iter().enumerate() {
-        let slot = j as u16;
-        if valid(slot) {
-            let d2 = pos.distance_squared(world_pos);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best = Some(slot);
-            }
-        }
-    }
-    best.or(fallback)
+    (args.kin.nearest(own, world_pos, args.slot_positions, valid)).or(fallback)
 }
 
 /// Drops every weight on a slot that `valid` rejects and renormalizes the
@@ -856,7 +1625,7 @@ fn filter_skin_for_side(
     weights: [f32; 4],
     world_pos: Vec3,
     valid: &dyn Fn(u16) -> bool,
-    slot_positions: &[Vec3],
+    args: &SliceArgs<'_>,
     fallback: Option<u16>,
 ) -> ([u16; 4], [f32; 4], bool) {
     let mut out_w = weights;
@@ -889,7 +1658,8 @@ fn filter_skin_for_side(
         }
         return (comp_j, comp_w, true);
     }
-    match nearest_valid_slot(world_pos, valid, slot_positions, fallback) {
+    let own = main_bone(joints, weights);
+    match nearest_valid_slot(own, world_pos, valid, args, fallback) {
         Some(pick) => ([pick, 0, 0, 0], [1.0, 0.0, 0.0, 0.0], true),
         None => (joints, weights, false),
     }
@@ -985,9 +1755,103 @@ fn lerp4(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
 /// Slices a skinned or rigid mesh along `args.plane`, emitting `-` and `+`
 /// meshes, watertight caps (unless `open_sheet`), and exterior scorch collars.
 pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
+    slice(mesh, args, true, Ends::Closed).0
+}
+
+/// Slices a garment that a limb goes through, as `slice_mesh` does. The limb
+/// fills what the inner side of the garment leaves open, for example inside a
+/// hem that is folded in, so the ends of the garment have no holes.
+pub fn slice_garment(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
+    slice(mesh, args, true, Ends::Covered).0
+}
+
+/// Slices one mesh of an outfit and leaves its ends open. The outline of a
+/// sleeve can run through several meshes, so no single mesh has the whole of
+/// it. `close_garments` closes the ends of all of them together.
+pub fn slice_open_garment(mesh: &MeshData, args: &SliceArgs<'_>) -> (SliceOutput, Rim) {
+    slice(mesh, args, true, Ends::Open)
+}
+
+/// The two closed ends of a limb's clothes, on the `-` and on the `+` side.
+/// `rims` has the edges of all meshes of the outfit. `args` belongs to the
+/// model that moves the ends, and `Rim::rebind` gave the edges its bone slots.
+/// The ends have no holes, as those of `slice_garment`.
+///
+/// `skin` has the edge of the limb itself, when it is known. Where the clothes
+/// leave a wide opening, such as a collar, the skin inside of it closes the
+/// outline.
+pub fn close_garments(rims: Vec<Rim>, skin: Option<Rim>, args: &SliceArgs<'_>) -> [CapMesh; 2] {
+    let mut all = Rim::default();
+    for rim in rims {
+        all.add(rim);
+    }
+    let clothes = all.segs.len();
+    if let Some(skin) = skin {
+        all.add(skin);
+    }
+    let [mut neg_cap, mut pos_cap] = [CapMesh::default(), CapMesh::default()];
+    if clothes == 0 || args.plane.normal.length_squared() < 0.5 {
+        return [neg_cap, pos_cap];
+    }
+    let rules = SlotRules { args };
+    for (side, islands) in [Side::Neg, Side::Pos].into_iter().zip(&mut all.islands) {
+        let Some(first) = rules.multi_island(side) else {
+            continue;
+        };
+        for (vert, island) in all.verts.iter().zip(islands).filter(|(_, own)| **own == 0) {
+            let bone = main_bone(vert.joints, vert.weights);
+            *island = rules.nearest_island(side, bone, vert.world_pos, first);
+        }
+    }
+    let inverse: Vec<Mat4> = args.skin_matrices.iter().map(inverse_of).collect();
+    let (u_axis, v_axis) = args.plane.basis();
+    let project = |at: Vec3| {
+        let from = at - args.plane.point;
+        Vec2::new(from.dot(u_axis), from.dot(v_axis))
+    };
+    build_caps(
+        rules,
+        (
+            &SideFallbacks::new(rules, Side::Neg),
+            &SideFallbacks::new(rules, Side::Pos),
+        ),
+        &inverse,
+        true,
+        (u_axis, v_axis),
+        &all.verts,
+        &all.segs,
+        &project,
+        (&all.islands[0], &all.islands[1]),
+        (&mut neg_cap, &mut pos_cap),
+        Some(clothes),
+    );
+    [neg_cap, pos_cap]
+}
+
+/// The inverse of a skin matrix, or no change for a matrix without one.
+fn inverse_of(matrix: &Mat4) -> Mat4 {
+    match matrix.determinant().abs() > 1.0e-8 {
+        true => matrix.inverse(),
+        false => Mat4::IDENTITY,
+    }
+}
+
+/// The closed ends and the bands around them that `slice_mesh` would make,
+/// without the two halves of the mesh.
+/// The edge of the cut is for `close_garments`.
+pub fn slice_ends(mesh: &MeshData, args: &SliceArgs<'_>) -> (SliceOutput, Rim) {
+    slice(mesh, args, false, Ends::Closed)
+}
+
+fn slice(
+    mesh: &MeshData,
+    args: &SliceArgs<'_>,
+    wants_halves: bool,
+    ends: Ends,
+) -> (SliceOutput, Rim) {
     let n_verts = mesh.positions.len();
     if n_verts == 0 || mesh.indices.len() < 3 || args.plane.normal.length_squared() < 0.5 {
-        return SliceOutput::default();
+        return Default::default();
     }
     let skinned = mesh.is_skinned();
     let has_normals = mesh.normals.len() == n_verts;
@@ -996,16 +1860,20 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     let has_colors = mesh.colors.len() == n_verts;
 
     let rules = SlotRules { args };
-    let whole = |side: Side| SliceOutput {
-        straddled: false,
-        whole_side: Some(side),
-        ..SliceOutput::default()
+    let whole = |side: Side| {
+        let out = SliceOutput {
+            straddled: false,
+            whole_side: Some(side),
+            ..SliceOutput::default()
+        };
+        (out, Rim::default())
     };
     // Only vertices that some triangle uses decide where the mesh goes. A mesh
     // puts geometry only on a side where a bone its used vertices weight is
     // posed, and stays whole on `-` when no such bone is posed on either side.
+    // Clothes are divided like the skin inside of them instead.
     let used = used_vertices(&mesh.indices, n_verts);
-    if skinned {
+    if skinned && !rules.follows_skin() {
         match weighted_sides(mesh, &used, rules) {
             (true, true) => {}
             (false, true) => return whole(Side::Pos),
@@ -1020,8 +1888,10 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         .unwrap_or(Mat4::IDENTITY);
     let rigid_rot = Mat3::from_mat4(rigid_mat);
 
+    let scoped = skinned && args.allow_pos_slots.is_some();
     let mut posed_pos = Vec::with_capacity(n_verts);
     let mut dist = Vec::with_capacity(n_verts);
+    let mut bounds = Bounds::default();
     let mut any_neg = false;
     let mut any_pos = false;
 
@@ -1031,6 +1901,11 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         if !is_used {
             posed_pos.push(Vec3::ZERO);
             dist.push(0.0);
+            if scoped {
+                bounds.plane.push(0.0);
+                bounds.scope.push(0.0);
+                bounds.share.push(0.0);
+            }
             continue;
         }
         let p0 = Vec3::from_array(mesh.positions[v]);
@@ -1057,17 +1932,28 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                     }
                 }
             }
-            if w_total <= 0.0 || w_allow < 0.5 * w_total {
-                // Out-of-scope body part (torso / robe skirt / non-target limb):
-                // keep strictly on `Side::Neg` without distorting true negative
-                // seam distances.
-                d = d.min(-1.0e-4);
-            } else if all_pure_pos {
+            let share = if w_total > 0.0 {
+                w_allow / w_total
+            } else {
+                0.0
+            };
+            if d.abs() < PLANE_EPS {
+                d = 0.0;
+            }
+            let mut scope = scope_of(share, d);
+            if scope >= 0.0 && all_pure_pos {
                 // Wholly severed distal child bone (e.g. bent forearm/hand or
                 // shin/foot hanging off a cut parent): keep intact on `Side::Pos`.
                 d = d.max(1.0e-4);
-            } else if d.abs() < PLANE_EPS {
-                d = 0.0;
+                scope = 1.0;
+            }
+            bounds.plane.push(d);
+            bounds.scope.push(scope);
+            bounds.share.push(share);
+            if scope < 0.0 {
+                // Out-of-scope body part (torso / robe skirt / non-target limb):
+                // keep strictly on `Side::Neg`. `bounds` has its true distance.
+                d = d.min(-1.0e-4);
             }
         } else if d.abs() < PLANE_EPS {
             d = 0.0;
@@ -1090,30 +1976,24 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     }
 
     // Precompute inverse skin matrices ONCE per cut instead of inverting per vertex.
-    let inv_skin_matrices: Vec<Mat4> = args
-        .skin_matrices
-        .iter()
-        .map(|&m| {
-            if m.determinant().abs() > 1.0e-8 {
-                m.inverse()
-            } else {
-                Mat4::IDENTITY
-            }
-        })
-        .collect();
+    let inv_skin_matrices: Vec<Mat4> = args.skin_matrices.iter().map(inverse_of).collect();
     let inv_rigid_mat = inv_skin_matrices.first().copied().unwrap_or(Mat4::IDENTITY);
     let rigid_rot_t = rigid_rot.transpose();
 
+    // The posed normals, each computed when it is first asked for.
+    let posed_norms: RefCell<Vec<Option<Vec3>>> = RefCell::new(vec![None; n_verts]);
     let pose_norm_of = |v: usize| -> Vec3 {
         if !has_normals {
             return Vec3::Z;
         }
-        let n0 = Vec3::from_array(mesh.normals[v]);
-        if skinned {
-            blend_skin_norm(args.skin_matrices, mesh.joints[v], mesh.weights[v], n0)
-        } else {
-            (rigid_rot * n0).normalize_or_zero()
-        }
+        *posed_norms.borrow_mut()[v].get_or_insert_with(|| {
+            let n0 = Vec3::from_array(mesh.normals[v]);
+            if skinned {
+                blend_skin_norm(args.skin_matrices, mesh.joints[v], mesh.weights[v], n0)
+            } else {
+                (rigid_rot * n0).normalize_or_zero()
+            }
+        })
     };
 
     // Triangle clipping.
@@ -1124,7 +2004,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     }
 
     let mut cut_verts: Vec<CutVert> = Vec::new();
-    let mut edge_cache: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut edge_cache: HashMap<(u32, u32), usize> = HashMap::default();
     let mut neg_tris: Vec<[VRef; 3]> = Vec::with_capacity(mesh.indices.len() / 3);
     let mut pos_tris: Vec<[VRef; 3]> = Vec::with_capacity(mesh.indices.len() / 3);
     let mut cut_segs: Vec<CutSeg> = Vec::new();
@@ -1141,7 +2021,11 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         let da = dist[ia];
         let db = dist[ib];
         let denom = da - db;
-        let t = if denom.abs() > 1.0e-9 {
+        let t = if scoped && da >= 0.0 {
+            bounds.exit(ia, ib)
+        } else if scoped {
+            1.0 - bounds.exit(ib, ia)
+        } else if denom.abs() > 1.0e-9 {
             (da / denom).clamp(0.0, 1.0)
         } else {
             0.5
@@ -1185,6 +2069,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
             color,
             joints,
             weights,
+            near: if t < 0.5 { a } else { b },
         });
         edge_cache.insert(key, idx);
         idx
@@ -1273,85 +2158,122 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                 VRef::Cut(ci) => (cut_verts[ci].joints, cut_verts[ci].weights),
             }
         };
-        // Spatial weld (2 mm) so UV seams stay welded inside the same mesh component.
-        let mut spatial_id: HashMap<(i32, i32, i32), usize> = HashMap::new();
-        let mut parent: Vec<usize> = Vec::new();
-        let find = |parent: &mut Vec<usize>, mut x: usize| -> usize {
-            while parent[x] != x {
-                parent[x] = parent[parent[x]];
-                x = parent[x];
-            }
-            x
-        };
-        let mut tri_node = Vec::with_capacity(tris.len());
+        let mut pieces = Pieces::new(side_islands);
+        // The point of the grid of each corner, found once.
+        let mut own = vec![u32::MAX; n_verts];
+        let mut cut = vec![u32::MAX; cut_verts.len()];
+        let mut corners = Vec::with_capacity(tris.len());
         for tri in tris {
-            let mut ids = [0usize; 3];
-            for (k, &vr) in tri.iter().enumerate() {
-                let p = vref_pos(vr);
-                let key = (
-                    (p.x * 500.0).round() as i32,
-                    (p.y * 500.0).round() as i32,
-                    (p.z * 500.0).round() as i32,
-                );
-                ids[k] = *spatial_id.entry(key).or_insert_with(|| {
-                    let id = parent.len();
-                    parent.push(id);
-                    id
-                });
-            }
-            let r0 = find(&mut parent, ids[0]);
-            let r1 = find(&mut parent, ids[1]);
-            let r2 = find(&mut parent, ids[2]);
-            if r1 != r0 {
-                parent[r1] = r0;
-            }
-            if r2 != r0 {
-                parent[r2] = r0;
-            }
-            tri_node.push(r0);
+            let points = tri.map(|corner| {
+                let known = match corner {
+                    VRef::Orig(i) => &mut own[i as usize],
+                    VRef::Cut(ci) => &mut cut[ci],
+                };
+                if *known == u32::MAX {
+                    *known = pieces.point(vref_pos(corner));
+                }
+                *known
+            });
+            pieces.join(points);
+            corners.push(points[0]);
         }
-        // Accumulate bone weights per (component_root, side_island).
-        let mut comp_scores: HashMap<usize, HashMap<u8, f32>> = HashMap::new();
-        let mut comp_centroids: HashMap<usize, (Vec3, usize)> = HashMap::new();
-        for (ti, tri) in tris.iter().enumerate() {
-            let root = find(&mut parent, tri_node[ti]);
-            let scores = comp_scores.entry(root).or_default();
-            let cent = comp_centroids.entry(root).or_insert((Vec3::ZERO, 0));
-            for &vr in tri {
-                cent.0 += vref_pos(vr);
-                cent.1 += 1;
-                let (js, ws) = vref_skin(vr);
+        for (tri, &point) in tris.iter().zip(&corners) {
+            let piece = pieces.piece(point);
+            for &corner in tri {
+                pieces.middle[piece].0 += vref_pos(corner);
+                pieces.middle[piece].1 += 1;
+                let (joints, weights) = vref_skin(corner);
                 for k in 0..4 {
-                    if ws[k] > 0.0
-                        && rules.on(js[k], side)
-                        && let Some(&isl) = side_islands.get(usize::from(js[k]))
-                    {
-                        *scores.entry(isl).or_insert(0.0) += ws[k];
+                    if weights[k] <= 0.0 {
+                        continue;
+                    }
+                    let island = side_islands.get(usize::from(joints[k]));
+                    match island.filter(|_| rules.on(joints[k], side)) {
+                        Some(&isl) => pieces.weigh(piece, isl, weights[k]),
+                        None => pieces.miss(piece, joints[k], weights[k]),
                     }
                 }
             }
         }
-        let mut comp_island: HashMap<usize, u8> = HashMap::new();
-        for (&root, scores) in &comp_scores {
-            let chosen = scores
-                .iter()
-                .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
-                .map(|(&isl, _)| isl)
-                .unwrap_or_else(|| {
-                    let (sum_p, cnt) = comp_centroids[&root];
-                    rules.nearest_island(side, sum_p / cnt.max(1) as f32, first_isl)
-                });
-            comp_island.insert(root, chosen);
+        let mut settled = pieces.settle(rules, side, first_isl);
+        // The island of the skin at each corner, when it is known.
+        let mut on_skin: HashMap<(u32, bool), Option<u8>> = HashMap::default();
+        let mut skin_below = |corner: VRef| -> Option<u8> {
+            let key = match corner {
+                VRef::Orig(i) => (i, false),
+                VRef::Cut(ci) => (ci as u32, true),
+            };
+            *on_skin.entry(key).or_insert_with(|| {
+                let (joints, weights) = vref_skin(corner);
+                let bone = main_bone(joints, weights);
+                args.kin.skin_island(side, bone, vref_pos(corner))
+            })
+        };
+        let below: Vec<Option<u8>> = (tris.iter())
+            .map(|tri| {
+                let [a, b, c] = tri.map(&mut skin_below);
+                if b == c { b } else { a }
+            })
+            .collect();
+        let area = |tri: &[VRef; 3]| {
+            let [a, b, c] = tri.map(vref_pos);
+            (b - a).cross(c - a).length() / 2.0
+        };
+        if below.iter().any(Option::is_some) {
+            pieces.scores.fill(0.0);
+            for ((tri, &point), island) in tris.iter().zip(&corners).zip(&below) {
+                if let Some(island) = *island {
+                    let piece = pieces.piece(point);
+                    pieces.weigh(piece, island, area(tri));
+                }
+            }
+            settled = pieces.settle(rules, side, first_isl);
         }
-        Some(
-            tri_node
-                .iter()
-                .map(|&n| {
-                    let r = find(&mut parent, n);
-                    comp_island.get(&r).copied().unwrap_or(first_isl)
+        let mut out: Vec<u8> = (corners.iter())
+            .map(|&point| settled[pieces.piece(point)])
+            .collect();
+        if ends == Ends::Open {
+            // One sheet can be a tunic and its sleeve. It tears between them when
+            // much of it belongs to each.
+            let own: Vec<u8> = (tris.iter().zip(&out).zip(&below))
+                .map(|((tri, &settled), below)| {
+                    if let Some(island) = *below {
+                        return island;
+                    }
+                    let mut scores = [0.0f32; 256];
+                    let mut other: Option<(u16, f32)> = None;
+                    for &corner in tri {
+                        let (joints, weights) = vref_skin(corner);
+                        for (joint, weight) in joints.into_iter().zip(weights) {
+                            if weight > 0.0 && rules.on(joint, side) {
+                                scores[usize::from(side_islands[usize::from(joint)])] += weight;
+                            } else if other.is_none_or(|(_, most)| weight > most) {
+                                other = Some((joint, weight));
+                            }
+                        }
+                    }
+                    let most = (1..=u8::MAX)
+                        .filter(|&island| scores[usize::from(island)] > 0.0)
+                        .max_by(|&a, &b| scores[usize::from(a)].total_cmp(&scores[usize::from(b)]));
+                    // The cloth beside the cut can hang on bones of the other
+                    // side alone. It goes with the nearest bone of this side.
+                    most.unwrap_or_else(|| {
+                        let middle = tri.map(vref_pos).into_iter().sum::<Vec3>() / 3.0;
+                        rules.nearest_island(side, other.map(|(bone, _)| bone), middle, settled)
+                    })
                 })
-                .collect(),
-        )
+                .collect();
+            let mut areas: HashMap<(usize, u8), f32> = HashMap::default();
+            for ((tri, &point), &own) in tris.iter().zip(&corners).zip(&own) {
+                *areas.entry((pieces.piece(point), own)).or_insert(0.0) += area(tri);
+            }
+            for ((island, &point), &own) in out.iter_mut().zip(&corners).zip(&own) {
+                if areas[&(pieces.piece(point), own)] > TEAR_M2 {
+                    *island = own;
+                }
+            }
+        }
+        Some(out)
     };
 
     let neg_tri_islands = compute_tri_islands(&neg_tris, Side::Neg);
@@ -1396,7 +2318,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
     let mut neg_cap = CapMesh::default();
     let mut pos_cap = CapMesh::default();
 
-    if !args.open_sheet && !cut_segs.is_empty() {
+    if ends != Ends::Open && !args.open_sheet && !cut_segs.is_empty() {
         build_caps(
             rules,
             (&neg_fallbacks, &pos_fallbacks),
@@ -1408,6 +2330,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
             &project,
             (&cut_vert_island_neg, &cut_vert_island_pos),
             (&mut neg_cap, &mut pos_cap),
+            (ends == Ends::Covered).then_some(cut_segs.len()),
         );
     }
 
@@ -1463,14 +2386,14 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
             vec![u32::MAX; cut_verts.len()]
         };
         let mut orig_map: HashMap<(u32, u8), u32> = if multi_isl {
-            HashMap::with_capacity(est_v)
+            HashMap::with_capacity_and_hasher(est_v, BuildHasherDefault::default())
         } else {
-            HashMap::new()
+            HashMap::default()
         };
         let mut cut_map: HashMap<(usize, u8), u32> = if multi_isl {
-            HashMap::with_capacity(cut_verts.len())
+            HashMap::with_capacity_and_hasher(cut_verts.len(), BuildHasherDefault::default())
         } else {
-            HashMap::new()
+            HashMap::default()
         };
         for (ti, tri) in tris.iter().enumerate() {
             let isl = tri_islands.map_or(0, |v| v[ti]);
@@ -1494,7 +2417,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                                     mesh.weights[i],
                                     posed_pos[i],
                                     &valid,
-                                    args.slot_positions,
+                                    args,
                                     eff_fallback,
                                 );
                                 if changed {
@@ -1568,7 +2491,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                                     cv.weights,
                                     cv.world_pos,
                                     &valid,
-                                    args.slot_positions,
+                                    args,
                                     eff_fallback,
                                 );
                                 let (rp, rn) = unskin_point_normal_cached(
@@ -1619,13 +2542,19 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         out
     };
 
-    let neg = build_side(
+    let half = |tris: &[[VRef; 3]], side, fallbacks: &SideFallbacks, islands: Option<&[u8]>| {
+        match wants_halves {
+            true => build_side(tris, side, fallbacks, islands),
+            false => MeshData::default(),
+        }
+    };
+    let neg = half(
         &neg_tris,
         Side::Neg,
         &neg_fallbacks,
         neg_tri_islands.as_deref(),
     );
-    let pos = build_side(
+    let pos = half(
         &pos_tris,
         Side::Pos,
         &pos_fallbacks,
@@ -1647,7 +2576,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
                 mesh,
                 &posed_pos,
                 &pose_norm_of,
-                &dist,
+                (&dist, &bounds),
                 rules,
                 &inv_skin_matrices,
                 skinned,
@@ -1671,7 +2600,7 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         (CollarMesh::default(), CollarMesh::default())
     };
 
-    SliceOutput {
+    let out = SliceOutput {
         neg,
         pos,
         neg_cap,
@@ -1680,11 +2609,33 @@ pub fn slice_mesh(mesh: &MeshData, args: &SliceArgs<'_>) -> SliceOutput {
         pos_collar,
         straddled: true,
         whole_side: None,
-    }
+    };
+    // A mesh with the bones of one loose piece needs no islands of its own, but
+    // the other meshes of the outfit have to know which piece that is.
+    let own_island = |side: Side, found: Vec<u8>| match rules.multi_island(side) {
+        Some(_) => found,
+        None => vec![rules.only_island(side); found.len()],
+    };
+    let rim = match args.open_sheet {
+        false => Rim {
+            verts: cut_verts,
+            segs: cut_segs,
+            islands: [
+                own_island(Side::Neg, cut_vert_island_neg),
+                own_island(Side::Pos, cut_vert_island_pos),
+            ],
+        },
+        true => Rim::default(),
+    };
+    (out, rim)
 }
 
 /// Extracts welded 2D loops and builds locally-skinned inset rim rings +
 /// ear-clipped interior fills for both `-` and `+` caps.
+///
+/// `clothes` has how many of `cut_segs` belong to clothes, whose ends have no
+/// holes. The others belong to the skin inside them. It is None for a mesh that
+/// is closed by itself.
 #[allow(clippy::too_many_arguments)]
 fn build_caps(
     rules: SlotRules<'_, '_>,
@@ -1697,10 +2648,11 @@ fn build_caps(
     project: &dyn Fn(Vec3) -> Vec2,
     (cut_vert_island_neg, cut_vert_island_pos): (&[u8], &[u8]),
     (neg_cap, pos_cap): (&mut CapMesh, &mut CapMesh),
+    clothes: Option<usize>,
 ) {
     let args = rules.args;
     // 1. Spatial weld on 0.5 mm 2D grid.
-    let mut grid: HashMap<(i32, i32), usize> = HashMap::new();
+    let mut grid: HashMap<(i32, i32), usize> = HashMap::default();
     let mut welded_2d: Vec<Vec2> = Vec::new();
     let mut welded_sources: Vec<Vec<usize>> = Vec::new();
     let mut vert_to_weld = vec![0usize; cut_verts.len()];
@@ -1731,219 +2683,122 @@ fn build_caps(
         }
     }
 
-    // 2. Deduplicate / cancel opposite double-sided segments.
-    let mut edge_counts: HashMap<(usize, usize), i32> = HashMap::new();
-    for seg in cut_segs {
-        let a = vert_to_weld[seg.a];
-        let b = vert_to_weld[seg.b];
-        if a == b {
-            continue;
-        }
-        if let Some(rev) = edge_counts.get_mut(&(b, a))
-            && *rev > 0
-        {
-            *rev -= 1;
-            continue;
-        }
-        *edge_counts.entry((a, b)).or_insert(0) += 1;
-    }
-
-    let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
-    let mut total_edges = 0usize;
-    for (&(a, b), &count) in &edge_counts {
-        for _ in 0..count {
-            adj.entry(a).or_default().push(b);
-            total_edges += 1;
-        }
-    }
-    if total_edges < 3 {
-        return;
-    }
-
-    // 3. Walk directed half-edges into closed loops and open chains (non-manifold safe).
-    let mut closed_loops: Vec<Vec<usize>> = Vec::new();
-    let mut open_chains: Vec<Vec<usize>> = Vec::new();
-
-    let take_next =
-        |adj: &mut HashMap<usize, Vec<usize>>, at: usize, prev: Option<usize>| -> Option<usize> {
-            let outs = adj.get_mut(&at)?;
-            if outs.is_empty() {
-                adj.remove(&at);
-                return None;
-            }
-            let pick_idx = match prev {
-                None => outs.len() - 1,
-                Some(_) if outs.len() == 1 => 0,
-                Some(prev_wi) => {
-                    let p_prev = welded_2d[prev_wi];
-                    let p_at = welded_2d[at];
-                    let incoming = (p_at - p_prev).normalize_or_zero();
-                    // Pick outgoing edge with tightest right-most turn for consistent CCW outer tracing.
-                    let mut best_i = 0;
-                    let mut best_angle = f32::MAX;
-                    for (i, &cand) in outs.iter().enumerate() {
-                        let dir = (welded_2d[cand] - p_at).normalize_or_zero();
-                        let cross = incoming.x * dir.y - incoming.y * dir.x;
-                        let dot = incoming.dot(dir);
-                        let mut angle = cross.atan2(dot); // (-pi, pi]
-                        if angle <= -std::f32::consts::PI + 1.0e-5 {
-                            angle = std::f32::consts::PI;
-                        }
-                        if angle < best_angle {
-                            best_angle = angle;
-                            best_i = i;
-                        }
-                    }
-                    best_i
-                }
-            };
-            let to = outs.swap_remove(pick_idx);
-            if outs.is_empty() {
-                adj.remove(&at);
-            }
-            Some(to)
-        };
-
-    let max_steps = total_edges + 4;
-    let mut steps = 0usize;
-    while let Some(&start) = adj.keys().next() {
-        if steps > max_steps {
-            break;
-        }
-        let mut chain = vec![start];
-        while let Some(to) = {
-            let cur = *chain.last().unwrap();
-            let prev = (chain.len() >= 2).then(|| chain[chain.len() - 2]);
-            take_next(&mut adj, cur, prev)
-        } {
-            steps += 1;
-            if steps > max_steps {
-                break;
-            }
-            if let Some(back) = chain.iter().position(|&v| v == to) {
-                let closed = chain.split_off(back);
-                if closed.len() >= 3 {
-                    closed_loops.push(closed);
-                }
-                if chain.is_empty() {
-                    break;
-                }
-            } else {
-                chain.push(to);
-            }
-        }
-        if chain.len() >= 2 {
-            open_chains.push(chain);
+    // A cut of one limb alone leaves the plane where the limb ends before it.
+    // `lifts` has how far each point of the rim lies past the plane, and is
+    // empty when all of them lie on it.
+    let mut lifts: Vec<f32> = Vec::new();
+    if args.allow_pos_slots.is_some() {
+        lifts = (welded_sources.iter())
+            .map(|sources| {
+                let past = |&ci: &usize| args.plane.signed_distance(cut_verts[ci].world_pos);
+                sources.iter().map(past).sum::<f32>() / sources.len().max(1) as f32
+            })
+            .collect();
+        if lifts.iter().all(|lift| lift.abs() < FLAT_M) {
+            lifts.clear();
         }
     }
 
-    // 4. Greedily stitch tiny modeling gaps (<= MAX_BRIDGE_GAP) in open chains.
-    // Open chains wider than MAX_BRIDGE_GAP (single-sided cloth flaps) are dropped.
-    let mut changed = true;
-    while changed && !open_chains.is_empty() {
-        changed = false;
-        // First try self-closing any chain whose start and end are close.
-        let mut i = 0;
-        while i < open_chains.len() {
-            let chain = &open_chains[i];
-            let d = welded_2d[*chain.first().unwrap()].distance(welded_2d[*chain.last().unwrap()]);
-            if chain.len() >= 3 && d <= MAX_BRIDGE_GAP {
-                closed_loops.push(open_chains.swap_remove(i));
-                changed = true;
-            } else {
-                i += 1;
-            }
-        }
-        // Try connecting tail of chain A to head of chain B within MAX_BRIDGE_GAP.
-        let mut best: Option<(usize, usize, f32)> = None;
-        for a in 0..open_chains.len() {
-            let tail = welded_2d[*open_chains[a].last().unwrap()];
-            for b in 0..open_chains.len() {
-                if a == b {
-                    continue;
-                }
-                let head = welded_2d[*open_chains[b].first().unwrap()];
-                let d = tail.distance(head);
-                if d <= MAX_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
-                    best = Some((a, b, d));
-                }
-            }
-        }
-        if let Some((a, b, _)) = best {
-            let mut chain_b = open_chains.remove(b);
-            let target_a = if b < a { a - 1 } else { a };
-            open_chains[target_a].append(&mut chain_b);
-            changed = true;
-        }
-    }
-
-    // 4b. Bridge wider armor/droid shell seams (<= 8 cm) between open chains, then
-    // close substantial solid U-shaped open chains (e.g. vertical overhead cleave
-    // slicing down a robed torso or low-poly droid arm/pelvis plate) so solid
-    // cross-sections always receive molten wound caps instead of hollow shells.
-    const SHELL_BRIDGE_GAP: f32 = 0.085;
-    let mut bridged = true;
-    while bridged && open_chains.len() >= 2 {
-        bridged = false;
-        let mut best: Option<(usize, usize, f32)> = None;
-        for a in 0..open_chains.len() {
-            let tail = welded_2d[*open_chains[a].last().unwrap()];
-            for b in 0..open_chains.len() {
-                if a == b {
-                    continue;
-                }
-                let head = welded_2d[*open_chains[b].first().unwrap()];
-                let d = tail.distance(head);
-                if d <= SHELL_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
-                    best = Some((a, b, d));
-                }
-            }
-        }
-        if let Some((a, b, _)) = best {
-            let mut chain_b = open_chains.remove(b);
-            let target_a = if b < a { a - 1 } else { a };
-            open_chains[target_a].append(&mut chain_b);
-            bridged = true;
-        }
-    }
-    for chain in open_chains {
-        if chain.len() < 3 {
-            continue;
-        }
-        let first = welded_2d[*chain.first().unwrap()];
-        let last = welded_2d[*chain.last().unwrap()];
-        let gap = first.distance(last);
-        if gap > 0.42 {
-            continue;
-        }
-        let area = signed_area_2d(&chain, &welded_2d).abs();
-        if area < 4.0e-4 {
-            continue;
-        }
-        let crosses = (1..chain.len().saturating_sub(2)).any(|k| {
-            segments_intersect_proper(last, first, welded_2d[chain[k]], welded_2d[chain[k + 1]])
+    // 2. Find the outlines of the area to close.
+    let edges: Vec<[usize; 2]> = (cut_segs.iter())
+        .map(|seg| [vert_to_weld[seg.a], vert_to_weld[seg.b]])
+        .collect();
+    let covers_holes = clothes.is_some();
+    // Each loose piece that a cut through the whole body leaves gets ends of its
+    // own.
+    let limb_of = |vert: &CutVert| {
+        let bone = main_bone(vert.joints, vert.weights);
+        bone.map_or((Group::Core, Group::Core), |bone| {
+            (args.kin.outer_limb(bone), args.kin.limb(bone))
+        })
+    };
+    let mut own_ends: Vec<PieceEnd> = Vec::new();
+    let by_piece = clothes.filter(|_| skinned && args.allow_pos_slots.is_none());
+    if let Some(clothes) = by_piece {
+        let limbs: Vec<(Group, Group)> = cut_verts.iter().map(limb_of).collect();
+        let movers = [cut_vert_island_neg, cut_vert_island_pos].map(|islands| -> Vec<Mover> {
+            (limbs.iter().enumerate())
+                .map(|(vert, (outer, _))| (islands.get(vert).copied().unwrap_or(0), *outer))
+                .collect()
         });
-        if !crosses {
-            closed_loops.push(chain);
+        let mut points = Points {
+            at: std::mem::take(&mut welded_2d),
+            limb: (welded_sources.iter())
+                .map(|sources| limbs[sources[0]].1)
+                .collect(),
+            near: (0..welded_sources.len()).collect(),
+        };
+        own_ends = piece_ends(
+            &mut points,
+            &vert_to_weld,
+            cut_segs.split_at(clothes),
+            &movers,
+        );
+        for &near in &points.near[welded_sources.len()..] {
+            welded_sources.push(welded_sources[near].clone());
+        }
+        welded_2d = points.at;
+    }
+    let (closed_loops, crossings) = if by_piece.is_some() {
+        Default::default()
+    } else if let Some(clothes) = clothes {
+        let (clothes, skin) = edges.split_at(clothes);
+        // The head has a mesh of its own, so the edge of the skin is open at the
+        // neck. The end of the limb closes it with a straight line.
+        let mut inside = skin.to_vec();
+        for line in joined_loops(skin, &welded_2d) {
+            let next = line.iter().cycle().skip(1);
+            inside.extend(line.iter().zip(next).map(|(&a, &b)| [a, b]));
+        }
+        let outline = Outline::of(clothes, &inside, &welded_2d);
+        (outline.loops, outline.added)
+    } else {
+        // The sheets of a mesh may cross themselves and each other. Then the
+        // cap covers what all of them enclose together.
+        let loops = joined_loops(&edges, &welded_2d);
+        common_outlines(&loops, &welded_2d).unwrap_or((loops, Vec::new()))
+    };
+    for (at, near) in crossings {
+        welded_2d.push(at);
+        welded_sources.push(welded_sources[near].clone());
+        if !lifts.is_empty() {
+            lifts.push(lifts[near]);
         }
     }
 
-    // 5. Filter loops by area and classify outer (CCW, area > 0) vs holes (CW, area < 0).
+    let least_area = if covers_holes {
+        MIN_GARMENT_AREA
+    } else {
+        MIN_LOOP_AREA
+    };
+
+    // 3. Filter loops by area and classify outer (CCW, area > 0) vs holes (CW, area < 0).
     let mut outers: Vec<(Vec<usize>, f32)> = Vec::new();
     let mut holes: Vec<(Vec<usize>, f32)> = Vec::new();
     for mut lp in closed_loops {
-        simplify_collinear(&mut lp, &welded_2d);
+        simplify_collinear(&mut lp, &welded_2d, &lifts);
         if lp.len() < 3 {
             continue;
         }
         let area = signed_area_2d(&lp, &welded_2d);
-        if area.abs() < MIN_LOOP_AREA {
+        if area.abs() < least_area {
             continue;
         }
         if area > 0.0 {
             outers.push((lp, area));
         } else {
             holes.push((lp, area));
+        }
+    }
+    // The sides that each outline is on, and what moves its end there. `None` for
+    // the outlines that both sides share.
+    let mut moved_by: Vec<Option<[Option<Mover>; 2]>> = Vec::new();
+    for PieceEnd { mut line, movers } in own_ends {
+        simplify_collinear(&mut line, &welded_2d, &lifts);
+        let area = signed_area_2d(&line, &welded_2d);
+        if line.len() >= 3 && area >= least_area {
+            outers.push((line, area));
+            moved_by.push(Some(movers));
         }
     }
     // If all loops ended up CW (e.g. inverted source mesh winding), flip so they still cap!
@@ -1955,6 +2810,9 @@ fn build_caps(
     }
     if outers.is_empty() {
         return;
+    }
+    if covers_holes {
+        holes.clear();
     }
 
     // Assign each hole to its smallest enclosing outer loop.
@@ -1972,26 +2830,77 @@ fn build_caps(
         }
     }
 
-    // The island most cut rim vertices of a loop belong to on one side, or 0
-    // when the side has one island.
+    let mut with: Vec<With> = Vec::new();
+    if skinned {
+        let is_whole = args.allow_pos_slots.is_none();
+        with = (welded_sources.iter())
+            .map(|sources| {
+                let verts = || sources.iter().map(|&source| (source, &cut_verts[source]));
+                let island = |islands: &[u8]| {
+                    let mut all = verts().filter_map(|(source, _)| islands.get(source).copied());
+                    all.find(|&island| island > 0).unwrap_or(0)
+                };
+                let bone = verts().find_map(|(_, vert)| main_bone(vert.joints, vert.weights));
+                let limb = match bone.filter(|_| is_whole) {
+                    Some(bone) => args.kin.outer_limb(bone),
+                    None => Group::Core,
+                };
+                (
+                    [island(cut_vert_island_neg), island(cut_vert_island_pos)],
+                    limb,
+                )
+            })
+            .collect();
+    }
+    if skinned && by_piece.is_none() {
+        let (whole, holes) = (
+            std::mem::take(&mut outers),
+            std::mem::take(&mut outer_holes),
+        );
+        for ((outline, area), holes) in whole.into_iter().zip(holes) {
+            if !holes.is_empty() {
+                outers.push((outline, area));
+                outer_holes.push(holes);
+                continue;
+            }
+            for part in cut_apart(outline, &with, &welded_2d) {
+                let area = signed_area_2d(&part, &welded_2d);
+                outers.push((part, area));
+                outer_holes.push(Vec::new());
+            }
+        }
+    }
+
+    // The island that most of the length of an outline belongs to on one side,
+    // or 0 when the side has one island. The number of points does not count,
+    // because a sleeve has many more points than a trunk.
     let loop_island = |loops: &[&[usize]], cut_vert_islands: &[u8]| -> u8 {
         if !skinned {
             return 0;
         }
-        let mut counts: HashMap<u8, usize> = HashMap::new();
+        let mut lengths: HashMap<u8, f32> = HashMap::default();
         for &lp in loops {
-            for &wi in lp {
-                for &ci in &welded_sources[wi] {
-                    let isl = cut_vert_islands.get(ci).copied().unwrap_or(0);
-                    if isl > 0 {
-                        *counts.entry(isl).or_insert(0) += 1;
-                    }
+            for (at, &wi) in lp.iter().enumerate() {
+                let next = lp[(at + 1) % lp.len()];
+                let before = lp[(at + lp.len() - 1) % lp.len()];
+                let here = welded_2d[wi];
+                // A line that cuts two pieces apart is long and belongs to neither.
+                let length = here.distance(welded_2d[next]).min(RUN_M)
+                    + here.distance(welded_2d[before]).min(RUN_M);
+                let mut islands: Vec<u8> = (welded_sources[wi].iter())
+                    .filter_map(|&ci| cut_vert_islands.get(ci).copied())
+                    .filter(|&island| island > 0)
+                    .collect();
+                islands.sort_unstable();
+                islands.dedup();
+                for island in islands {
+                    *lengths.entry(island).or_insert(0.0) += length;
                 }
             }
         }
-        counts
+        lengths
             .into_iter()
-            .max_by(|a, b| a.1.cmp(&b.1).then(b.0.cmp(&a.0)))
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
             .map_or(0, |(isl, _)| isl)
     };
 
@@ -2001,26 +2910,27 @@ fn build_caps(
             if !skinned {
                 return Some(0);
             }
-            let mut scores: HashMap<u16, f32> = HashMap::new();
+            let mut scores: HashMap<u16, f32> = HashMap::default();
             for &lp in loops {
                 for &wi in lp {
                     for &ci in &welded_sources[wi] {
                         let cv = cut_verts[ci];
                         for k in 0..4 {
-                            let w = cv.weights[k];
-                            let s = cv.joints[k];
-                            if w > 0.0 && rules.valid(s, side, loop_isl) {
-                                *scores.entry(s).or_insert(0.0) += w;
+                            if cv.weights[k] > 0.0 {
+                                *scores.entry(cv.joints[k]).or_insert(0.0) += cv.weights[k];
                             }
                         }
                     }
                 }
             }
-            if let Some((s, _)) = scores
-                .into_iter()
-                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
-            {
-                return Some(s);
+            let most = |may: &dyn Fn(u16) -> bool| {
+                (scores.iter().filter(|(slot, _)| may(**slot)))
+                    .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
+                    .map(|(slot, _)| *slot)
+            };
+            let posed = most(&|slot| rules.valid(slot, side, loop_isl));
+            if posed.is_some() {
+                return posed;
             }
             let mut c = Vec3::ZERO;
             let mut count = 0usize;
@@ -2038,9 +2948,10 @@ fn build_caps(
                 args.plane.point
             };
             nearest_valid_slot(
+                most(&|_| true),
                 world_c,
                 &|s| rules.valid(s, side, loop_isl),
-                args.slot_positions,
+                args,
                 fallbacks.of(loop_isl),
             )
         };
@@ -2058,15 +2969,20 @@ fn build_caps(
     let mut best_chord: Option<[Vec3; 2]> = None;
     let mut largest_area = 0.0f32;
 
-    for ((outer, area), hole_list) in outers.iter().zip(&outer_holes) {
+    moved_by.resize(outers.len(), None);
+    for (((outer, area), hole_list), movers) in outers.iter().zip(&outer_holes).zip(&moved_by) {
         let mut all_slices: Vec<&[usize]> = Vec::with_capacity(1 + hole_list.len());
         all_slices.push(outer.as_slice());
         for h in hole_list {
             all_slices.push(h.as_slice());
         }
 
-        let neg_isl = loop_island(&all_slices, cut_vert_island_neg);
-        let pos_isl = loop_island(&all_slices, cut_vert_island_pos);
+        let [neg_mover, pos_mover] = match movers {
+            Some(movers) => movers.map(|mover| mover.map(|(island, limb)| (island, Some(limb)))),
+            None => [cut_vert_island_neg, cut_vert_island_pos]
+                .map(|islands| Some((loop_island(&all_slices, islands), None))),
+        };
+        let [neg_isl, pos_isl] = [neg_mover, pos_mover].map(|own| own.map_or(0, |own| own.0));
         let anchor_neg = dominant_bone(&all_slices, Side::Neg, neg_isl, neg_fallbacks);
         let anchor_pos = dominant_bone(&all_slices, Side::Pos, pos_isl, pos_fallbacks);
 
@@ -2077,7 +2993,7 @@ fn build_caps(
             .map(|h| signed_area_2d(h, &welded_2d))
             .sum();
         let net_area = (*area + holes_area).max(0.0);
-        if net_area < MIN_LOOP_AREA {
+        if net_area < least_area {
             continue;
         }
         let c2: Vec2 = poly_pts.iter().copied().sum::<Vec2>() / poly_pts.len() as f32;
@@ -2085,8 +3001,8 @@ fn build_caps(
         total_area += net_area;
         if net_area > largest_area {
             largest_area = net_area;
-            neg_cap.dominant_slot = anchor_neg;
-            pos_cap.dominant_slot = anchor_pos;
+            neg_cap.dominant_slot = neg_mover.map_or(neg_cap.dominant_slot, |_| anchor_neg);
+            pos_cap.dominant_slot = pos_mover.map_or(pos_cap.dominant_slot, |_| anchor_pos);
         }
         // Approximate longest chord in 2D for spark/flash placement.
         for i in 0..poly_pts.len() {
@@ -2139,9 +3055,12 @@ fn build_caps(
         let emit_cap = |cap: &mut CapMesh,
                         side: Side,
                         normal: Vec3,
-                        loop_isl: u8,
+                        mover: Option<(u8, Option<Group>)>,
                         fallbacks: &SideFallbacks,
                         flip: bool| {
+            let Some((loop_isl, moving_limb)) = mover else {
+                return;
+            };
             let valid = |slot: u16| rules.valid(slot, side, loop_isl);
             let eff_fallback = fallbacks.of(loop_isl);
 
@@ -2182,7 +3101,7 @@ fn build_caps(
                             raw_w,
                             to_world(p2),
                             &valid,
-                            args.slot_positions,
+                            args,
                             eff_fallback,
                         );
                         b_pts.push(p2);
@@ -2191,8 +3110,41 @@ fn build_caps(
                     for i in 0..n_lp {
                         b_edges.push((start + i, start + (i + 1) % n_lp));
                     }
+                    // A line that `cut_apart` drew can end at a point that moves
+                    // with the other limb. It takes over from its neighbour.
+                    let limb = |at: usize| with[lp[at]].1;
+                    let count = |of: Group| (0..n_lp).filter(|&at| limb(at) == of).count();
+                    let own = moving_limb
+                        .filter(|&of| count(of) > 0)
+                        .or_else(|| (0..n_lp).map(limb).max_by_key(|&of| count(of)));
+                    for at in (0..n_lp).filter(|&at| Some(limb(at)) != own) {
+                        let here = b_pts[start + at];
+                        let away = |other: &usize| b_pts[start + other].distance_squared(here);
+                        let near = (0..n_lp)
+                            .filter(|&other| Some(limb(other)) == own)
+                            .min_by(|a, b| away(a).total_cmp(&away(b)));
+                        if let Some(near) = near {
+                            b_skins[start + at] = b_skins[start + near];
+                        }
+                    }
                 }
             }
+
+            // The rim off the plane, and the cap between its points.
+            let rim: Vec<(Vec2, f32)> = (all_slices.iter())
+                .filter(|_| !lifts.is_empty())
+                .flat_map(|lp| lp.iter().map(|&wi| (welded_2d[wi], lifts[wi])))
+                .collect();
+            let rim_edges: Vec<(usize, usize)> = (all_slices.iter())
+                .filter(|_| !lifts.is_empty())
+                .scan(0, |start, lp| {
+                    let first = *start;
+                    *start += lp.len();
+                    let count = lp.len();
+                    Some((0..count).map(move |i| (first + i, first + (i + 1) % count)))
+                })
+                .flatten()
+                .collect();
 
             // Displace interior vertices into a shallow rounded dome + organic slag relief
             // while keeping shared boundary vertices strictly locked to the cut plane (zero cracks).
@@ -2209,7 +3161,8 @@ fn build_caps(
                     CAP_DOME_M * bevel_t
                         + CAP_RELIEF_M * interior_t * cap_organic_relief(p2, args.cut_seed)
                 };
-                posed_cap_pos.push(to_world(p2) + normal * relief);
+                let lift = lift_at(p2, rd, &rim, &rim_edges);
+                posed_cap_pos.push(to_world(p2) + args.plane.normal * lift + normal * relief);
             }
 
             // Recompute smooth area-weighted vertex normals across the rounded lip & relief.
@@ -2284,7 +3237,7 @@ fn build_caps(
             neg_cap,
             Side::Neg,
             args.plane.normal,
-            neg_isl,
+            neg_mover,
             neg_fallbacks,
             false,
         );
@@ -2292,7 +3245,7 @@ fn build_caps(
             pos_cap,
             Side::Pos,
             -args.plane.normal,
-            pos_isl,
+            pos_mover,
             pos_fallbacks,
             true,
         );
@@ -2307,6 +3260,642 @@ fn build_caps(
         pos_cap.area = total_area;
         pos_cap.chord = best_chord;
     }
+}
+
+/// What moves a closed end: a loose piece of the body, and its arm or leg.
+type Mover = (u8, Group);
+
+/// A closed end of the clothes in a cut through the whole body.
+struct PieceEnd {
+    /// The line around it, to the left.
+    line: Vec<usize>,
+    /// What moves it on the `-` and on the `+` side. None on a side without it.
+    movers: [Option<Mover>; 2],
+}
+
+/// How wide a torn sheet may be that a straight line closes.
+const TORN_WIDE_M: f32 = 0.42;
+
+/// The straight lines that close the clothes where they tear between two loose
+/// pieces. `torn` has the points at the tears, and what is on the other side of
+/// each.
+fn across_tears(mut torn: Vec<(Mover, usize)>, points: &[Vec2]) -> Vec<[usize; 2]> {
+    torn.sort_unstable_by_key(|((island, limb), point)| (*island, *limb as u8, *point));
+    torn.dedup();
+    let mut lines = Vec::new();
+    for tear in torn.chunk_by(|a, b| a.0 == b.0) {
+        // One after the other, from one end of the tear.
+        let away = |from: usize, to: usize| points[from].distance_squared(points[to]);
+        let mut line: Vec<usize> = tear.iter().map(|(_, point)| *point).collect();
+        let start = line[0];
+        let Some(end) =
+            (line.iter().copied()).max_by(|a, b| away(start, *a).total_cmp(&away(start, *b)))
+        else {
+            continue;
+        };
+        line.sort_by(|a, b| away(end, *a).total_cmp(&away(end, *b)));
+        lines.extend(
+            (line.windows(2).map(|pair| [pair[0], pair[1]]))
+                .filter(|[a, b]| away(*a, *b) < TORN_WIDE_M * TORN_WIDE_M),
+        );
+    }
+    lines
+}
+
+/// The closed ends of the clothes in a cut through the whole body.
+///
+/// A sleeve can hang in front of the trunk and belong to another loose piece.
+/// Then no line divides what both enclose together, so each piece gets the ends
+/// of its own clothes and its own skin. They may overlap.
+///
+/// `verts` has the point of each vertex of the edge, and `movers` what it moves
+/// with on each side. The edges of the clothes come first, then those of the
+/// skin.
+fn piece_ends(
+    points: &mut Points,
+    verts: &[usize],
+    (cloth, skin): (&[CutSeg], &[CutSeg]),
+    movers: &[Vec<Mover>; 2],
+) -> Vec<PieceEnd> {
+    let welded = |seg: &CutSeg| [verts[seg.a], verts[seg.b]];
+    let skin_edges: Vec<[usize; 2]> = skin.iter().map(welded).collect();
+    // The head has a mesh of its own, so the edge of the skin is open at the neck,
+    // and a straight line closes it.
+    let skin_lines = joined_loops(&skin_edges, &points.at);
+    let mut on_line = vec![false; points.at.len()];
+    for &point in skin_lines.iter().flatten() {
+        on_line[point] = true;
+    }
+    // Both sides have the same ends when the same vertices belong together.
+    let mut pairs: Vec<(Mover, Mover)> = Vec::new();
+    for pair in movers[0].iter().copied().zip(movers[1].iter().copied()) {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    let is_shared = (pairs.iter().enumerate())
+        .all(|(at, a)| pairs[at + 1..].iter().all(|b| a.0 != b.0 && a.1 != b.1));
+    let mut ends = Vec::new();
+    for side in 0..if is_shared { 1 } else { 2 } {
+        let own = &movers[side];
+        let mut all: Vec<Mover> = own.clone();
+        all.sort_unstable_by_key(|(island, limb)| (*island, *limb as u8));
+        all.dedup();
+        // The parts of the skin, and what each of them moves with.
+        let mut with: Vec<With> = vec![([0; 2], Group::Core); points.at.len()];
+        for vert in skin.iter().flat_map(|seg| [seg.a, seg.b]) {
+            let (island, limb) = own[vert];
+            with[verts[vert]] = ([island, 0], limb);
+        }
+        let mut parts: Vec<(Mover, Vec<usize>)> = Vec::new();
+        for line in &skin_lines {
+            for part in cut_apart(line.clone(), &with, &points.at) {
+                let most = (all.iter().copied()).max_by_key(|&(island, limb)| {
+                    let is_own = |point: &&usize| with[**point] == ([island, 0], limb);
+                    part.iter().filter(is_own).count()
+                });
+                parts.extend(most.map(|mover| (mover, part)));
+            }
+        }
+        for mover in all {
+            let edges: Vec<[usize; 2]> = (cloth.iter())
+                .filter(|seg| own[seg.a] == mover || own[seg.b] == mover)
+                .map(welded)
+                .collect();
+            if edges.is_empty() {
+                continue;
+            }
+            let mut inside: Vec<[usize; 2]> = (skin.iter())
+                .filter(|seg| own[seg.a] == mover && own[seg.b] == mover)
+                .map(welded)
+                .filter(|edge| edge.iter().all(|&point| !on_line[point]))
+                .collect();
+            for (_, part) in parts.iter().filter(|part| part.0 == mover) {
+                let next = part.iter().cycle().skip(1);
+                inside.extend(part.iter().zip(next).map(|(&a, &b)| [a, b]));
+            }
+            // Both pieces of a torn sheet close it with the same line.
+            let torn: Vec<(Mover, usize)> = (cloth.iter())
+                .flat_map(|seg| [(seg.a, seg.b), (seg.b, seg.a)])
+                .filter(|&(from, to)| own[from] == mover && own[to] != mover)
+                .map(|(_, to)| (own[to], verts[to]))
+                .collect();
+            inside.extend(across_tears(torn, &points.at));
+            let movers = if is_shared {
+                let pair = pairs.iter().find(|pair| pair.0 == mover);
+                [Some(mover), pair.map(|pair| pair.1)]
+            } else {
+                [0, 1].map(|at| (at == side).then_some(mover))
+            };
+            let lines = points.enclosed(&edges, &inside).into_iter();
+            ends.extend(lines.map(|line| PieceEnd { line, movers }));
+        }
+    }
+    ends
+}
+
+/// How much of a sheet of cloth has to belong to a second loose piece of the body
+/// before the sheet tears, in square metres.
+const TEAR_M2: f32 = 0.001;
+
+/// What a point of the edge of a cut moves with: its loose piece on each side of
+/// the cut, and its arm or leg.
+type With = ([u8; 2], Group);
+
+/// How much of an outline has to move with something else before the closed end
+/// is cut there, in metres. A buckle or a strap stays with what is around it.
+const RUN_M: f32 = 0.04;
+
+/// Cuts the area inside of `outline` with straight lines, so that each part of
+/// it moves with one thing.
+///
+/// A hand that hangs beside the thigh reaches into it, and both then have one
+/// outline. The lower half of an arm hangs on a half of the trunk by the shoulder
+/// alone. One closed end for both would stretch between them when they fall
+/// apart. The line goes from where the outline changes over to the one thing to
+/// where it changes back.
+fn cut_apart(outline: Vec<usize>, with: &[With], pts: &[Vec2]) -> Vec<Vec<usize>> {
+    let count = outline.len();
+    let of = |at: usize| with[outline[at % count]];
+    let Some(first) = (0..count).find(|&at| of(at) != of(at + count - 1)) else {
+        return vec![outline];
+    };
+    // The runs of points that move with the same thing: where each of them
+    // begins, and with what.
+    let mut runs: Vec<(usize, With)> = Vec::new();
+    for at in first..first + count {
+        if runs.last().is_none_or(|(_, last)| *last != of(at)) {
+            runs.push((at, of(at)));
+        }
+    }
+    let long = |from: usize, to: usize| -> f32 {
+        (from..to)
+            .map(|at| pts[outline[at % count]].distance(pts[outline[(at + 1) % count]]))
+            .sum()
+    };
+    // The shortest run goes to the longer one of its neighbours until all of them
+    // are long enough.
+    loop {
+        if runs.len() < 2 {
+            return vec![outline];
+        }
+        let end = |run: usize| match runs.get(run + 1) {
+            Some(next) => next.0,
+            None => runs[0].0 + count,
+        };
+        let size: Vec<f32> = (0..runs.len())
+            .map(|run| long(runs[run].0, end(run)))
+            .collect();
+        let Some(least) = (0..runs.len())
+            .filter(|&run| size[run] < RUN_M)
+            .min_by(|&a, &b| size[a].total_cmp(&size[b]))
+        else {
+            break;
+        };
+        let (before, after) = (
+            (least + runs.len() - 1) % runs.len(),
+            (least + 1) % runs.len(),
+        );
+        let to = if size[before] > size[after] {
+            before
+        } else {
+            after
+        };
+        runs[least].1 = runs[to].1;
+        // Runs of the same thing that now meet become one.
+        if runs.iter().all(|run| run.1 == runs[0].1) {
+            return vec![outline];
+        }
+        while runs[0].1 == runs[runs.len() - 1].1 {
+            runs.remove(0);
+        }
+        runs.dedup_by(|next, run| next.1 == run.1);
+    }
+    let ends: Vec<[usize; 2]> = (0..runs.len())
+        .map(|run| match runs.get(run + 1) {
+            Some(next) => [runs[run].0, next.0],
+            None => [runs[run].0, runs[0].0 + count],
+        })
+        .collect();
+    let shape: Vec<Vec2> = outline.iter().map(|&point| pts[point]).collect();
+    let is_inside = |[from, to]: [usize; 2]| {
+        let (from, to) = (from % count, to % count);
+        let (a, b) = (shape[from], shape[to]);
+        point_in_pts_2d((a + b) / 2.0, &shape)
+            && (0..count).all(|at| {
+                let next = (at + 1) % count;
+                [at, next].iter().any(|end| [from, to].contains(end))
+                    || !segments_intersect_proper(a, b, shape[at], shape[next])
+            })
+    };
+    let far = |[from, to]: [usize; 2]| shape[from % count].distance(shape[to % count]);
+    // Two outlines cross in a notch, and only a line from notch to notch lies
+    // inside. The notch can be a point or two beside the end of the run.
+    let near = |at: usize| at + count - 2..=at + count + 1;
+    let lines = (ends.into_iter())
+        .flat_map(|[from, to]| near(from).flat_map(move |from| near(to).map(move |to| [from, to])));
+    let Some([from, to]) = lines
+        .filter(|&[from, to]| to >= from + 2 && to + 2 <= from + count)
+        .filter(|&line| is_inside(line))
+        .min_by(|&a, &b| far(a).total_cmp(&far(b)))
+    else {
+        return vec![outline];
+    };
+    let part = |from: usize, to: usize| -> Vec<usize> {
+        (from..=to).map(|at| outline[at % count]).collect()
+    };
+    let mut parts = vec![part(from, to)];
+    parts.extend(cut_apart(part(to, from + count), with, pts));
+    parts
+}
+
+/// The closed lines that the directed `edges` between `welded_2d` form, with
+/// small gaps bridged.
+fn joined_loops(edges: &[[usize; 2]], welded_2d: &[Vec2]) -> Vec<Vec<usize>> {
+    // Deduplicate / cancel opposite double-sided segments.
+    let mut edge_counts: HashMap<(usize, usize), i32> = HashMap::default();
+    for &[a, b] in edges {
+        if a == b {
+            continue;
+        }
+        if let Some(rev) = edge_counts.get_mut(&(b, a))
+            && *rev > 0
+        {
+            *rev -= 1;
+            continue;
+        }
+        *edge_counts.entry((a, b)).or_insert(0) += 1;
+    }
+
+    let mut adj: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut total_edges = 0usize;
+    for (&(a, b), &count) in &edge_counts {
+        for _ in 0..count {
+            adj.entry(a).or_default().push(b);
+            total_edges += 1;
+        }
+    }
+    if total_edges < 3 {
+        return Vec::new();
+    }
+
+    // Walk directed half-edges into closed loops and open chains (non-manifold safe).
+    let mut closed_loops: Vec<Vec<usize>> = Vec::new();
+    let mut open_chains: Vec<Vec<usize>> = Vec::new();
+
+    let take_next =
+        |adj: &mut HashMap<usize, Vec<usize>>, at: usize, prev: Option<usize>| -> Option<usize> {
+            let outs = adj.get_mut(&at)?;
+            if outs.is_empty() {
+                adj.remove(&at);
+                return None;
+            }
+            let pick_idx = match prev {
+                None => outs.len() - 1,
+                Some(_) if outs.len() == 1 => 0,
+                Some(prev_wi) => {
+                    let p_prev = welded_2d[prev_wi];
+                    let p_at = welded_2d[at];
+                    let incoming = (p_at - p_prev).normalize_or_zero();
+                    // Pick outgoing edge with tightest right-most turn for consistent CCW outer tracing.
+                    let mut best_i = 0;
+                    let mut best_angle = f32::MAX;
+                    for (i, &cand) in outs.iter().enumerate() {
+                        let dir = (welded_2d[cand] - p_at).normalize_or_zero();
+                        let cross = incoming.x * dir.y - incoming.y * dir.x;
+                        let dot = incoming.dot(dir);
+                        let mut angle = cross.atan2(dot); // (-pi, pi]
+                        if angle <= -std::f32::consts::PI + 1.0e-5 {
+                            angle = std::f32::consts::PI;
+                        }
+                        if angle < best_angle {
+                            best_angle = angle;
+                            best_i = i;
+                        }
+                    }
+                    best_i
+                }
+            };
+            let to = outs.swap_remove(pick_idx);
+            if outs.is_empty() {
+                adj.remove(&at);
+            }
+            Some(to)
+        };
+
+    let max_steps = total_edges + 4;
+    let mut steps = 0usize;
+    while let Some(&start) = adj.keys().next() {
+        if steps > max_steps {
+            break;
+        }
+        let mut chain = vec![start];
+        while let Some(to) = {
+            let cur = *chain.last().unwrap();
+            let prev = (chain.len() >= 2).then(|| chain[chain.len() - 2]);
+            take_next(&mut adj, cur, prev)
+        } {
+            steps += 1;
+            if steps > max_steps {
+                break;
+            }
+            if let Some(back) = chain.iter().position(|&v| v == to) {
+                let closed = chain.split_off(back);
+                if closed.len() >= 3 {
+                    closed_loops.push(closed);
+                }
+                if chain.is_empty() {
+                    break;
+                }
+                // The walk goes on from the point where that loop closed.
+                chain.push(to);
+            } else {
+                chain.push(to);
+            }
+        }
+        if chain.len() >= 2 {
+            open_chains.push(chain);
+        }
+    }
+
+    // Greedily stitch tiny modeling gaps (<= MAX_BRIDGE_GAP) in open chains.
+    // Open chains wider than MAX_BRIDGE_GAP (single-sided cloth flaps) are dropped.
+    let mut changed = true;
+    while changed && !open_chains.is_empty() {
+        changed = false;
+        // First try self-closing any chain whose start and end are close.
+        let mut i = 0;
+        while i < open_chains.len() {
+            let chain = &open_chains[i];
+            let d = welded_2d[*chain.first().unwrap()].distance(welded_2d[*chain.last().unwrap()]);
+            if chain.len() >= 3 && d <= MAX_BRIDGE_GAP {
+                closed_loops.push(open_chains.swap_remove(i));
+                changed = true;
+            } else {
+                i += 1;
+            }
+        }
+        // Try connecting tail of chain A to head of chain B within MAX_BRIDGE_GAP.
+        let mut best: Option<(usize, usize, f32)> = None;
+        for a in 0..open_chains.len() {
+            let tail = welded_2d[*open_chains[a].last().unwrap()];
+            for b in 0..open_chains.len() {
+                if a == b {
+                    continue;
+                }
+                let head = welded_2d[*open_chains[b].first().unwrap()];
+                let d = tail.distance(head);
+                if d <= MAX_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((a, b, d));
+                }
+            }
+        }
+        if let Some((a, b, _)) = best {
+            let mut chain_b = open_chains.remove(b);
+            let target_a = if b < a { a - 1 } else { a };
+            open_chains[target_a].append(&mut chain_b);
+            changed = true;
+        }
+    }
+
+    // Bridge wider armor/droid shell seams (<= 8 cm) between open chains, then
+    // close substantial solid U-shaped open chains (e.g. vertical overhead cleave
+    // slicing down a robed torso or low-poly droid arm/pelvis plate) so solid
+    // cross-sections always receive molten wound caps instead of hollow shells.
+    const SHELL_BRIDGE_GAP: f32 = 0.085;
+    let mut bridged = true;
+    while bridged && open_chains.len() >= 2 {
+        bridged = false;
+        let mut best: Option<(usize, usize, f32)> = None;
+        for a in 0..open_chains.len() {
+            let tail = welded_2d[*open_chains[a].last().unwrap()];
+            for b in 0..open_chains.len() {
+                if a == b {
+                    continue;
+                }
+                let head = welded_2d[*open_chains[b].first().unwrap()];
+                let d = tail.distance(head);
+                if d <= SHELL_BRIDGE_GAP && best.is_none_or(|(_, _, bd)| d < bd) {
+                    best = Some((a, b, d));
+                }
+            }
+        }
+        if let Some((a, b, _)) = best {
+            let mut chain_b = open_chains.remove(b);
+            let target_a = if b < a { a - 1 } else { a };
+            open_chains[target_a].append(&mut chain_b);
+            bridged = true;
+        }
+    }
+    for chain in open_chains {
+        if chain.len() < 3 {
+            continue;
+        }
+        let first = welded_2d[*chain.first().unwrap()];
+        let last = welded_2d[*chain.last().unwrap()];
+        let gap = first.distance(last);
+        if gap > 0.42 {
+            continue;
+        }
+        let area = signed_area_2d(&chain, welded_2d).abs();
+        if area < 4.0e-4 {
+            continue;
+        }
+        closed_loops.push(chain);
+    }
+    closed_loops
+}
+
+/// How near a point lies to a line that counts as going through it.
+const TOUCH_M: f32 = 1.0e-6;
+
+/// How far apart two ends of an outline may be that rounding tore apart.
+const TORN_M: f32 = 1.0e-3;
+
+/// A point where two outlines cross, and the number of a point near it.
+type Crossing = (Vec2, usize);
+
+/// The outlines of the area that `loops` enclose together, with the points
+/// where they cross. The numbers of these points follow those of `pts`. An
+/// area counts when more of the loops run around it to the left than to the
+/// right. None when no loop crosses itself or another one.
+fn common_outlines(loops: &[Vec<usize>], pts: &[Vec2]) -> Option<(Vec<Vec<usize>>, Vec<Crossing>)> {
+    let lines: Vec<[usize; 2]> = (loops.iter())
+        .flat_map(|lp| (0..lp.len()).map(|i| [lp[i], lp[(i + 1) % lp.len()]]))
+        .filter(|[from, to]| from != to)
+        .collect();
+    let mut crossings: Vec<Crossing> = Vec::new();
+    // The points on each line, by how far along it they lie.
+    let mut on: Vec<Vec<(f32, usize)>> = vec![Vec::new(); lines.len()];
+    for (i, &[a, b]) in lines.iter().enumerate() {
+        let (at, along) = (pts[a], pts[b] - pts[a]);
+        for (j, &[c, d]) in lines.iter().enumerate().skip(i + 1) {
+            // How far the ends of each line lie to the left of the other one.
+            let side = |from: usize, to: usize, of: usize| {
+                let [from, to, of] = [from, to, of].map(|at| pts[at].as_dvec2());
+                (to - from).perp_dot(of - from)
+            };
+            let (c_side, d_side) = (side(a, b, c), side(a, b, d));
+            let (a_side, b_side) = (side(c, d, a), side(c, d, b));
+            if c_side * d_side >= 0.0 || a_side * b_side >= 0.0 {
+                continue;
+            }
+            let share = (a_side / (a_side - b_side)) as f32;
+            let share_there = (c_side / (c_side - d_side)) as f32;
+            let point = at + along * share;
+            // Lines that lie on each other cross a third one at one place.
+            let is_there = |at: Vec2| at.distance(point) < TOUCH_M;
+            let known = [a, b, c, d].into_iter().find(|&end| is_there(pts[end]));
+            let known = known.or_else(|| {
+                let number = crossings.iter().position(|&(at, _)| is_there(at))?;
+                Some(pts.len() + number)
+            });
+            let number = known.unwrap_or_else(|| {
+                crossings.push((point, if share < 0.5 { a } else { b }));
+                pts.len() + crossings.len() - 1
+            });
+            on[i].push((share, number));
+            on[j].push((share_there, number));
+        }
+    }
+    if crossings.is_empty() {
+        return None;
+    }
+    let place = |point: usize| match pts.get(point) {
+        Some(&at) => at,
+        None => crossings[point - pts.len()].0,
+    };
+    // A point that only touches a line splits it too.
+    let mut corners: Vec<usize> = loops.iter().flatten().copied().collect();
+    corners.sort_unstable();
+    corners.dedup();
+    for (&[a, b], on) in lines.iter().zip(&mut on) {
+        let (at, along) = (pts[a], pts[b] - pts[a]);
+        let long = along.length();
+        if long < TOUCH_M {
+            continue;
+        }
+        for &corner in corners.iter().filter(|&&corner| corner != a && corner != b) {
+            let from = pts[corner] - at;
+            let share = from.dot(along) / (long * long);
+            let is_beside = share * long > TOUCH_M && (1.0 - share) * long > TOUCH_M;
+            if is_beside && (from.perp_dot(along) / long).abs() < TOUCH_M {
+                on.push((share, corner));
+            }
+        }
+    }
+    // Between two such points the area on each side of a line is the same all
+    // along. `net` has how many lines run from the first point to the second
+    // one, less those that run back.
+    let mut net: HashMap<(usize, usize), i32> = HashMap::default();
+    for (&[a, b], on) in lines.iter().zip(&mut on) {
+        on.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut from = a;
+        for to in on.iter().map(|&(_, point)| point).chain([b]) {
+            if from != to {
+                let (key, way) = if from < to {
+                    ((from, to), 1)
+                } else {
+                    ((to, from), -1)
+                };
+                *net.entry(key).or_insert(0) += way;
+            }
+            from = to;
+        }
+    }
+    let mut pieces: Vec<([usize; 2], i32)> = (net.into_iter())
+        .filter(|&(_, count)| count != 0)
+        .map(|((from, to), count)| ([from, to], count))
+        .collect();
+    pieces.sort_unstable();
+    // How often the loops run around the area on the left of each piece. A
+    // straight line from the middle of the piece outward crosses all lines
+    // that count.
+    let around: Vec<i32> = (pieces.iter().enumerate())
+        .map(|(own, &([a, b], _))| {
+            let (from, to) = (place(a), place(b));
+            let flat = (to.x - from.x).abs() > (to.y - from.y).abs();
+            // The line goes to the side with the smaller x, or for a flat
+            // piece to the side with the smaller y.
+            let turned = |at: Vec2| if flat { Vec2::new(at.y, -at.x) } else { at };
+            let (from, to) = (turned(from), turned(to));
+            let middle = (from + to) * 0.5;
+            let beyond: i32 = (pieces.iter().enumerate())
+                .filter(|&(other, _)| other != own)
+                .map(|(_, &([c, d], count))| {
+                    let (c, d) = (turned(place(c)), turned(place(d)));
+                    if (c.y > middle.y) == (d.y > middle.y) {
+                        return 0;
+                    }
+                    let x = c.x + (d.x - c.x) * (middle.y - c.y) / (d.y - c.y);
+                    match (x < middle.x, d.y > c.y) {
+                        (false, _) => 0,
+                        (true, true) => -count,
+                        (true, false) => count,
+                    }
+                })
+                .sum();
+            // `beyond` is the area on the side of the smaller x. That side is
+            // on the left of a piece that runs up.
+            match to.y > from.y {
+                true => beyond,
+                false => beyond + pieces[own].1,
+            }
+        })
+        .collect();
+    let mut next: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut starts: Vec<usize> = Vec::new();
+    for (&([a, b], count), left) in pieces.iter().zip(around) {
+        let (from, to) = match (left > 0, left - count > 0) {
+            (true, false) => (a, b),
+            (false, true) => (b, a),
+            _ => continue,
+        };
+        next.entry(from).or_default().push(to);
+        starts.push(from);
+    }
+    let mut outlines = Vec::new();
+    for &start in &starts {
+        let mut walk = vec![start];
+        loop {
+            // The sharpest turn to the left keeps areas apart that only touch.
+            let own = walk[walk.len() - 1];
+            let at = place(own);
+            let came = (walk.len() > 1).then(|| at - place(walk[walk.len() - 2]));
+            let turn = |to: usize| came.map_or(0.0, |came| came.angle_to(place(to) - at));
+            let ways = next.entry(own).or_default();
+            let way = (0..ways.len()).max_by(|&a, &b| turn(ways[a]).total_cmp(&turn(ways[b])));
+            let to = match way {
+                Some(way) => ways.swap_remove(way),
+                None if walk.len() < 2 => break,
+                // Rounding tore the outline here. It goes on at the nearest
+                // point that is left, or at a point of its own.
+                None => {
+                    let far = |&point: &usize| place(point).distance(at);
+                    let left =
+                        |point: &&usize| next.get(*point).is_some_and(|ways| !ways.is_empty());
+                    let other = starts.iter().filter(left).copied();
+                    let nearest = (other.chain(walk[..walk.len() - 1].iter().copied()))
+                        .min_by(|a, b| far(a).total_cmp(&far(b)));
+                    match nearest.filter(|point| far(point) < TORN_M) {
+                        Some(point) => point,
+                        None => break,
+                    }
+                }
+            };
+            if let Some(back) = walk.iter().position(|&point| point == to) {
+                let closed = walk.split_off(back);
+                if closed.len() >= 3 {
+                    outlines.push(closed);
+                }
+                if walk.is_empty() {
+                    break;
+                }
+            }
+            walk.push(to);
+        }
+    }
+    Some((outlines, crossings))
 }
 
 /// Normalizes a list of `(joint, weight)` pairs down to the top-4 weights.
@@ -2424,18 +4013,58 @@ fn sample_cap_local_skin(
     top4_normalized(&mut acc[..acc_len], fallback)
 }
 
+/// A rim point that is nearer to the plane than this lies on it, in metres.
+const FLAT_M: f32 = 1.0e-4;
+
+/// How far the cap lies past the plane at `p2`, where the points `rim` of its
+/// contour lie as far past it as their second number says. `edges` joins them.
+/// A point of the contour takes the value of its edge. A point inside takes a
+/// mean of the whole contour, in which near points count most.
+fn lift_at(p2: Vec2, rim_dist: f32, rim: &[(Vec2, f32)], edges: &[(usize, usize)]) -> f32 {
+    if rim.is_empty() {
+        return 0.0;
+    }
+    if rim_dist <= 1.0e-4 {
+        let nearest = (edges.iter())
+            .map(|&(a, b)| {
+                let ((pa, la), (pb, lb)) = (rim[a], rim[b]);
+                let along = pb - pa;
+                let t =
+                    ((p2 - pa).dot(along) / along.length_squared().max(1.0e-10)).clamp(0.0, 1.0);
+                (p2.distance_squared(pa + along * t), la + (lb - la) * t)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        return nearest.map_or(0.0, |(_, lift)| lift);
+    }
+    let (sum, total) = (rim.iter()).fold((0.0, 0.0), |(sum, total), (at, lift)| {
+        let weight = 1.0 / (p2.distance_squared(*at) + 1.0e-6);
+        (sum + lift * weight, total + weight)
+    });
+    sum / total
+}
+
 /// Removes consecutive duplicate or nearly collinear vertices from a loop.
-fn simplify_collinear(lp: &mut Vec<usize>, pts: &[Vec2]) {
+/// A vertex that `lifts` puts off the line between its neighbours stays.
+fn simplify_collinear(lp: &mut Vec<usize>, pts: &[Vec2], lifts: &[f32]) {
     let mut i = 0;
     while lp.len() >= 3 && i < lp.len() {
-        let prev = pts[lp[(i + lp.len() - 1) % lp.len()]];
-        let cur = pts[lp[i]];
-        let next = pts[lp[(i + 1) % lp.len()]];
+        let corners = [
+            lp[(i + lp.len() - 1) % lp.len()],
+            lp[i],
+            lp[(i + 1) % lp.len()],
+        ];
+        let [prev, cur, next] = corners.map(|at| pts[at]);
         let e1 = cur - prev;
         let e2 = next - cur;
         let l1 = e1.length();
         let l2 = e2.length();
-        if l1 < 1.0e-5 || l2 < 1.0e-5 || (e1.x * e2.y - e1.y * e2.x).abs() < 1.0e-5 * l1 * l2 {
+        let off_line = !lifts.is_empty() && {
+            let [before, own, after] = corners.map(|at| lifts[at]);
+            let between = before + (after - before) * l1 / (l1 + l2).max(1.0e-9);
+            (own - between).abs() > FLAT_M
+        };
+        let same = l1 < 1.0e-5 || l2 < 1.0e-5;
+        if same || (!off_line && (e1.x * e2.y - e1.y * e2.x).abs() < 1.0e-5 * l1 * l2) {
             lp.remove(i);
         } else {
             i += 1;
@@ -2600,7 +4229,7 @@ fn subdivide_interior_rim(
         dist_to_boundaries(mid) <= 2.5e-4
     };
 
-    let mut base_counts: HashMap<(u32, u32), usize> = HashMap::new();
+    let mut base_counts: HashMap<(u32, u32), usize> = HashMap::default();
     for &[a, b, c] in base_tris {
         for (u, v) in [(a, b), (b, c), (c, a)] {
             *base_counts.entry(edge_key(u, v)).or_insert(0) += 1;
@@ -2616,7 +4245,7 @@ fn subdivide_interior_rim(
     let passes = if base_tris.len() <= 64 { 2 } else { 1 };
     let mut cur_tris = base_tris.to_vec();
     for _ in 0..passes {
-        let mut mid_cache: HashMap<(u32, u32), u32> = HashMap::new();
+        let mut mid_cache: HashMap<(u32, u32), u32> = HashMap::default();
         let mut next_boundary: HashSet<(u32, u32)> = HashSet::new();
         let mut next_tris = Vec::with_capacity(cur_tris.len() * 4);
         let mut get_mid = |pts: &mut Vec<Vec2>, rim: &mut Vec<f32>, u: u32, v: u32| -> u32 {
@@ -2984,24 +4613,19 @@ pub fn ear_clip_2d(pts: &[Vec2]) -> Vec<[u32; 3]> {
             }
         }
         if !clipped {
-            // Degenerate/slightly self-touching polygon fallback: clip the most convex corner.
-            let mut best = 0;
-            let mut best_area = f32::NEG_INFINITY;
-            for i in 0..m {
-                let a = pts[idx[(i + m - 1) % m] as usize];
-                let b = pts[idx[i] as usize];
-                let c = pts[idx[(i + 1) % m] as usize];
-                let area = (b - a).perp_dot(c - a);
-                if area > best_area {
-                    best_area = area;
-                    best = i;
-                }
-            }
-            let ia = idx[(best + m - 1) % m];
-            let ib = idx[best];
-            let ic = idx[(best + 1) % m];
-            if best_area > 1.0e-10 {
-                out.push([ia, ib, ic]);
+            // The line touches itself, so no corner is free. The flattest corner
+            // goes. A large one could lie across the open air between two parts of
+            // the area.
+            let corner = |i: usize| [(i + m - 1) % m, i, (i + 1) % m].map(|at| idx[at]);
+            let area = |i: usize| {
+                let [a, b, c] = corner(i).map(|at| pts[at as usize]);
+                (b - a).perp_dot(c - a)
+            };
+            let best = (0..m)
+                .min_by(|&a, &b| area(a).abs().total_cmp(&area(b).abs()))
+                .unwrap_or(0);
+            if area(best) > 1.0e-10 {
+                out.push(corner(best));
             }
             idx.remove(best);
         }
@@ -3027,12 +4651,16 @@ fn point_in_tri_2d(p: Vec2, a: Vec2, b: Vec2, c: Vec2) -> bool {
 /// `src_islands` holds, for each source triangle, the island its halves took
 /// on `side`, or `None` when it put no triangle there. A source triangle with
 /// `None` adds nothing to the collar, and the others take their halves' island.
+///
+/// In a cut of one limb alone, `bounds` has a second bound beside the plane.
+/// The collar then lies along both of them, and leaves out what has no weight on
+/// the limb.
 #[allow(clippy::too_many_arguments)]
 fn build_collar(
     mesh: &MeshData,
     posed_pos: &[Vec3],
     pose_norm_of: &dyn Fn(usize) -> Vec3,
-    dist: &[f32],
+    (dist, bounds): (&[f32], &Bounds),
     rules: SlotRules<'_, '_>,
     inv_skin_matrices: &[Mat4],
     skinned: bool,
@@ -3059,57 +4687,64 @@ fn build_collar(
         pos: Vec3,
         norm: Vec3,
         band_d: f32, // >= 0 inside band [0, band]
+        scope: f32,  // `Bounds::scope` in metres, or 0
         joints: [u16; 4],
         weights: [f32; 4],
+        /// The vertex of the mesh, or `None` for a point that a clip made.
+        source: Option<u32>,
     }
 
-    // Zero-allocation stack polygon clipper (triangle clipped by 2 planes has <= 5 verts).
-    let clip_poly = |poly: &[PolyVert], keep_upper: bool| -> ([PolyVert; 8], usize) {
-        let mut out = [PolyVert::default(); 8];
-        let mut out_len = 0usize;
-        let n = poly.len();
-        if n == 0 {
-            return (out, 0);
+    // A triangle clipped by 3 planes has 6 corners at most.
+    #[derive(Clone, Copy, Default)]
+    struct Poly {
+        corners: [PolyVert; 8],
+        len: usize,
+    }
+
+    // Clips `poly` to the part where `keep` is 0 or more. Most triangles lie
+    // wholly inside, and stay as they are.
+    let clip_poly = |poly: &mut Poly, keep: &dyn Fn(&PolyVert) -> f32| {
+        let inside: [f32; 8] = std::array::from_fn(|i| match i < poly.len {
+            true => keep(&poly.corners[i]),
+            false => 0.0,
+        });
+        if inside.iter().all(|&at| at >= 0.0) {
+            return;
         }
-        for i in 0..n {
-            let a = poly[i];
-            let b = poly[(i + 1) % n];
-            let fa = if keep_upper {
-                band - a.band_d
-            } else {
-                a.band_d
-            };
-            let fb = if keep_upper {
-                band - b.band_d
-            } else {
-                b.band_d
-            };
-            let in_a = fa >= 0.0;
-            let in_b = fb >= 0.0;
-            if in_a && out_len < 8 {
-                out[out_len] = a;
-                out_len += 1;
+        let from = *poly;
+        poly.len = 0;
+        for i in 0..from.len {
+            let next = (i + 1) % from.len;
+            let (a, b) = (&from.corners[i], &from.corners[next]);
+            let (fa, fb) = (inside[i], inside[next]);
+            if fa >= 0.0 && poly.len < 8 {
+                poly.corners[poly.len] = *a;
+                poly.len += 1;
             }
-            if in_a != in_b && out_len < 8 {
+            if (fa >= 0.0) != (fb >= 0.0) && poly.len < 8 {
                 let t = (fa / (fa - fb)).clamp(0.0, 1.0);
-                let (j, w) = if skinned {
+                let (joints, weights) = if skinned {
                     merge_interp_skin(a.joints, a.weights, b.joints, b.weights, t)
                 } else {
                     ([0; 4], [1.0, 0.0, 0.0, 0.0])
                 };
-                out[out_len] = PolyVert {
+                poly.corners[poly.len] = PolyVert {
                     pos: a.pos.lerp(b.pos, t),
                     norm: a.norm.lerp(b.norm, t).normalize_or_zero(),
                     band_d: a.band_d + (b.band_d - a.band_d) * t,
-                    joints: j,
-                    weights: w,
+                    scope: a.scope + (b.scope - a.scope) * t,
+                    joints,
+                    weights,
+                    source: None,
                 };
-                out_len += 1;
+                poly.len += 1;
             }
         }
-        (out, out_len)
     };
 
+    // Where the collar already has a vertex of the mesh, for each island. Every
+    // triangle has points of its own, but a vertex is turned back only once.
+    let mut known: HashMap<(u32, u8), usize> = HashMap::default();
     let n_verts = posed_pos.len();
     for (ti, tri) in mesh.indices.as_chunks::<3>().0.iter().enumerate() {
         let [i0, i1, i2] = *tri;
@@ -3119,17 +4754,23 @@ fn build_collar(
         let Some(tri_island) = src_islands.get(ti).copied().flatten() else {
             continue;
         };
-        let d0 = dist[i0 as usize] * sign;
-        let d1 = dist[i1 as usize] * sign;
-        let d2 = dist[i2 as usize] * sign;
+        let corners = [i0 as usize, i1 as usize, i2 as usize];
+        let scoped = !bounds.scope.is_empty();
+        if scoped && corners.iter().all(|&at| bounds.share[at] < 1.0e-3) {
+            continue;
+        }
+        let past = if scoped { &bounds.plane[..] } else { dist };
+        let [d0, d1, d2] = corners.map(|at| past[at] * sign);
         // Quick reject if all three vertices are outside [0, band] on the same side.
-        if (d0 < 0.0 && d1 < 0.0 && d2 < 0.0) || (d0 > band && d1 > band && d2 > band) {
+        let before = d0 < 0.0 && d1 < 0.0 && d2 < 0.0 && (!scoped || side == Side::Pos);
+        if before || (d0 > band && d1 > band && d2 > band) {
             continue;
         }
         let mk = |idx: u32, bd: f32| PolyVert {
             pos: posed_pos[idx as usize],
             norm: pose_norm_of(idx as usize),
             band_d: bd,
+            scope: (bounds.scope.get(idx as usize)).map_or(0.0, |scope| scope * SCOPE_METRES),
             joints: if skinned {
                 mesh.joints[idx as usize]
             } else {
@@ -3140,65 +4781,100 @@ fn build_collar(
             } else {
                 [1.0, 0.0, 0.0, 0.0]
             },
+            source: Some(idx),
         };
-        let tri_poly = [mk(i0, d0), mk(i1, d1), mk(i2, d2)];
-        // Clip to band_d >= 0 and band_d <= band without heap allocations.
-        let (buf1, len1) = clip_poly(&tri_poly, false);
-        if len1 < 3 {
-            continue;
+        let mut tri_poly = Poly {
+            len: 3,
+            ..Poly::default()
+        };
+        for (corner, (at, d)) in (tri_poly.corners.iter_mut()).zip([(i0, d0), (i1, d1), (i2, d2)]) {
+            *corner = mk(at, d);
         }
-        let (buf2, len2) = clip_poly(&buf1[..len1], true);
-        if len2 < 3 {
-            continue;
-        }
-        let poly = &buf2[..len2];
         let valid = |slot: u16| rules.valid(slot, side, tri_island);
         let collar_fb = fallbacks.of(tri_island);
-        let base = collar.positions.len() as u32;
-        for pv in poly {
-            let pushed = pv.pos + pv.norm * COLLAR_PUSH_M;
-            let rel = pv.pos - args.plane.point;
-            let u_m = rel.dot(u_axis);
-            let v_m = rel.dot(v_axis);
-            let signed_z_m = pv.band_d * sign;
-            let (rp, rn, fj, fw) = if skinned {
-                let (fj, fw, _) = filter_skin_for_side(
-                    pv.joints,
-                    pv.weights,
-                    pv.pos,
-                    &valid,
-                    args.slot_positions,
-                    collar_fb,
-                );
-                let (rp, rn) = unskin_point_normal_cached(
-                    args.skin_matrices,
-                    inv_skin_matrices,
-                    fj,
-                    fw,
-                    pushed,
-                    pv.norm,
-                );
-                (rp, rn, fj, fw)
-            } else {
-                let rp = inv_rigid_mat.transform_point3(pushed).to_array();
-                let rn = (rigid_rot_t * pv.norm).normalize_or_zero().to_array();
-                (rp, rn, [0; 4], [1.0, 0.0, 0.0, 0.0])
+        // Clip to band_d >= 0 and band_d <= band without heap allocations. The
+        // skin that stays has two parts in a cut of one limb alone. One lies
+        // before the plane, and the other lies past it and outside of the limb.
+        let parts = if scoped && side == Side::Neg { 2 } else { 1 };
+        for part in 0..parts {
+            let past_plane = part == 1;
+            let mut poly = tri_poly;
+            let near: &dyn Fn(&PolyVert) -> f32 = match past_plane {
+                true => &|at| -at.band_d,
+                false => &|at| at.band_d,
             };
-            collar.positions.push(rp);
-            collar.normals.push(rn);
-            collar.uvs.push([u_m, v_m]);
-            collar
-                .colors
-                .push([pv.band_d, args.cut_seed, signed_z_m, 1.0]);
-            if skinned {
-                collar.joints.push(fj);
-                collar.weights.push(fw);
+            clip_poly(&mut poly, near);
+            let far: &dyn Fn(&PolyVert) -> f32 = match past_plane {
+                true => &|at| band + at.scope,
+                false => &|at| band - at.band_d,
+            };
+            if poly.len >= 3 {
+                clip_poly(&mut poly, far);
             }
-        }
-        for k in 1..(poly.len() - 1) {
-            collar
-                .indices
-                .extend([base, base + k as u32, base + (k + 1) as u32]);
+            if poly.len >= 3 && scoped {
+                match side {
+                    Side::Pos => clip_poly(&mut poly, &|at| at.scope),
+                    Side::Neg if past_plane => clip_poly(&mut poly, &|at| -at.scope),
+                    Side::Neg => {}
+                }
+            }
+            if poly.len < 3 {
+                continue;
+            }
+            let poly = &poly.corners[..poly.len];
+            let base = collar.positions.len() as u32;
+            for pv in poly {
+                let pushed = pv.pos + pv.norm * COLLAR_PUSH_M;
+                let rel = pv.pos - args.plane.point;
+                let u_m = rel.dot(u_axis);
+                let v_m = rel.dot(v_axis);
+                let signed_z_m = pv.band_d * sign;
+                let key = pv.source.map(|source| (source, tri_island));
+                let same = key.and_then(|key| known.get(&key)).copied();
+                if let Some(key) = key.filter(|_| same.is_none()) {
+                    known.insert(key, collar.positions.len());
+                }
+                let (rp, rn, fj, fw) = if let Some(at) = same.filter(|_| skinned) {
+                    (
+                        collar.positions[at],
+                        collar.normals[at],
+                        collar.joints[at],
+                        collar.weights[at],
+                    )
+                } else if skinned {
+                    let (fj, fw, _) = filter_skin_for_side(
+                        pv.joints, pv.weights, pv.pos, &valid, args, collar_fb,
+                    );
+                    let (rp, rn) = unskin_point_normal_cached(
+                        args.skin_matrices,
+                        inv_skin_matrices,
+                        fj,
+                        fw,
+                        pushed,
+                        pv.norm,
+                    );
+                    (rp, rn, fj, fw)
+                } else {
+                    let rp = inv_rigid_mat.transform_point3(pushed).to_array();
+                    let rn = (rigid_rot_t * pv.norm).normalize_or_zero().to_array();
+                    (rp, rn, [0; 4], [1.0, 0.0, 0.0, 0.0])
+                };
+                collar.positions.push(rp);
+                collar.normals.push(rn);
+                collar.uvs.push([u_m, v_m]);
+                collar
+                    .colors
+                    .push([pv.band_d, args.cut_seed, signed_z_m, 1.0]);
+                if skinned {
+                    collar.joints.push(fj);
+                    collar.weights.push(fw);
+                }
+            }
+            for k in 1..(poly.len() - 1) {
+                collar
+                    .indices
+                    .extend([base, base + k as u32, base + (k + 1) as u32]);
+            }
         }
     }
     collar

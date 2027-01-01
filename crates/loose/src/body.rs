@@ -13,7 +13,7 @@
 use glam::{Quat, Vec3};
 use ragdoll::{Group, Solid, Template, closest_on_segment};
 
-use crate::Frame;
+use crate::{Frame, Relief};
 
 /// A capsule: the segment between its two ends, and its radius. `turn`
 /// turns its node's frame to where the capsule is posed, for its part's
@@ -189,6 +189,9 @@ pub(crate) struct Part {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Body {
     pub(crate) parts: Vec<Part>,
+    /// The head and the trunk as they are drawn, which hair keeps off
+    /// (`Settings::hair`).
+    pub(crate) reliefs: Vec<Relief>,
 }
 
 /// How much longer the head is made at the top than the ragdoll's
@@ -240,7 +243,15 @@ impl Body {
             let [a, b] = part.ends;
             part.ends[1] = b + (b - a).normalize_or_zero() * CROWN;
         }
-        Body { parts }
+        Body {
+            parts,
+            reliefs: Vec::new(),
+        }
+    }
+
+    /// Lets hair keep off `relief` too.
+    pub fn relieve(&mut self, relief: Relief) {
+        self.reliefs.push(relief);
     }
 
     /// The capsules of the legs (the thighs, the shins and the feet): each

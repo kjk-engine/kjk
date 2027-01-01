@@ -32,6 +32,7 @@ fn droid() -> ModelIr {
         animations: Vec::new(),
         animation_scale: 1.0,
         affected_by_fog: true,
+        face: None,
         refusals: Vec::new(),
         folded: Vec::new(),
     }

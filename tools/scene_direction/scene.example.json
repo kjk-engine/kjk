@@ -1,0 +1,312 @@
+{
+ "format": 1,
+ "meta": {
+  "game": "example",
+  "module": "dock_01",
+  "dlg": "dock_tara",
+  "scene": "dock_tara_01",
+  "staging_mode": "anchored",
+  "facts_digest": "sha256:4a9c7e21d08b55f19c2041aa6e7b8813",
+  "catalogue_version": "start",
+  "stage": "finished",
+  "edited_by": "agent"
+ },
+ "idea": "Tara repairs a winch so that she does not have to hear the news that the visitor brings. When she puts the tool down, she is ready to hear it.",
+ "image": "A spanner lies on the winch, exactly straight, and nobody holds it.",
+ "turn": "E2",
+ "beats": [
+  {"from": "E0", "leads": "tara", "does": {"tara": "keeps the visitor at a distance", "player": "looks for a way to begin"}},
+  {"from": "E1", "leads": null, "does": {"tara": "hides what she has seen"}},
+  {"from": "E2", "leads": "tara", "does": {"tara": "forces the truth out", "player": "holds her look"}},
+  {"from": "E3", "leads": "player", "does": {"tara": "asks to be left alone", "player": "gives her room"}}
+ ],
+ "cast": {
+  "tara": {
+   "binding": {"kind": "owner"},
+   "presence": "always",
+   "body_type": "humanoid",
+   "limits": [],
+   "wants": "To talk about the winch and about nothing else.",
+   "hides": "That she already believes that her sister is dead.",
+   "begins": {"spot": "winch", "posture": "bent_over", "faces": {"kind": "spot", "id": "winch"}, "holds": {"right": "spanner"}, "activity": "tightens_bolt"}
+  },
+  "player": {
+   "binding": {"kind": "player"},
+   "presence": "always",
+   "body_type": "humanoid",
+   "limits": [],
+   "wants": "The player decides this.",
+   "hides": "",
+   "begins": {"spot": "gangway", "posture": "stand", "faces": {"kind": "actor", "id": "tara"}, "holds": {}, "activity": null}
+  }
+ },
+ "props": {
+  "spanner": {"kind": "tool", "label": "A heavy spanner with a worn grip.", "source": "scene_prop", "starts_at": {"held_by": "tara", "hand": "right"}},
+  "arrivals_board": {
+   "kind": "hologram",
+   "label": "The board with the names of the ships.",
+   "source": "area_object",
+   "area_tag": "example_board",
+   "starts_at": {"spot": "board"}
+  }
+ },
+ "lines": [
+  {
+   "node": "E0",
+   "voice": "dock_tara_01",
+   "voice_kind": "spoken",
+   "speaker": "tara",
+   "words": 10,
+   "duration_s": 3.6,
+   "comes_from": ["start"],
+   "can_wait": false,
+   "writer_notes": [{"id": "n1", "kind": "acting", "status": "used", "how": "She stays with her work and speaks toward the bolt."}],
+   "meaning": "She teases the visitor for being late and complains about her machine.",
+   "weight": "small",
+   "original_overrides": {"anim_list": "replace", "camera": "replace", "why": "The original only repeats a talking gesture and the usual camera angles."},
+   "face": [{"who": "tara", "at": "start", "feel": {"polite": 0.2}, "nuance": "Only the mouth is friendly. The eyes stay on the bolt."}],
+   "stress": [7],
+   "heard": [{"id": "h1", "second": 1.5, "kind": "exhale", "strength": 0.3, "note": "short, with the pull on the tool"}],
+   "eyes": [
+    {"who": "tara", "at": "start", "to": {"kind": "spot", "id": "winch"}, "head_follow": 0.7},
+    {"who": "player", "at": 4, "to": {"kind": "actor", "id": "tara", "part": "right_hand"}, "optional": true}
+   ],
+   "actions": [],
+   "camera": [
+    {
+     "at": "start",
+     "mode": "cut",
+     "shot": "medium",
+     "on": {"kind": "actor", "id": "tara"},
+     "over": {"kind": "spot", "id": "winch"},
+     "height": "low",
+     "lens": "long",
+     "why": "The machine stands between her and the visitor."
+    }
+   ],
+   "waits": null,
+   "variants": [],
+   "sure": 0.9,
+   "questions": []
+  },
+  {
+   "node": "E1",
+   "voice": null,
+   "voice_kind": "silent",
+   "speaker": "tara",
+   "words": 0,
+   "duration_s": 4.0,
+   "comes_from": ["E0->R0"],
+   "can_wait": false,
+   "writer_notes": [{"id": "n1", "kind": "staging", "status": "used", "how": "The board changes behind the visitor, and she understands before anyone speaks."}],
+   "weight": "small",
+   "original_overrides": {"anim_list": "replace", "camera": "replace", "why": "The original only repeats a talking gesture and the usual camera angles."},
+   "face": [{"who": "tara", "at": {"frac": 0.45}, "feel": {"afraid": 0.25}, "nuance": "The friendly mouth stays a moment too long."}],
+   "stress": [],
+   "heard": [],
+   "eyes": [
+    {"who": "tara", "at": {"frac": 0.25}, "to": {"kind": "prop", "id": "arrivals_board"}, "head_follow": 0.2},
+    {"who": "tara", "at": {"frac": 0.8}, "to": {"kind": "spot", "id": "winch"}, "style": "avert", "head_follow": 0.6}
+   ],
+   "actions": [
+    {
+     "id": "hand_stops",
+     "who": "tara",
+     "move": "stops_halfway",
+     "lands_on": {"frac": 0.4},
+     "hold_s": 1.0,
+     "blend": "pause_active",
+     "side": "right",
+     "size": 0.2,
+     "quality": ["sudden"],
+     "why": "She has read the board, and her hand knows it before her face does."
+    },
+    {
+     "id": "player_comes",
+     "who": "player",
+     "move": "walks_to",
+     "from": "start",
+     "to": "end",
+     "blend": "replace",
+     "size": 0.4,
+     "pace": "slow",
+     "quality": ["hesitant"],
+     "target": {"kind": "spot", "id": "crate"},
+     "state": {"spot": "crate", "faces": {"kind": "actor", "id": "tara"}},
+     "optional": true,
+     "why": "Bad news should not be called across a dock."
+    }
+   ],
+   "world": [{"at": {"frac": 0.1}, "prop": "arrivals_board", "does": "changes_picture", "why": "One name disappears."}],
+   "camera": [
+    {
+     "at": {"frac": 0.15},
+     "mode": "cut",
+     "shot": "close",
+     "on": {"kind": "actor", "id": "tara"},
+     "second": {"kind": "prop", "id": "arrivals_board"},
+     "focus": "subject",
+     "why": "The board is only a blurred light behind her."
+    },
+    {
+     "at": {"frac": 0.85},
+     "mode": "cut",
+     "shot": "detail",
+     "on": {"kind": "actor", "id": "tara", "part": "right_hand"},
+     "why": "The hand works again, but slower."
+    }
+   ],
+   "waits": null,
+   "variants": [],
+   "rule": "TARA-R1",
+   "sure": 0.8,
+   "questions": []
+  },
+  {
+   "node": "E2",
+   "voice": "dock_tara_02",
+   "voice_kind": "spoken",
+   "speaker": "tara",
+   "words": 10,
+   "duration_s": 4.6,
+   "comes_from": ["E1->R1"],
+   "can_wait": true,
+   "writer_notes": [
+    {"id": "n1", "kind": "staging", "status": "used", "how": "She lays the spanner down before she asks her question, and she lays it down straight."},
+    {"id": "n2", "kind": "acting", "status": "used", "how": "The words are an order. The breath before them shows the fear."}
+   ],
+   "meaning": "She wants to know at once whether her sister's ship escaped.",
+   "weight": "large",
+   "original_overrides": {"anim_list": "replace", "camera": "replace", "why": "The original only repeats a talking gesture and the usual camera angles."},
+   "face": [
+    {"who": "tara", "at": "start", "feel": {"afraid": 0.3}},
+    {"who": "tara", "at": 3, "feel": {"angry": 0.25, "afraid": 0.3}, "way": "orders", "nuance": "The jaw is firm. The eyelids do not move."}
+   ],
+   "stress": [1, 5],
+   "heard": [{"id": "h1", "second": 0.2, "kind": "inhale", "strength": 0.6}],
+   "eyes": [
+    {"who": "tara", "at": 0, "to": {"kind": "prop", "id": "spanner"}},
+    {"who": "tara", "at": 2, "to": {"kind": "actor", "id": "player", "part": "eyes"}, "head_follow": 0.9}
+   ],
+   "actions": [
+    {
+     "id": "spanner_down",
+     "who": "tara",
+     "move": "puts_down",
+     "lands_on": 1,
+     "hold_s": 0,
+     "blend": "replace",
+     "side": "right",
+     "size": 0.3,
+     "quality": ["sustained", "tense"],
+     "target": {"kind": "spot", "id": "winch"},
+     "state": {"put_down": {"hand": "right", "at_spot": "winch"}, "activity": null},
+     "why": "She wants to have both hands empty when she hears it."
+    },
+    {
+     "id": "rises",
+     "who": "tara",
+     "move": "rises_from_work",
+     "from": 4,
+     "to": 7,
+     "blend": "replace",
+     "size": 0.5,
+     "quality": ["sure"],
+     "state": {"posture": "stand", "faces": {"kind": "actor", "id": "player"}},
+     "why": "She will not hear this with a bent back."
+    }
+   ],
+   "camera": [
+    {"at": "start", "mode": "cut", "shot": "two", "on": {"kind": "actor", "id": "tara"}, "second": {"kind": "actor", "id": "player"}},
+    {
+     "at": 5,
+     "mode": "cut",
+     "shot": "over_shoulder",
+     "on": {"kind": "actor", "id": "tara"},
+     "over": {"kind": "actor", "id": "player"},
+     "why": "She rises into the picture."
+    }
+   ],
+   "waits": {
+    "tara": {"base": "stand_tense", "looks": [{"kind": "actor", "id": "player", "part": "eyes"}], "feel": {"afraid": 0.3}},
+    "player": {"base": "stand_idle", "looks": [{"kind": "actor", "id": "tara", "part": "face"}, {"kind": "prop", "id": "spanner"}]}
+   },
+   "variants": [],
+   "sure": 0.9,
+   "questions": []
+  },
+  {
+   "node": "E3",
+   "voice": "dock_tara_03",
+   "voice_kind": "spoken",
+   "speaker": "tara",
+   "words": 9,
+   "duration_s": 3.8,
+   "comes_from": ["E2->R2", "E2->R3"],
+   "can_wait": true,
+   "writer_notes": [],
+   "rule": "TARA-R2",
+   "meaning": "She accepts the news and asks to be alone.",
+   "weight": "still",
+   "original_overrides": {"anim_list": "replace", "camera": "replace", "why": "The original only repeats a talking gesture and the usual camera angles."},
+   "face": [
+    {"who": "tara", "at": "start", "feel": {"sad": 0.4}, "way": "confides"},
+    {"who": "tara", "at": "end", "feel": {"sad": 0.3}, "nuance": "No tears. She breathes through the mouth."}
+   ],
+   "stress": [5],
+   "heard": [{"id": "h1", "second": 3.5, "kind": "sigh", "strength": 0.3}],
+   "eyes": [{"who": "tara", "at": 2, "to": {"kind": "prop", "id": "spanner"}, "style": "avert", "head_follow": 0.3}],
+   "actions": [
+    {
+     "id": "touch",
+     "who": "tara",
+     "move": "touches_forearm",
+     "lands_on": 1,
+     "hold_s": 0.5,
+     "side": "left",
+     "size": 0.2,
+     "quality": ["light"],
+     "with": "player",
+     "why": "The visitor came here to tell her in person."
+    }
+   ],
+   "camera": [
+    {"at": "start", "mode": "keep"},
+    {"at": 6, "mode": "cut", "shot": "detail", "on": {"kind": "prop", "id": "spanner"}, "why": "The picture to remember."}
+   ],
+   "waits": {
+    "tara": {"base": "stand_tense", "looks": [{"kind": "prop", "id": "spanner"}, {"kind": "dir", "value": "down"}], "feel": {"sad": 0.3}},
+    "player": {"base": "stand_idle", "looks": [{"kind": "actor", "id": "tara", "part": "face"}]}
+   },
+   "variants": [
+    {
+     "when": {"any": [{"came_from": "E2->R3"}, {"wearing_heavy_armor": "player"}, {"actor_at_spot": {"actor": "player", "spot": "gangway"}}]},
+     "why": "The answer was cold, or the visitor stands too far away or wears heavy armor.",
+     "override": {
+      "drop_action_ids": ["touch"],
+      "add_actions": [{"id": "nod", "who": "tara", "move": "nods", "lands_on": 1, "size": 0.15, "why": "It is all that she can give now."}]
+     }
+    }
+   ],
+   "sure": 0.85,
+   "questions": []
+  }
+ ],
+ "new_moves": [
+  {
+   "name": "tightens_bolt",
+   "does": "Leans over the work and turns a tool in short pulls of a quarter turn. Now and then the hand sets the tool on again.",
+   "kind": "activity",
+   "layers": ["torso", "active_arm"],
+   "loops": true,
+   "paired": false,
+   "contact": "none",
+   "timing": {"prepare_s": 0.2, "peak_s": 0.6, "hold_s": [0.1, 0.3], "settle_s": 0.3},
+   "requires": {"postures": ["bent_over"], "held_prop_kinds": ["tool"], "spot_affordances": ["work_surface"]},
+   "fits": ["humanoid", "droid_biped"],
+   "params": ["side", "size", "pace", "quality"],
+   "interruptible": "blend_out",
+   "stand_in": "weld"
+  }
+ ]
+}

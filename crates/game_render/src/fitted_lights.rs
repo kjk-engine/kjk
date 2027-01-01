@@ -596,8 +596,9 @@ fn texels(texture: &TextureIr, side: usize) -> Option<(usize, usize, Vec<[f32; 3
             decoded_buf = dxt::decode(data, width, height, false)?;
             decoded_buf.as_slice()
         }
-        Encoding::Bc3 => {
-            decoded_buf = dxt::decode(data, width, height, true)?;
+        Encoding::Bc3 | Encoding::Bc5 | Encoding::Bc7 => {
+            decoded_buf =
+                asset_odyssey::texture::level_rgba(texture.encoding, data, width, height)?;
             decoded_buf.as_slice()
         }
     };
@@ -3472,6 +3473,8 @@ pub fn grid_key(loaded: &LoadedScene, game_key: &str, inputs: &LightInputs) -> s
             Encoding::Bc1Holes => 2,
             Encoding::Bc3 => 3,
             Encoding::Rgba16Float => 4,
+            Encoding::Bc5 => 5,
+            Encoding::Bc7 => 6,
         };
         h.update(&[enc]);
         h.update(&(tex.mips.len() as u64).to_le_bytes());

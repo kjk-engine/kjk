@@ -1071,6 +1071,7 @@ fn made_weather() -> kjk_game::viewer::WeatherModel {
         affected_by_fog: false,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
     kjk_game::viewer::WeatherModel {
         fall: Fall::Rain,

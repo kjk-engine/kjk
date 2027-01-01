@@ -303,6 +303,27 @@ serve idles, dialogue and cutscenes; the weapon is hidden out of combat.
   drop, each foot's offset and tilt. Probes: `kjk sim probes --only "foot
   plant"`.
 
+## The new bodies (`body_motion`, `game::settled`)
+- The new female and male bodies keep KOTOR's bone names and add finger
+  bones and extra bones (`lhlp_…`, `rhlp_…`) that no clip knows.
+  `body_motion::drive` places the extra bones after every pose: the
+  shoulders, the upper arms, the elbows, the forearms, the wrists, the last
+  finger joints, the hips, the thighs, the knees and the shins. The skin is
+  fitted to the same rules in `tools/mpfb_mannequin/joint_skin.py`, so both
+  must change together. A program that poses a new body without them breaks
+  its skin.
+- An arm that a clip turns by more than half a turn could be reached both
+  ways round. The extra bones remember the way it went
+  (`body_fit::Wound`), so its skin does not snap from one side to the other.
+- `body_motion::settle` corrects the finished pose, after every clip and
+  blend: first the feet, then the weapon in the hand, the fingers, the arms
+  and the second hand. `body_fit::Manner` tells it how much of the pose is
+  Jedi Academy's and whether Kyle holds the hilt with both hands there.
+- It changes only what is drawn. The sim never sees it. A body without the
+  extra bones is left alone.
+- The limits, the rules of the measurement and the results are in
+  `docs/BODY-MOTION-PLAN.md`.
+
 ## The head's look (`game::head_look`)
 - One owner of a head's and neck's turns (`Head::turn`): the level hold
   over a leaning spine, the look, a rifle's cheek weld and a raised gun's

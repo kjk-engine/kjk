@@ -3,8 +3,8 @@
 
 import bevy_pbr::render::mesh_view_bindings::{view};
 import kjk::odyssey_bindings::{
-    BOX_CASTS, GpuBox, GpuCapsule, GpuCaster, GpuLight, GpuTile, LIGHT_COMBAT, NO_TILE,
-    TILE_MASK_WORDS, VIS_ROOMS, boxes, lights, shadows
+    BOX_CASTS, CHAR_SELF_SHADOW_BIT, GpuBox, GpuCapsule, GpuCaster, GpuLight, GpuTile,
+    LIGHT_COMBAT, NO_TILE, TILE_MASK_WORDS, VIS_ROOMS, boxes, lights, shadows
 };
 @if(!RAY_QUERIES) import kjk::odyssey_bindings::{tile_atlas, tile_sampler};
 import kjk::odyssey_helpers::{max3};
@@ -261,6 +261,11 @@ fn shadow_tile_masks(frag_xy: vec2<f32>) -> vec3<u32> {
 fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32, frag_xy: vec2<f32>) -> Near {
     var near = no_casters();
     near.owner = owner;
+@if(RAY_QUERIES) {
+    let allow_self = (lights.enhanced & CHAR_SELF_SHADOW_BIT) != 0u && shadows.rays != 0u;
+} @else {
+    let allow_self = false;
+}
     let tile_masks = shadow_tile_masks(frag_xy);
     var cmask = tile_masks.x;
     let all = position - shadows.reach.xyz;
@@ -276,14 +281,17 @@ fn near_casters(position: vec3<f32>, normal: vec3<f32>, room: u32, owner: u32, f
             let floor_y = bitcast<f32>(shadows.casters[min(c, CASTERS - 1u)].tiles.z);
             let aloft = max((sphere.y - sphere.w) - floor_y, 0.0);
             let reach = sphere.w + SHADOW_REACH + min(aloft * 2.5, 14.0);
-            if apart2 >= reach * reach
-                || floor_y - position.y > STOREY + 0.5
-                || dot(normal, sphere.xyz - position) < -sphere.w
-            {
-                continue;
-            }
-            if shadows.casters[min(c, CASTERS - 1u)].lights.w == owner {
-                continue;
+            let is_own = shadows.casters[min(c, CASTERS - 1u)].lights.w == owner;
+            if !(allow_self && owner != NO_OWNER && is_own) {
+                if apart2 >= reach * reach
+                    || floor_y - position.y > STOREY + 0.5
+                    || dot(normal, sphere.xyz - position) < -sphere.w
+                {
+                    continue;
+                }
+                if is_own {
+                    continue;
+                }
             }
             if room < VIS_ROOMS
                 && (shadows.casters[min(c, CASTERS - 1u)].unseen[room / 32u] & (1u << (room % 32u))) != 0u

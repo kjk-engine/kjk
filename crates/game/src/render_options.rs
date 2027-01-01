@@ -19,6 +19,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// - `RT_DIRECT_BIT`: Phase 6 live ReSTIR DI fitted lights + twin suns on HW RT.
 /// - `RT_GI_BIT`: Phase 6 live DDGI diffuse global illumination on HW RT.
 /// - `RT_REFLECTIONS_BIT`: Phase 6 1-spp HW RT reflection fallback on SSR misses.
+/// - `CHAR_SELF_SHADOW_BIT`: Character mesh self-shadowing (HW RT / portrait contact shadows).
+/// - `STUDIO_IBL_BIT`: Calibrated studio HDRI IBL cubemap active.
+/// - `CHAR_DEBUG_SHIFT` / `CHAR_DEBUG_MASK`: 4-bit character look-dev debug mode.
 pub const ENHANCED_BIT: u32 = 1;
 
 pub const LINEAR_MAIN_BIT: u32 = 2;
@@ -38,6 +41,31 @@ pub const RT_DIRECT_BIT: u32 = 128;
 pub const RT_GI_BIT: u32 = 256;
 
 pub const RT_REFLECTIONS_BIT: u32 = 512;
+
+/// Allows character meshes to cast and receive self-shadows (via HW RT
+/// triangles / tight portrait contact shadows).
+pub const CHAR_SELF_SHADOW_BIT: u32 = 1024;
+
+/// Marks a calibrated studio HDRI IBL cubemap (linear Rgba16Float with
+/// roughness-prefiltered mip chain), enabling dielectric IBL reflections
+/// on `HAS_PBR_RM` surfaces and disabling game-hack warm probe tinting.
+pub const STUDIO_IBL_BIT: u32 = 2048;
+
+/// Bit shift and 4-bit mask for `CharacterLookDev::debug_mode` packed into
+/// `LightList::enhanced` (`0 = off`, `1 = diffuse`, `2 = specular`,
+/// `3 = skin_mask`, `4 = roughness`, `5 = cavity`, `6 = tangent_rejected`,
+/// `7 = final_normal`, `8 = clay`, `9 = shadows`).
+pub const CHAR_DEBUG_SHIFT: u32 = 12;
+pub const CHAR_DEBUG_MASK: u32 = 0xf;
+
+/// Runtime character look-dev & diagnostic shader flags folded into
+/// `LightList::enhanced` by `rolloff::tell_shader`.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CharacterLookDev {
+    pub self_shadow: bool,
+    pub studio_ibl: bool,
+    pub debug_mode: u32,
+}
 
 /// Whether Phase 4 PBR material response, normal mapping, and directional GI
 /// shading are enabled under Enhanced mode (`KJK_PBR=off` disables for A/B).
@@ -325,9 +353,19 @@ pub fn compute_shadow_rays_enabled() -> bool {
     })
 }
 
+/// Whether characters shade themselves (`CharacterLookDev::self_shadow`).
+static CHAR_SELF_SHADOW: AtomicBool = AtomicBool::new(false);
+
+/// Records whether characters shade themselves (`CHAR_SELF_SHADOW_BIT`).
+pub fn set_char_self_shadow(active: bool) {
+    CHAR_SELF_SHADOW.store(active, Ordering::Relaxed);
+}
+
 /// Shared predicate deciding whether pre-main-pass compute shadow rays are active
 /// for a scene camera. Used by `shadow_rays`, `spawn`, `scene_camera`, and `material`
 /// so shader specialization, prepass target writes, and compute dispatch stay in lockstep.
+/// `shadow_rays.wesl` leaves out a character's own body, so it rests while
+/// characters shade themselves in kjk Studio.
 pub fn compute_shadow_rays_active_for(
     traced: bool,
     enhanced: bool,
@@ -340,6 +378,7 @@ pub fn compute_shadow_rays_active_for(
         && traced
         && enhanced
         && compute_shadow_rays_enabled()
+        && !CHAR_SELF_SHADOW.load(Ordering::Relaxed)
         && !fitted_in_shaders
         && !shadow_debug
         && hdr

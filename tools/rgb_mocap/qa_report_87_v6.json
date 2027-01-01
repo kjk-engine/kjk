@@ -1,0 +1,5222 @@
+[
+  {
+    "clip": "forward_jump",
+    "src_group": "loco",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      76
+    ],
+    "selected_window": [
+      16,
+      76
+    ],
+    "exported_frames": 61,
+    "gaze_mode": "lock_forward",
+    "head_delta_applied_deg": 27.45,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 2,
+    "finger_boundaries_fixed": 30,
+    "before": {
+      "head_pitch_median_deg": 34.71,
+      "head_pitch_min_deg": 27.62,
+      "head_pitch_max_deg": 46.29,
+      "max_finger_step_deg": 40.72,
+      "mesh_min_z_min_mm": -0.11,
+      "mesh_min_z_max_mm": 427.07,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        62
+      ],
+      "n_frames": 61,
+      "head_pitch_median_deg": 8.63,
+      "head_pitch_min_deg": 7.72,
+      "head_pitch_max_deg": 12.38,
+      "max_finger_step_deg": 8.21,
+      "mesh_min_z_min_mm": -0.11,
+      "mesh_min_z_max_mm": 427.07,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\forward_jump.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "hturnl_180",
+    "src_group": "loco",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      98
+    ],
+    "selected_window": [
+      28,
+      74
+    ],
+    "exported_frames": 47,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 19.34,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 12,
+    "before": {
+      "head_pitch_median_deg": 26.8,
+      "head_pitch_min_deg": 20.46,
+      "head_pitch_max_deg": 29.82,
+      "max_finger_step_deg": 26.57,
+      "mesh_min_z_min_mm": -0.19,
+      "mesh_min_z_max_mm": 0.06,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        48
+      ],
+      "n_frames": 47,
+      "head_pitch_median_deg": 7.46,
+      "head_pitch_min_deg": 1.19,
+      "head_pitch_max_deg": 10.59,
+      "max_finger_step_deg": 9.45,
+      "mesh_min_z_min_mm": -0.19,
+      "mesh_min_z_max_mm": 0.06,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\hturnl_180.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "hturnl_90",
+    "src_group": "loco",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      94
+    ],
+    "selected_window": [
+      32,
+      74
+    ],
+    "exported_frames": 43,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 16.84,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 5,
+    "before": {
+      "head_pitch_median_deg": 22.24,
+      "head_pitch_min_deg": 18.99,
+      "head_pitch_max_deg": 27.01,
+      "max_finger_step_deg": 24.07,
+      "mesh_min_z_min_mm": -0.21,
+      "mesh_min_z_max_mm": 0.04,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        44
+      ],
+      "n_frames": 43,
+      "head_pitch_median_deg": 5.41,
+      "head_pitch_min_deg": 2.24,
+      "head_pitch_max_deg": 10.18,
+      "max_finger_step_deg": 13.18,
+      "mesh_min_z_min_mm": -0.21,
+      "mesh_min_z_max_mm": 0.04,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\hturnl_90.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "hturnr_180",
+    "src_group": "loco",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      54
+    ],
+    "selected_window": [
+      2,
+      49
+    ],
+    "exported_frames": 48,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 24.91,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 7,
+    "before": {
+      "head_pitch_median_deg": 32.32,
+      "head_pitch_min_deg": 17.79,
+      "head_pitch_max_deg": 40.0,
+      "max_finger_step_deg": 19.97,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": 0.2,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        49
+      ],
+      "n_frames": 48,
+      "head_pitch_median_deg": 7.79,
+      "head_pitch_min_deg": -7.01,
+      "head_pitch_max_deg": 15.1,
+      "max_finger_step_deg": 6.53,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": 0.2,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\hturnr_180.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "hturnr_90",
+    "src_group": "loco",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      51
+    ],
+    "selected_window": [
+      2,
+      47
+    ],
+    "exported_frames": 46,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 21.48,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 28.08,
+      "head_pitch_min_deg": 19.82,
+      "head_pitch_max_deg": 33.27,
+      "max_finger_step_deg": 12.77,
+      "mesh_min_z_min_mm": -0.29,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        47
+      ],
+      "n_frames": 46,
+      "head_pitch_median_deg": 6.71,
+      "head_pitch_min_deg": -1.58,
+      "head_pitch_max_deg": 11.81,
+      "max_finger_step_deg": 6.72,
+      "mesh_min_z_min_mm": -0.29,
+      "mesh_min_z_max_mm": 0.0,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\hturnr_90.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "pause1",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      276
+    ],
+    "selected_window": [
+      89,
+      205
+    ],
+    "exported_frames": 116,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 22.84,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 27.84,
+      "head_pitch_min_deg": 26.75,
+      "head_pitch_max_deg": 28.19,
+      "max_finger_step_deg": 3.88,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 2.41,
+      "loop_seam_finger_deg": 4.19
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        117
+      ],
+      "n_frames": 116,
+      "head_pitch_median_deg": 4.92,
+      "head_pitch_min_deg": 3.91,
+      "head_pitch_max_deg": 5.32,
+      "max_finger_step_deg": 1.0,
+      "mesh_min_z_min_mm": 0.01,
+      "mesh_min_z_max_mm": 0.14,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.1,
+      "loop_wrap_step_finger_deg": 0.73
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        117
+      ],
+      "n_frames": 116,
+      "head_pitch_median_deg": 4.92,
+      "head_pitch_min_deg": 3.91,
+      "head_pitch_max_deg": 5.32,
+      "max_finger_step_deg": 1.0,
+      "mesh_min_z_min_mm": 0.01,
+      "mesh_min_z_max_mm": 0.14,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.1,
+      "loop_wrap_step_finger_deg": 0.73
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\pause1.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\pause1.fbx"
+  },
+  {
+    "clip": "pause2",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      220
+    ],
+    "selected_window": [
+      31,
+      119
+    ],
+    "exported_frames": 88,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 19.19,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 24.19,
+      "head_pitch_min_deg": 23.01,
+      "head_pitch_max_deg": 26.88,
+      "max_finger_step_deg": 3.94,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 2.0,
+      "loop_seam_finger_deg": 4.67
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        89
+      ],
+      "n_frames": 88,
+      "head_pitch_median_deg": 5.03,
+      "head_pitch_min_deg": 3.85,
+      "head_pitch_max_deg": 7.0,
+      "max_finger_step_deg": 1.28,
+      "mesh_min_z_min_mm": 0.02,
+      "mesh_min_z_max_mm": 0.22,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.27,
+      "loop_wrap_step_finger_deg": 0.6
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        89
+      ],
+      "n_frames": 88,
+      "head_pitch_median_deg": 5.03,
+      "head_pitch_min_deg": 3.85,
+      "head_pitch_max_deg": 7.0,
+      "max_finger_step_deg": 1.28,
+      "mesh_min_z_min_mm": 0.02,
+      "mesh_min_z_max_mm": 0.22,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.27,
+      "loop_wrap_step_finger_deg": 0.6
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\pause2.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\pause2.fbx"
+  },
+  {
+    "clip": "pause3",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      268
+    ],
+    "selected_window": [
+      91,
+      199
+    ],
+    "exported_frames": 108,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 13.16,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [
+      "fist_bicep"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 2,
+    "finger_boundaries_fixed": 13,
+    "before": {
+      "head_pitch_median_deg": 18.16,
+      "head_pitch_min_deg": 16.9,
+      "head_pitch_max_deg": 19.73,
+      "max_finger_step_deg": 23.79,
+      "mesh_min_z_min_mm": -0.04,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 2.79,
+      "loop_seam_finger_deg": 26.57
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        109
+      ],
+      "n_frames": 108,
+      "head_pitch_median_deg": 5.18,
+      "head_pitch_min_deg": 3.88,
+      "head_pitch_max_deg": 6.29,
+      "max_finger_step_deg": 0.81,
+      "mesh_min_z_min_mm": 0.01,
+      "mesh_min_z_max_mm": 0.13,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.28,
+      "loop_wrap_step_finger_deg": 0.72
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        109
+      ],
+      "n_frames": 108,
+      "head_pitch_median_deg": 5.18,
+      "head_pitch_min_deg": 3.88,
+      "head_pitch_max_deg": 6.29,
+      "max_finger_step_deg": 0.81,
+      "mesh_min_z_min_mm": 0.01,
+      "mesh_min_z_max_mm": 0.13,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.28,
+      "loop_wrap_step_finger_deg": 0.72
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\pause3.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\pause3.fbx"
+  },
+  {
+    "clip": "pausebrd",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      222
+    ],
+    "selected_window": [
+      65,
+      209
+    ],
+    "exported_frames": 144,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 17.16,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 22.16,
+      "head_pitch_min_deg": -3.57,
+      "head_pitch_max_deg": 44.29,
+      "max_finger_step_deg": 8.06,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 3.18,
+      "loop_seam_finger_deg": 19.99
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        145
+      ],
+      "n_frames": 144,
+      "head_pitch_median_deg": 5.14,
+      "head_pitch_min_deg": -20.05,
+      "head_pitch_max_deg": 27.66,
+      "max_finger_step_deg": 4.8,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": 0.48,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.49,
+      "loop_wrap_step_finger_deg": 2.12
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        145
+      ],
+      "n_frames": 144,
+      "head_pitch_median_deg": 5.14,
+      "head_pitch_min_deg": -20.05,
+      "head_pitch_max_deg": 27.66,
+      "max_finger_step_deg": 4.8,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": 0.48,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.49,
+      "loop_wrap_step_finger_deg": 2.12
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\pausebrd.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\pausebrd.fbx"
+  },
+  {
+    "clip": "pauseinj",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      208
+    ],
+    "selected_window": [
+      87,
+      183
+    ],
+    "exported_frames": 96,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 30.94,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 48.94,
+      "head_pitch_min_deg": 44.45,
+      "head_pitch_max_deg": 55.5,
+      "max_finger_step_deg": 8.51,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 3.62,
+      "loop_seam_finger_deg": 15.33
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        97
+      ],
+      "n_frames": 96,
+      "head_pitch_median_deg": 18.24,
+      "head_pitch_min_deg": 13.59,
+      "head_pitch_max_deg": 24.56,
+      "max_finger_step_deg": 5.33,
+      "mesh_min_z_min_mm": 0.3,
+      "mesh_min_z_max_mm": 2.22,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.34,
+      "loop_wrap_step_finger_deg": 1.99
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        97
+      ],
+      "n_frames": 96,
+      "head_pitch_median_deg": 18.24,
+      "head_pitch_min_deg": 13.59,
+      "head_pitch_max_deg": 24.56,
+      "max_finger_step_deg": 5.33,
+      "mesh_min_z_min_mm": 0.3,
+      "mesh_min_z_max_mm": 2.22,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.34,
+      "loop_wrap_step_finger_deg": 1.99
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\root_motion\\pauseinj.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\in_place\\pauseinj.fbx"
+  },
+  {
+    "clip": "pausepsn",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      207
+    ],
+    "selected_window": [
+      21,
+      115
+    ],
+    "exported_frames": 94,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 0.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 78.92,
+      "head_pitch_min_deg": 74.55,
+      "head_pitch_max_deg": 84.03,
+      "max_finger_step_deg": 4.19,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 15.08,
+      "loop_seam_finger_deg": 13.62
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        95
+      ],
+      "n_frames": 94,
+      "head_pitch_median_deg": 78.94,
+      "head_pitch_min_deg": 76.02,
+      "head_pitch_max_deg": 84.03,
+      "max_finger_step_deg": 3.98,
+      "mesh_min_z_min_mm": -2.29,
+      "mesh_min_z_max_mm": -0.33,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.97,
+      "loop_wrap_step_finger_deg": 2.75
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        95
+      ],
+      "n_frames": 94,
+      "head_pitch_median_deg": 78.94,
+      "head_pitch_min_deg": 76.02,
+      "head_pitch_max_deg": 84.03,
+      "max_finger_step_deg": 3.98,
+      "mesh_min_z_min_mm": -2.29,
+      "mesh_min_z_max_mm": -0.33,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.97,
+      "loop_wrap_step_finger_deg": 2.75
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\pausepsn.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\pausepsn.fbx"
+  },
+  {
+    "clip": "pausestlh",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      181
+    ],
+    "selected_window": [
+      65,
+      170
+    ],
+    "exported_frames": 105,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 22.22,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 10,
+    "before": {
+      "head_pitch_median_deg": 30.22,
+      "head_pitch_min_deg": 25.05,
+      "head_pitch_max_deg": 34.85,
+      "max_finger_step_deg": 23.73,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 7.04,
+      "loop_seam_finger_deg": 34.91
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        106
+      ],
+      "n_frames": 105,
+      "head_pitch_median_deg": 8.04,
+      "head_pitch_min_deg": 2.89,
+      "head_pitch_max_deg": 12.67,
+      "max_finger_step_deg": 7.79,
+      "mesh_min_z_min_mm": -5.91,
+      "mesh_min_z_max_mm": -0.74,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.14,
+      "loop_wrap_step_finger_deg": 3.78
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        106
+      ],
+      "n_frames": 105,
+      "head_pitch_median_deg": 8.04,
+      "head_pitch_min_deg": 2.89,
+      "head_pitch_max_deg": 12.67,
+      "max_finger_step_deg": 7.79,
+      "mesh_min_z_min_mm": -5.91,
+      "mesh_min_z_max_mm": -0.74,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.14,
+      "loop_wrap_step_finger_deg": 3.78
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\pausestlh.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\pausestlh.fbx"
+  },
+  {
+    "clip": "run",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      77
+    ],
+    "selected_window": [
+      36,
+      59
+    ],
+    "exported_frames": 23,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 15.93,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 3,
+    "before": {
+      "head_pitch_median_deg": 23.93,
+      "head_pitch_min_deg": 23.18,
+      "head_pitch_max_deg": 25.27,
+      "max_finger_step_deg": 17.58,
+      "mesh_min_z_min_mm": -0.22,
+      "mesh_min_z_max_mm": 0.21,
+      "loop_seam_body_deg": 9.04,
+      "loop_seam_finger_deg": 28.46
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        24
+      ],
+      "n_frames": 23,
+      "head_pitch_median_deg": 8.0,
+      "head_pitch_min_deg": 7.32,
+      "head_pitch_max_deg": 8.77,
+      "max_finger_step_deg": 6.38,
+      "mesh_min_z_min_mm": -2.18,
+      "mesh_min_z_max_mm": -0.27,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 11.28,
+      "loop_wrap_step_finger_deg": 6.08
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        24
+      ],
+      "n_frames": 23,
+      "head_pitch_median_deg": 8.0,
+      "head_pitch_min_deg": 7.32,
+      "head_pitch_max_deg": 8.77,
+      "max_finger_step_deg": 6.38,
+      "mesh_min_z_min_mm": -2.18,
+      "mesh_min_z_max_mm": -0.27,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 11.28,
+      "loop_wrap_step_finger_deg": 6.08
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\run.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\run.fbx"
+  },
+  {
+    "clip": "run_backward",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      79
+    ],
+    "selected_window": [
+      35,
+      58
+    ],
+    "exported_frames": 23,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 12.51,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 26,
+    "before": {
+      "head_pitch_median_deg": 20.51,
+      "head_pitch_min_deg": 18.94,
+      "head_pitch_max_deg": 24.05,
+      "max_finger_step_deg": 36.95,
+      "mesh_min_z_min_mm": -0.05,
+      "mesh_min_z_max_mm": 2.73,
+      "loop_seam_body_deg": 8.01,
+      "loop_seam_finger_deg": 31.03
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        24
+      ],
+      "n_frames": 23,
+      "head_pitch_median_deg": 8.68,
+      "head_pitch_min_deg": 6.44,
+      "head_pitch_max_deg": 9.62,
+      "max_finger_step_deg": 6.5,
+      "mesh_min_z_min_mm": -10.83,
+      "mesh_min_z_max_mm": -3.64,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 1.97,
+      "loop_wrap_step_finger_deg": 4.59
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        24
+      ],
+      "n_frames": 23,
+      "head_pitch_median_deg": 8.68,
+      "head_pitch_min_deg": 6.44,
+      "head_pitch_max_deg": 9.62,
+      "max_finger_step_deg": 6.5,
+      "mesh_min_z_min_mm": -10.83,
+      "mesh_min_z_max_mm": -3.64,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 1.97,
+      "loop_wrap_step_finger_deg": 4.59
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\run_backward.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\run_backward.fbx"
+  },
+  {
+    "clip": "runinj",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      92
+    ],
+    "selected_window": [
+      47,
+      71
+    ],
+    "exported_frames": 24,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 30.26,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 48.26,
+      "head_pitch_min_deg": 45.78,
+      "head_pitch_max_deg": 51.5,
+      "max_finger_step_deg": 10.1,
+      "mesh_min_z_min_mm": -0.1,
+      "mesh_min_z_max_mm": 7.54,
+      "loop_seam_body_deg": 8.3,
+      "loop_seam_finger_deg": 44.16
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        25
+      ],
+      "n_frames": 24,
+      "head_pitch_median_deg": 18.02,
+      "head_pitch_min_deg": 15.95,
+      "head_pitch_max_deg": 19.97,
+      "max_finger_step_deg": 6.32,
+      "mesh_min_z_min_mm": -7.81,
+      "mesh_min_z_max_mm": 4.49,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 6.29,
+      "loop_wrap_step_finger_deg": 4.43
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        25
+      ],
+      "n_frames": 24,
+      "head_pitch_median_deg": 18.02,
+      "head_pitch_min_deg": 15.95,
+      "head_pitch_max_deg": 19.97,
+      "max_finger_step_deg": 6.32,
+      "mesh_min_z_min_mm": -7.81,
+      "mesh_min_z_max_mm": 4.49,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 6.29,
+      "loop_wrap_step_finger_deg": 4.43
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\root_motion\\runinj.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\in_place\\runinj.fbx"
+  },
+  {
+    "clip": "standstill",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      281
+    ],
+    "selected_window": [
+      159,
+      247
+    ],
+    "exported_frames": 88,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 14.34,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 19.34,
+      "head_pitch_min_deg": 18.73,
+      "head_pitch_max_deg": 20.78,
+      "max_finger_step_deg": 5.08,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 1.54,
+      "loop_seam_finger_deg": 5.07
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        89
+      ],
+      "n_frames": 88,
+      "head_pitch_median_deg": 5.11,
+      "head_pitch_min_deg": 4.45,
+      "head_pitch_max_deg": 6.12,
+      "max_finger_step_deg": 1.78,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.01,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.07,
+      "loop_wrap_step_finger_deg": 0.44
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        89
+      ],
+      "n_frames": 88,
+      "head_pitch_median_deg": 5.11,
+      "head_pitch_min_deg": 4.45,
+      "head_pitch_max_deg": 6.12,
+      "max_finger_step_deg": 1.78,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.01,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.07,
+      "loop_wrap_step_finger_deg": 0.44
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\standstill.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\standstill.fbx"
+  },
+  {
+    "clip": "strafe_left",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      149
+    ],
+    "selected_window": [
+      56,
+      96
+    ],
+    "exported_frames": 40,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 23.76,
+    "strafe_yaw_deg": -35.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 31.76,
+      "head_pitch_min_deg": 30.79,
+      "head_pitch_max_deg": 33.45,
+      "max_finger_step_deg": 3.56,
+      "mesh_min_z_min_mm": -3.43,
+      "mesh_min_z_max_mm": 0.02,
+      "loop_seam_body_deg": 4.74,
+      "loop_seam_finger_deg": 12.88
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        41
+      ],
+      "n_frames": 40,
+      "head_pitch_median_deg": 8.01,
+      "head_pitch_min_deg": 7.18,
+      "head_pitch_max_deg": 9.88,
+      "max_finger_step_deg": 2.09,
+      "mesh_min_z_min_mm": -4.66,
+      "mesh_min_z_max_mm": -0.42,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.94,
+      "loop_wrap_step_finger_deg": 1.84
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        41
+      ],
+      "n_frames": 40,
+      "head_pitch_median_deg": 8.01,
+      "head_pitch_min_deg": 7.18,
+      "head_pitch_max_deg": 9.88,
+      "max_finger_step_deg": 2.09,
+      "mesh_min_z_min_mm": -4.66,
+      "mesh_min_z_max_mm": -0.42,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.94,
+      "loop_wrap_step_finger_deg": 1.84
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\strafe_left.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\strafe_left.fbx"
+  },
+  {
+    "clip": "strafe_left_run",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      76
+    ],
+    "selected_window": [
+      42,
+      64
+    ],
+    "exported_frames": 22,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 10.12,
+    "strafe_yaw_deg": -42.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 18.12,
+      "head_pitch_min_deg": 15.66,
+      "head_pitch_max_deg": 20.96,
+      "max_finger_step_deg": 13.26,
+      "mesh_min_z_min_mm": -0.09,
+      "mesh_min_z_max_mm": 0.61,
+      "loop_seam_body_deg": 8.33,
+      "loop_seam_finger_deg": 17.59
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        23
+      ],
+      "n_frames": 22,
+      "head_pitch_median_deg": 8.35,
+      "head_pitch_min_deg": 5.55,
+      "head_pitch_max_deg": 10.08,
+      "max_finger_step_deg": 7.43,
+      "mesh_min_z_min_mm": -4.14,
+      "mesh_min_z_max_mm": -0.47,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 3.88,
+      "loop_wrap_step_finger_deg": 6.74
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        23
+      ],
+      "n_frames": 22,
+      "head_pitch_median_deg": 8.35,
+      "head_pitch_min_deg": 5.55,
+      "head_pitch_max_deg": 10.08,
+      "max_finger_step_deg": 7.43,
+      "mesh_min_z_min_mm": -4.14,
+      "mesh_min_z_max_mm": -0.47,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 3.88,
+      "loop_wrap_step_finger_deg": 6.74
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\strafe_left_run.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\strafe_left_run.fbx"
+  },
+  {
+    "clip": "strafe_right",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      127
+    ],
+    "selected_window": [
+      43,
+      80
+    ],
+    "exported_frames": 37,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 24.73,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 32.73,
+      "head_pitch_min_deg": 31.26,
+      "head_pitch_max_deg": 33.82,
+      "max_finger_step_deg": 7.11,
+      "mesh_min_z_min_mm": -0.51,
+      "mesh_min_z_max_mm": 0.04,
+      "loop_seam_body_deg": 3.3,
+      "loop_seam_finger_deg": 29.39
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        38
+      ],
+      "n_frames": 37,
+      "head_pitch_median_deg": 8.14,
+      "head_pitch_min_deg": 6.61,
+      "head_pitch_max_deg": 9.06,
+      "max_finger_step_deg": 3.95,
+      "mesh_min_z_min_mm": -4.33,
+      "mesh_min_z_max_mm": -0.92,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 2.63,
+      "loop_wrap_step_finger_deg": 4.22
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        38
+      ],
+      "n_frames": 37,
+      "head_pitch_median_deg": 8.14,
+      "head_pitch_min_deg": 6.61,
+      "head_pitch_max_deg": 9.06,
+      "max_finger_step_deg": 3.95,
+      "mesh_min_z_min_mm": -4.33,
+      "mesh_min_z_max_mm": -0.92,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.63,
+      "loop_wrap_step_finger_deg": 4.22
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\strafe_right.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\strafe_right.fbx"
+  },
+  {
+    "clip": "strafe_right_run",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      84
+    ],
+    "selected_window": [
+      25,
+      45
+    ],
+    "exported_frames": 20,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 10.84,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 18.84,
+      "head_pitch_min_deg": 17.93,
+      "head_pitch_max_deg": 19.71,
+      "max_finger_step_deg": 13.03,
+      "mesh_min_z_min_mm": -0.43,
+      "mesh_min_z_max_mm": 4.66,
+      "loop_seam_body_deg": 9.9,
+      "loop_seam_finger_deg": 22.07
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        21
+      ],
+      "n_frames": 20,
+      "head_pitch_median_deg": 8.09,
+      "head_pitch_min_deg": 7.14,
+      "head_pitch_max_deg": 8.98,
+      "max_finger_step_deg": 10.16,
+      "mesh_min_z_min_mm": 4.96,
+      "mesh_min_z_max_mm": 13.88,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 6.89,
+      "loop_wrap_step_finger_deg": 9.52
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        21
+      ],
+      "n_frames": 20,
+      "head_pitch_median_deg": 8.09,
+      "head_pitch_min_deg": 7.14,
+      "head_pitch_max_deg": 8.98,
+      "max_finger_step_deg": 10.16,
+      "mesh_min_z_min_mm": 4.96,
+      "mesh_min_z_max_mm": 13.88,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 6.89,
+      "loop_wrap_step_finger_deg": 9.52
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\strafe_right_run.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\strafe_right_run.fbx"
+  },
+  {
+    "clip": "vertical_jump",
+    "src_group": "loco",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      90
+    ],
+    "selected_window": [
+      13,
+      80
+    ],
+    "exported_frames": 68,
+    "gaze_mode": "lock_forward",
+    "head_delta_applied_deg": 17.97,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 12,
+    "before": {
+      "head_pitch_median_deg": 23.84,
+      "head_pitch_min_deg": 13.96,
+      "head_pitch_max_deg": 37.07,
+      "max_finger_step_deg": 23.77,
+      "mesh_min_z_min_mm": -0.11,
+      "mesh_min_z_max_mm": 343.87,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        69
+      ],
+      "n_frames": 68,
+      "head_pitch_median_deg": 6.42,
+      "head_pitch_min_deg": 5.2,
+      "head_pitch_max_deg": 8.12,
+      "max_finger_step_deg": 8.21,
+      "mesh_min_z_min_mm": -0.11,
+      "mesh_min_z_max_mm": 416.02,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\vertical_jump.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "walk",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      105
+    ],
+    "selected_window": [
+      57,
+      96
+    ],
+    "exported_frames": 39,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 21.89,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 3,
+    "finger_boundaries_fixed": 17,
+    "before": {
+      "head_pitch_median_deg": 29.89,
+      "head_pitch_min_deg": 28.17,
+      "head_pitch_max_deg": 32.19,
+      "max_finger_step_deg": 28.44,
+      "mesh_min_z_min_mm": -0.09,
+      "mesh_min_z_max_mm": 0.08,
+      "loop_seam_body_deg": 6.09,
+      "loop_seam_finger_deg": 49.61
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        40
+      ],
+      "n_frames": 39,
+      "head_pitch_median_deg": 8.02,
+      "head_pitch_min_deg": 6.39,
+      "head_pitch_max_deg": 10.32,
+      "max_finger_step_deg": 6.64,
+      "mesh_min_z_min_mm": -3.09,
+      "mesh_min_z_max_mm": -0.89,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.16,
+      "loop_wrap_step_finger_deg": 5.3
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        40
+      ],
+      "n_frames": 39,
+      "head_pitch_median_deg": 8.02,
+      "head_pitch_min_deg": 6.39,
+      "head_pitch_max_deg": 10.32,
+      "max_finger_step_deg": 6.64,
+      "mesh_min_z_min_mm": -3.09,
+      "mesh_min_z_max_mm": -0.89,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.16,
+      "loop_wrap_step_finger_deg": 5.3
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\walk.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\walk.fbx"
+  },
+  {
+    "clip": "walk_backward",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      142
+    ],
+    "selected_window": [
+      45,
+      84
+    ],
+    "exported_frames": 39,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 15.91,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 23.91,
+      "head_pitch_min_deg": 22.15,
+      "head_pitch_max_deg": 29.33,
+      "max_finger_step_deg": 11.31,
+      "mesh_min_z_min_mm": -4.63,
+      "mesh_min_z_max_mm": 0.15,
+      "loop_seam_body_deg": 26.0,
+      "loop_seam_finger_deg": 25.75
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        40
+      ],
+      "n_frames": 39,
+      "head_pitch_median_deg": 7.88,
+      "head_pitch_min_deg": 6.27,
+      "head_pitch_max_deg": 12.69,
+      "max_finger_step_deg": 5.2,
+      "mesh_min_z_min_mm": -3.83,
+      "mesh_min_z_max_mm": 2.9,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 3.28,
+      "loop_wrap_step_finger_deg": 3.92
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        40
+      ],
+      "n_frames": 39,
+      "head_pitch_median_deg": 7.88,
+      "head_pitch_min_deg": 6.27,
+      "head_pitch_max_deg": 12.69,
+      "max_finger_step_deg": 5.2,
+      "mesh_min_z_min_mm": -3.83,
+      "mesh_min_z_max_mm": 2.9,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 3.28,
+      "loop_wrap_step_finger_deg": 3.92
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\walk_backward.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\walk_backward.fbx"
+  },
+  {
+    "clip": "walkinj",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      142
+    ],
+    "selected_window": [
+      89,
+      127
+    ],
+    "exported_frames": 38,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 25.78,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 43.78,
+      "head_pitch_min_deg": 41.58,
+      "head_pitch_max_deg": 47.1,
+      "max_finger_step_deg": 7.58,
+      "mesh_min_z_min_mm": -0.39,
+      "mesh_min_z_max_mm": 0.07,
+      "loop_seam_body_deg": 5.12,
+      "loop_seam_finger_deg": 26.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        39
+      ],
+      "n_frames": 38,
+      "head_pitch_median_deg": 18.79,
+      "head_pitch_min_deg": 16.06,
+      "head_pitch_max_deg": 20.84,
+      "max_finger_step_deg": 3.81,
+      "mesh_min_z_min_mm": -4.12,
+      "mesh_min_z_max_mm": -0.96,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 1.68,
+      "loop_wrap_step_finger_deg": 3.2
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        39
+      ],
+      "n_frames": 38,
+      "head_pitch_median_deg": 18.79,
+      "head_pitch_min_deg": 16.06,
+      "head_pitch_max_deg": 20.84,
+      "max_finger_step_deg": 3.81,
+      "mesh_min_z_min_mm": -4.12,
+      "mesh_min_z_max_mm": -0.96,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 1.68,
+      "loop_wrap_step_finger_deg": 3.2
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\root_motion\\walkinj.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\in_place\\walkinj.fbx"
+  },
+  {
+    "clip": "walkstlh",
+    "src_group": "loco",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      181
+    ],
+    "selected_window": [
+      30,
+      86
+    ],
+    "exported_frames": 56,
+    "gaze_mode": "walk",
+    "head_delta_applied_deg": 32.46,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 2,
+    "before": {
+      "head_pitch_median_deg": 40.46,
+      "head_pitch_min_deg": 38.7,
+      "head_pitch_max_deg": 44.46,
+      "max_finger_step_deg": 15.88,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.08,
+      "loop_seam_body_deg": 6.77,
+      "loop_seam_finger_deg": 22.49
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        57
+      ],
+      "n_frames": 56,
+      "head_pitch_median_deg": 8.07,
+      "head_pitch_min_deg": 6.36,
+      "head_pitch_max_deg": 10.54,
+      "max_finger_step_deg": 3.4,
+      "mesh_min_z_min_mm": 1.3,
+      "mesh_min_z_max_mm": 5.86,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 1.56,
+      "loop_wrap_step_finger_deg": 3.49
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        57
+      ],
+      "n_frames": 56,
+      "head_pitch_median_deg": 8.07,
+      "head_pitch_min_deg": 6.36,
+      "head_pitch_max_deg": 10.54,
+      "max_finger_step_deg": 3.4,
+      "mesh_min_z_min_mm": 1.3,
+      "mesh_min_z_max_mm": 5.86,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 1.56,
+      "loop_wrap_step_finger_deg": 3.49
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\walkstlh.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\walkstlh.fbx"
+  },
+  {
+    "clip": "animloop01",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      321
+    ],
+    "selected_window": [
+      169,
+      297
+    ],
+    "exported_frames": 128,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 19.53,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "relaxed_open"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 24.53,
+      "head_pitch_min_deg": 23.54,
+      "head_pitch_max_deg": 25.71,
+      "max_finger_step_deg": 4.84,
+      "mesh_min_z_min_mm": -0.04,
+      "mesh_min_z_max_mm": -0.03,
+      "loop_seam_body_deg": 1.79,
+      "loop_seam_finger_deg": 6.98
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        129
+      ],
+      "n_frames": 128,
+      "head_pitch_median_deg": 4.99,
+      "head_pitch_min_deg": 4.01,
+      "head_pitch_max_deg": 6.18,
+      "max_finger_step_deg": 0.14,
+      "mesh_min_z_min_mm": 0.05,
+      "mesh_min_z_max_mm": 0.77,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.14,
+      "loop_wrap_step_finger_deg": 0.06
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        129
+      ],
+      "n_frames": 128,
+      "head_pitch_median_deg": 4.99,
+      "head_pitch_min_deg": 4.01,
+      "head_pitch_max_deg": 6.18,
+      "max_finger_step_deg": 0.14,
+      "mesh_min_z_min_mm": 0.05,
+      "mesh_min_z_max_mm": 0.77,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.14,
+      "loop_wrap_step_finger_deg": 0.06
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\animloop01.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\animloop01.fbx"
+  },
+  {
+    "clip": "animloop01_front",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      316
+    ],
+    "selected_window": [
+      147,
+      275
+    ],
+    "exported_frames": 128,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 25.96,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "relaxed_open"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 30.96,
+      "head_pitch_min_deg": 29.2,
+      "head_pitch_max_deg": 32.52,
+      "max_finger_step_deg": 1.77,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": -0.02,
+      "loop_seam_body_deg": 1.71,
+      "loop_seam_finger_deg": 4.75
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        129
+      ],
+      "n_frames": 128,
+      "head_pitch_median_deg": 5.03,
+      "head_pitch_min_deg": 3.9,
+      "head_pitch_max_deg": 6.6,
+      "max_finger_step_deg": 0.08,
+      "mesh_min_z_min_mm": 0.03,
+      "mesh_min_z_max_mm": 0.53,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.15,
+      "loop_wrap_step_finger_deg": 0.1
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        129
+      ],
+      "n_frames": 128,
+      "head_pitch_median_deg": 5.03,
+      "head_pitch_min_deg": 3.9,
+      "head_pitch_max_deg": 6.6,
+      "max_finger_step_deg": 0.08,
+      "mesh_min_z_min_mm": 0.03,
+      "mesh_min_z_max_mm": 0.53,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.15,
+      "loop_wrap_step_finger_deg": 0.1
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\animloop01_front.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\animloop01_front.fbx"
+  },
+  {
+    "clip": "animloop02",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      302
+    ],
+    "selected_window": [
+      25,
+      180
+    ],
+    "exported_frames": 155,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 21.12,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "cup_grip",
+      "relaxed_open"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 26.12,
+      "head_pitch_min_deg": -8.24,
+      "head_pitch_max_deg": 29.41,
+      "max_finger_step_deg": 12.95,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 14.04,
+      "loop_seam_finger_deg": 17.19
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        156
+      ],
+      "n_frames": 155,
+      "head_pitch_median_deg": 5.16,
+      "head_pitch_min_deg": -29.26,
+      "head_pitch_max_deg": 8.39,
+      "max_finger_step_deg": 7.36,
+      "mesh_min_z_min_mm": 0.14,
+      "mesh_min_z_max_mm": 1.72,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.09,
+      "loop_wrap_step_finger_deg": 4.62
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        156
+      ],
+      "n_frames": 155,
+      "head_pitch_median_deg": 5.16,
+      "head_pitch_min_deg": -29.26,
+      "head_pitch_max_deg": 8.39,
+      "max_finger_step_deg": 7.36,
+      "mesh_min_z_min_mm": 0.14,
+      "mesh_min_z_max_mm": 1.72,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 2.09,
+      "loop_wrap_step_finger_deg": 4.62
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\animloop02.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\in_place\\animloop02.fbx"
+  },
+  {
+    "clip": "animloop03",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      411
+    ],
+    "selected_window": [
+      92,
+      208
+    ],
+    "exported_frames": 116,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 15.68,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 8,
+    "finger_boundaries_fixed": 13,
+    "before": {
+      "head_pitch_median_deg": 29.68,
+      "head_pitch_min_deg": 23.23,
+      "head_pitch_max_deg": 34.04,
+      "max_finger_step_deg": 31.43,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 17.69,
+      "loop_seam_finger_deg": 31.99
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        117
+      ],
+      "n_frames": 116,
+      "head_pitch_median_deg": 14.01,
+      "head_pitch_min_deg": 7.65,
+      "head_pitch_max_deg": 18.39,
+      "max_finger_step_deg": 7.8,
+      "mesh_min_z_min_mm": 0.05,
+      "mesh_min_z_max_mm": 0.48,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.5,
+      "loop_wrap_step_finger_deg": 6.83
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        117
+      ],
+      "n_frames": 116,
+      "head_pitch_median_deg": 14.01,
+      "head_pitch_min_deg": 7.65,
+      "head_pitch_max_deg": 18.39,
+      "max_finger_step_deg": 7.8,
+      "mesh_min_z_min_mm": 0.05,
+      "mesh_min_z_max_mm": 0.48,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.5,
+      "loop_wrap_step_finger_deg": 6.83
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\animloop03.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\in_place\\animloop03.fbx"
+  },
+  {
+    "clip": "b11a3",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      143
+    ],
+    "selected_window": [
+      1,
+      143
+    ],
+    "exported_frames": 143,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 20.38,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "fist_tight",
+      "point_index"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 1,
+    "finger_boundaries_fixed": 8,
+    "before": {
+      "head_pitch_median_deg": 33.41,
+      "head_pitch_min_deg": 23.89,
+      "head_pitch_max_deg": 42.48,
+      "max_finger_step_deg": 42.18,
+      "mesh_min_z_min_mm": -0.12,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        144
+      ],
+      "n_frames": 143,
+      "head_pitch_median_deg": 13.04,
+      "head_pitch_min_deg": 3.52,
+      "head_pitch_max_deg": 22.16,
+      "max_finger_step_deg": 13.09,
+      "mesh_min_z_min_mm": -0.12,
+      "mesh_min_z_max_mm": 0.01,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\b11a3.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "bow",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      107
+    ],
+    "selected_window": [
+      21,
+      107
+    ],
+    "exported_frames": 87,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 7.96,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 52.84,
+      "head_pitch_min_deg": 22.77,
+      "head_pitch_max_deg": 79.31,
+      "max_finger_step_deg": 6.5,
+      "mesh_min_z_min_mm": -0.24,
+      "mesh_min_z_max_mm": 0.14,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        88
+      ],
+      "n_frames": 87,
+      "head_pitch_median_deg": 52.84,
+      "head_pitch_min_deg": 1.85,
+      "head_pitch_max_deg": 79.31,
+      "max_finger_step_deg": 3.45,
+      "mesh_min_z_min_mm": -0.24,
+      "mesh_min_z_max_mm": 0.14,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\bow.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "choke",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      230
+    ],
+    "selected_window": [
+      111,
+      198
+    ],
+    "exported_frames": 87,
+    "gaze_mode": "zero",
+    "head_delta_applied_deg": 0.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "throat_grip"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 2,
+    "finger_boundaries_fixed": 42,
+    "before": {
+      "head_pitch_median_deg": -18.12,
+      "head_pitch_min_deg": -21.65,
+      "head_pitch_max_deg": -15.82,
+      "max_finger_step_deg": 27.4,
+      "mesh_min_z_min_mm": -0.14,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 4.65,
+      "loop_seam_finger_deg": 46.73
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        88
+      ],
+      "n_frames": 87,
+      "head_pitch_median_deg": -18.12,
+      "head_pitch_min_deg": -21.65,
+      "head_pitch_max_deg": -15.82,
+      "max_finger_step_deg": 0.86,
+      "mesh_min_z_min_mm": 0.08,
+      "mesh_min_z_max_mm": 0.7,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.15,
+      "loop_wrap_step_finger_deg": 0.77
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        88
+      ],
+      "n_frames": 87,
+      "head_pitch_median_deg": -18.12,
+      "head_pitch_min_deg": -21.65,
+      "head_pitch_max_deg": -15.82,
+      "max_finger_step_deg": 0.86,
+      "mesh_min_z_min_mm": 0.08,
+      "mesh_min_z_max_mm": 0.7,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 2.15,
+      "loop_wrap_step_finger_deg": 0.77
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\root_motion\\choke.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\in_place\\choke.fbx"
+  },
+  {
+    "clip": "cuthand",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      58
+    ],
+    "selected_window": [
+      10,
+      58
+    ],
+    "exported_frames": 49,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 22.97,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 7,
+    "finger_boundaries_fixed": 39,
+    "before": {
+      "head_pitch_median_deg": 28.4,
+      "head_pitch_min_deg": 23.03,
+      "head_pitch_max_deg": 34.86,
+      "max_finger_step_deg": 31.51,
+      "mesh_min_z_min_mm": -0.27,
+      "mesh_min_z_max_mm": 0.34,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        50
+      ],
+      "n_frames": 49,
+      "head_pitch_median_deg": 5.47,
+      "head_pitch_min_deg": 0.6,
+      "head_pitch_max_deg": 11.9,
+      "max_finger_step_deg": 7.82,
+      "mesh_min_z_min_mm": -0.27,
+      "mesh_min_z_max_mm": 0.34,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\cuthand.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "flirt",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      281
+    ],
+    "selected_window": [
+      138,
+      275
+    ],
+    "exported_frames": 137,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 24.81,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 29.81,
+      "head_pitch_min_deg": 28.01,
+      "head_pitch_max_deg": 32.24,
+      "max_finger_step_deg": 13.89,
+      "mesh_min_z_min_mm": -0.1,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 6.14,
+      "loop_seam_finger_deg": 14.89
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        138
+      ],
+      "n_frames": 137,
+      "head_pitch_median_deg": 5.09,
+      "head_pitch_min_deg": 3.22,
+      "head_pitch_max_deg": 7.85,
+      "max_finger_step_deg": 8.27,
+      "mesh_min_z_min_mm": -1.8,
+      "mesh_min_z_max_mm": -0.17,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.53,
+      "loop_wrap_step_finger_deg": 1.44
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        138
+      ],
+      "n_frames": 137,
+      "head_pitch_median_deg": 5.09,
+      "head_pitch_min_deg": 3.22,
+      "head_pitch_max_deg": 7.85,
+      "max_finger_step_deg": 8.27,
+      "mesh_min_z_min_mm": -1.8,
+      "mesh_min_z_max_mm": -0.17,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.53,
+      "loop_wrap_step_finger_deg": 1.44
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\flirt.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\flirt.fbx"
+  },
+  {
+    "clip": "forcecrush",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      85
+    ],
+    "selected_window": [
+      1,
+      85
+    ],
+    "exported_frames": 85,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 34.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 8,
+    "before": {
+      "head_pitch_median_deg": 36.82,
+      "head_pitch_min_deg": 27.24,
+      "head_pitch_max_deg": 54.49,
+      "max_finger_step_deg": 24.68,
+      "mesh_min_z_min_mm": -0.18,
+      "mesh_min_z_max_mm": 0.11,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        86
+      ],
+      "n_frames": 85,
+      "head_pitch_median_deg": 4.03,
+      "head_pitch_min_deg": -6.58,
+      "head_pitch_max_deg": 23.01,
+      "max_finger_step_deg": 8.47,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.11,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\forcecrush.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "forcerage",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      145
+    ],
+    "selected_window": [
+      15,
+      145
+    ],
+    "exported_frames": 131,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 34.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 42,
+    "finger_boundaries_fixed": 155,
+    "before": {
+      "head_pitch_median_deg": 33.66,
+      "head_pitch_min_deg": 5.08,
+      "head_pitch_max_deg": 54.49,
+      "max_finger_step_deg": 82.33,
+      "mesh_min_z_min_mm": -0.12,
+      "mesh_min_z_max_mm": 0.2,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        132
+      ],
+      "n_frames": 131,
+      "head_pitch_median_deg": -0.09,
+      "head_pitch_min_deg": -28.28,
+      "head_pitch_max_deg": 20.55,
+      "max_finger_step_deg": 8.99,
+      "mesh_min_z_min_mm": -0.12,
+      "mesh_min_z_max_mm": 0.2,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\forcerage.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "g1r1",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      199
+    ],
+    "selected_window": [
+      62,
+      154
+    ],
+    "exported_frames": 92,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 25.82,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [
+      "saber"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 32.32,
+      "head_pitch_min_deg": 31.38,
+      "head_pitch_max_deg": 33.02,
+      "max_finger_step_deg": 4.29,
+      "mesh_min_z_min_mm": -0.04,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 2.59,
+      "loop_seam_finger_deg": 4.07
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        93
+      ],
+      "n_frames": 92,
+      "head_pitch_median_deg": 6.52,
+      "head_pitch_min_deg": 5.57,
+      "head_pitch_max_deg": 7.14,
+      "max_finger_step_deg": 1.86,
+      "mesh_min_z_min_mm": -2.38,
+      "mesh_min_z_max_mm": -0.36,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.19,
+      "loop_wrap_step_finger_deg": 0.9
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        93
+      ],
+      "n_frames": 92,
+      "head_pitch_median_deg": 6.52,
+      "head_pitch_min_deg": 5.57,
+      "head_pitch_max_deg": 7.14,
+      "max_finger_step_deg": 1.86,
+      "mesh_min_z_min_mm": -2.38,
+      "mesh_min_z_max_mm": -0.36,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.19,
+      "loop_wrap_step_finger_deg": 0.9
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\g1r1.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\g1r1.fbx"
+  },
+  {
+    "clip": "g1w1",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      136
+    ],
+    "selected_window": [
+      1,
+      136
+    ],
+    "exported_frames": 136,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 23.94,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "saber"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 5,
+    "before": {
+      "head_pitch_median_deg": 29.49,
+      "head_pitch_min_deg": 25.58,
+      "head_pitch_max_deg": 31.27,
+      "max_finger_step_deg": 28.13,
+      "mesh_min_z_min_mm": -1.44,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        137
+      ],
+      "n_frames": 136,
+      "head_pitch_median_deg": 5.58,
+      "head_pitch_min_deg": 1.81,
+      "head_pitch_max_deg": 7.36,
+      "max_finger_step_deg": 8.01,
+      "mesh_min_z_min_mm": -1.44,
+      "mesh_min_z_max_mm": 0.01,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\g1w1.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "g2r1",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      357
+    ],
+    "selected_window": [
+      234,
+      335
+    ],
+    "exported_frames": 101,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 28.74,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "saber"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 35.24,
+      "head_pitch_min_deg": 33.9,
+      "head_pitch_max_deg": 35.97,
+      "max_finger_step_deg": 7.26,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 3.79,
+      "loop_seam_finger_deg": 14.75
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        102
+      ],
+      "n_frames": 101,
+      "head_pitch_median_deg": 6.67,
+      "head_pitch_min_deg": 5.27,
+      "head_pitch_max_deg": 7.36,
+      "max_finger_step_deg": 0.18,
+      "mesh_min_z_min_mm": -1.23,
+      "mesh_min_z_max_mm": -0.16,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.15,
+      "loop_wrap_step_finger_deg": 0.08
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        102
+      ],
+      "n_frames": 101,
+      "head_pitch_median_deg": 6.67,
+      "head_pitch_min_deg": 5.27,
+      "head_pitch_max_deg": 7.36,
+      "max_finger_step_deg": 0.18,
+      "mesh_min_z_min_mm": -1.23,
+      "mesh_min_z_max_mm": -0.16,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.15,
+      "loop_wrap_step_finger_deg": 0.08
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\g2r1.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\in_place\\g2r1.fbx"
+  },
+  {
+    "clip": "g2w1",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      100
+    ],
+    "selected_window": [
+      5,
+      100
+    ],
+    "exported_frames": 96,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 19.69,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "saber",
+      "saber"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 3,
+    "finger_boundaries_fixed": 19,
+    "before": {
+      "head_pitch_median_deg": 24.12,
+      "head_pitch_min_deg": 16.13,
+      "head_pitch_max_deg": 25.24,
+      "max_finger_step_deg": 26.51,
+      "mesh_min_z_min_mm": -0.33,
+      "mesh_min_z_max_mm": 0.05,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        97
+      ],
+      "n_frames": 96,
+      "head_pitch_median_deg": 4.54,
+      "head_pitch_min_deg": -3.47,
+      "head_pitch_max_deg": 5.69,
+      "max_finger_step_deg": 9.74,
+      "mesh_min_z_min_mm": -0.33,
+      "mesh_min_z_max_mm": 0.05,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\g2w1.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "g4r1",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      231
+    ],
+    "selected_window": [
+      116,
+      225
+    ],
+    "exported_frames": 109,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 29.85,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [
+      "saber"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 36.35,
+      "head_pitch_min_deg": 35.46,
+      "head_pitch_max_deg": 37.42,
+      "max_finger_step_deg": 8.87,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 2.59,
+      "loop_seam_finger_deg": 13.65
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        110
+      ],
+      "n_frames": 109,
+      "head_pitch_median_deg": 6.53,
+      "head_pitch_min_deg": 5.65,
+      "head_pitch_max_deg": 7.18,
+      "max_finger_step_deg": 0.21,
+      "mesh_min_z_min_mm": -1.93,
+      "mesh_min_z_max_mm": -0.24,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.18,
+      "loop_wrap_step_finger_deg": 0.19
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        110
+      ],
+      "n_frames": 109,
+      "head_pitch_median_deg": 6.53,
+      "head_pitch_min_deg": 5.65,
+      "head_pitch_max_deg": 7.18,
+      "max_finger_step_deg": 0.21,
+      "mesh_min_z_min_mm": -1.93,
+      "mesh_min_z_max_mm": -0.24,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.18,
+      "loop_wrap_step_finger_deg": 0.19
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\g4r1.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\g4r1.fbx"
+  },
+  {
+    "clip": "g4w1",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      58
+    ],
+    "selected_window": [
+      6,
+      58
+    ],
+    "exported_frames": 53,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 23.07,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "relaxed_open",
+      "saber"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 6,
+    "finger_boundaries_fixed": 38,
+    "before": {
+      "head_pitch_median_deg": 30.19,
+      "head_pitch_min_deg": 18.81,
+      "head_pitch_max_deg": 35.34,
+      "max_finger_step_deg": 28.64,
+      "mesh_min_z_min_mm": -0.29,
+      "mesh_min_z_max_mm": 0.03,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        54
+      ],
+      "n_frames": 53,
+      "head_pitch_median_deg": 7.14,
+      "head_pitch_min_deg": -4.24,
+      "head_pitch_max_deg": 12.5,
+      "max_finger_step_deg": 20.67,
+      "mesh_min_z_min_mm": -0.29,
+      "mesh_min_z_max_mm": 0.03,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v6\\root_motion\\g4w1.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "g5r1",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      232
+    ],
+    "selected_window": [
+      69,
+      189
+    ],
+    "exported_frames": 120,
+    "gaze_mode": "lock_forward",
+    "head_delta_applied_deg": 29.73,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "pistol"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 36.26,
+      "head_pitch_min_deg": 35.62,
+      "head_pitch_max_deg": 36.9,
+      "max_finger_step_deg": 2.58,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 1.86,
+      "loop_seam_finger_deg": 3.91
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        121
+      ],
+      "n_frames": 120,
+      "head_pitch_median_deg": 6.56,
+      "head_pitch_min_deg": 6.49,
+      "head_pitch_max_deg": 6.63,
+      "max_finger_step_deg": 0.97,
+      "mesh_min_z_min_mm": -0.78,
+      "mesh_min_z_max_mm": -0.09,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.09,
+      "loop_wrap_step_finger_deg": 0.93
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        121
+      ],
+      "n_frames": 120,
+      "head_pitch_median_deg": 6.56,
+      "head_pitch_min_deg": 6.49,
+      "head_pitch_max_deg": 6.63,
+      "max_finger_step_deg": 0.97,
+      "mesh_min_z_min_mm": -0.78,
+      "mesh_min_z_max_mm": -0.09,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.09,
+      "loop_wrap_step_finger_deg": 0.93
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\g5r1.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\g5r1.fbx"
+  },
+  {
+    "clip": "g5w1",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      76
+    ],
+    "selected_window": [
+      1,
+      76
+    ],
+    "exported_frames": 76,
+    "gaze_mode": "lock_forward",
+    "head_delta_applied_deg": 19.72,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "pistol"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 1,
+    "before": {
+      "head_pitch_median_deg": 24.81,
+      "head_pitch_min_deg": 23.82,
+      "head_pitch_max_deg": 26.2,
+      "max_finger_step_deg": 16.28,
+      "mesh_min_z_min_mm": -0.07,
+      "mesh_min_z_max_mm": 0.02,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        77
+      ],
+      "n_frames": 76,
+      "head_pitch_median_deg": 5.21,
+      "head_pitch_min_deg": 5.1,
+      "head_pitch_max_deg": 5.36,
+      "max_finger_step_deg": 14.94,
+      "mesh_min_z_min_mm": -0.07,
+      "mesh_min_z_max_mm": 0.02,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\g5w1.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "g5w1_cross",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      54
+    ],
+    "selected_window": [
+      1,
+      54
+    ],
+    "exported_frames": 54,
+    "gaze_mode": "lock_forward",
+    "head_delta_applied_deg": 23.15,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "pistol"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 9,
+    "before": {
+      "head_pitch_median_deg": 27.22,
+      "head_pitch_min_deg": 25.6,
+      "head_pitch_max_deg": 36.54,
+      "max_finger_step_deg": 21.81,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": 0.02,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        55
+      ],
+      "n_frames": 54,
+      "head_pitch_median_deg": 5.53,
+      "head_pitch_min_deg": 5.33,
+      "head_pitch_max_deg": 6.72,
+      "max_finger_step_deg": 13.94,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": 0.02,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v6\\root_motion\\g5w1_cross.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "g6r1",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      265
+    ],
+    "selected_window": [
+      139,
+      260
+    ],
+    "exported_frames": 121,
+    "gaze_mode": "lock_forward",
+    "head_delta_applied_deg": 21.73,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "pistol"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 27.19,
+      "head_pitch_min_deg": 26.38,
+      "head_pitch_max_deg": 27.9,
+      "max_finger_step_deg": 2.8,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 1.38,
+      "loop_seam_finger_deg": 5.91
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        122
+      ],
+      "n_frames": 121,
+      "head_pitch_median_deg": 5.55,
+      "head_pitch_min_deg": 5.42,
+      "head_pitch_max_deg": 5.64,
+      "max_finger_step_deg": 0.1,
+      "mesh_min_z_min_mm": 0.02,
+      "mesh_min_z_max_mm": 0.27,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.16,
+      "loop_wrap_step_finger_deg": 0.1
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        122
+      ],
+      "n_frames": 121,
+      "head_pitch_median_deg": 5.55,
+      "head_pitch_min_deg": 5.42,
+      "head_pitch_max_deg": 5.64,
+      "max_finger_step_deg": 0.1,
+      "mesh_min_z_min_mm": 0.02,
+      "mesh_min_z_max_mm": 0.27,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.16,
+      "loop_wrap_step_finger_deg": 0.1
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\g6r1.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\g6r1.fbx"
+  },
+  {
+    "clip": "g6w1",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      130
+    ],
+    "selected_window": [
+      14,
+      130
+    ],
+    "exported_frames": 117,
+    "gaze_mode": "lock_forward",
+    "head_delta_applied_deg": 14.94,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "pistol"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 1,
+    "finger_boundaries_fixed": 8,
+    "before": {
+      "head_pitch_median_deg": 18.55,
+      "head_pitch_min_deg": 17.93,
+      "head_pitch_max_deg": 28.14,
+      "max_finger_step_deg": 38.9,
+      "mesh_min_z_min_mm": -0.04,
+      "mesh_min_z_max_mm": 0.03,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        118
+      ],
+      "n_frames": 117,
+      "head_pitch_median_deg": 4.46,
+      "head_pitch_min_deg": 4.39,
+      "head_pitch_max_deg": 5.58,
+      "max_finger_step_deg": 10.24,
+      "mesh_min_z_min_mm": -0.04,
+      "mesh_min_z_max_mm": 0.03,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\g6w1.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "g8r1",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      237
+    ],
+    "selected_window": [
+      76,
+      183
+    ],
+    "exported_frames": 107,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 32.51,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [
+      "fist_tight"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 39.01,
+      "head_pitch_min_deg": 38.13,
+      "head_pitch_max_deg": 40.2,
+      "max_finger_step_deg": 9.63,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 3.09,
+      "loop_seam_finger_deg": 12.59
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        108
+      ],
+      "n_frames": 107,
+      "head_pitch_median_deg": 6.6,
+      "head_pitch_min_deg": 5.82,
+      "head_pitch_max_deg": 7.85,
+      "max_finger_step_deg": 0.22,
+      "mesh_min_z_min_mm": -0.87,
+      "mesh_min_z_max_mm": -0.13,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.45,
+      "loop_wrap_step_finger_deg": 0.23
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        108
+      ],
+      "n_frames": 107,
+      "head_pitch_median_deg": 6.6,
+      "head_pitch_min_deg": 5.82,
+      "head_pitch_max_deg": 7.85,
+      "max_finger_step_deg": 0.22,
+      "mesh_min_z_min_mm": -0.87,
+      "mesh_min_z_max_mm": -0.13,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.45,
+      "loop_wrap_step_finger_deg": 0.23
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\g8r1.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\g8r1.fbx"
+  },
+  {
+    "clip": "getfromtbl",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      70
+    ],
+    "selected_window": [
+      1,
+      70
+    ],
+    "exported_frames": 70,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 15.18,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 37.26,
+      "head_pitch_min_deg": 27.8,
+      "head_pitch_max_deg": 42.93,
+      "max_finger_step_deg": 11.4,
+      "mesh_min_z_min_mm": -0.16,
+      "mesh_min_z_max_mm": 0.17,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        71
+      ],
+      "n_frames": 70,
+      "head_pitch_median_deg": 22.87,
+      "head_pitch_min_deg": 4.35,
+      "head_pitch_max_deg": 34.36,
+      "max_finger_step_deg": 7.25,
+      "mesh_min_z_min_mm": -0.16,
+      "mesh_min_z_max_mm": 0.17,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\getfromtbl.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "greeting",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      64
+    ],
+    "selected_window": [
+      4,
+      64
+    ],
+    "exported_frames": 61,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 21.99,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 3,
+    "finger_boundaries_fixed": 12,
+    "before": {
+      "head_pitch_median_deg": 23.71,
+      "head_pitch_min_deg": 18.39,
+      "head_pitch_max_deg": 28.47,
+      "max_finger_step_deg": 26.48,
+      "mesh_min_z_min_mm": -0.24,
+      "mesh_min_z_max_mm": 0.07,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        62
+      ],
+      "n_frames": 61,
+      "head_pitch_median_deg": 1.88,
+      "head_pitch_min_deg": -3.37,
+      "head_pitch_max_deg": 6.49,
+      "max_finger_step_deg": 7.58,
+      "mesh_min_z_min_mm": -0.24,
+      "mesh_min_z_max_mm": 0.07,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\greeting.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "horror",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      333
+    ],
+    "selected_window": [
+      206,
+      320
+    ],
+    "exported_frames": 114,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 0.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 3,
+    "before": {
+      "head_pitch_median_deg": 81.92,
+      "head_pitch_min_deg": 75.04,
+      "head_pitch_max_deg": 89.2,
+      "max_finger_step_deg": 14.86,
+      "mesh_min_z_min_mm": -0.34,
+      "mesh_min_z_max_mm": 0.02,
+      "loop_seam_body_deg": 8.75,
+      "loop_seam_finger_deg": 24.4
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        115
+      ],
+      "n_frames": 114,
+      "head_pitch_median_deg": 81.92,
+      "head_pitch_min_deg": 75.04,
+      "head_pitch_max_deg": 89.2,
+      "max_finger_step_deg": 5.86,
+      "mesh_min_z_min_mm": -0.15,
+      "mesh_min_z_max_mm": 1.0,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.98,
+      "loop_wrap_step_finger_deg": 3.51
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        115
+      ],
+      "n_frames": 114,
+      "head_pitch_median_deg": 81.92,
+      "head_pitch_min_deg": 75.04,
+      "head_pitch_max_deg": 89.2,
+      "max_finger_step_deg": 5.86,
+      "mesh_min_z_min_mm": -0.15,
+      "mesh_min_z_max_mm": 1.0,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.98,
+      "loop_wrap_step_finger_deg": 3.51
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\horror.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\in_place\\horror.fbx"
+  },
+  {
+    "clip": "inject",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      130
+    ],
+    "selected_window": [
+      1,
+      130
+    ],
+    "exported_frames": 130,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 9.19,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "fist_tight"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 14,
+    "before": {
+      "head_pitch_median_deg": 41.69,
+      "head_pitch_min_deg": 25.66,
+      "head_pitch_max_deg": 60.08,
+      "max_finger_step_deg": 20.71,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        131
+      ],
+      "n_frames": 130,
+      "head_pitch_median_deg": 32.21,
+      "head_pitch_min_deg": 3.63,
+      "head_pitch_max_deg": 60.08,
+      "max_finger_step_deg": 11.63,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": -0.0,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\inject.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "kdtlkangry",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      383
+    ],
+    "selected_window": [
+      182,
+      347
+    ],
+    "exported_frames": 165,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 29.23,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "relaxed_open"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 34.23,
+      "head_pitch_min_deg": 28.15,
+      "head_pitch_max_deg": 40.08,
+      "max_finger_step_deg": 3.49,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 4.81,
+      "loop_seam_finger_deg": 10.65
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        166
+      ],
+      "n_frames": 165,
+      "head_pitch_median_deg": 6.47,
+      "head_pitch_min_deg": 0.26,
+      "head_pitch_max_deg": 13.04,
+      "max_finger_step_deg": 1.72,
+      "mesh_min_z_min_mm": 0.09,
+      "mesh_min_z_max_mm": 1.28,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.55,
+      "loop_wrap_step_finger_deg": 1.4
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        166
+      ],
+      "n_frames": 165,
+      "head_pitch_median_deg": 6.47,
+      "head_pitch_min_deg": 0.26,
+      "head_pitch_max_deg": 13.04,
+      "max_finger_step_deg": 1.72,
+      "mesh_min_z_min_mm": 0.09,
+      "mesh_min_z_max_mm": 1.28,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.55,
+      "loop_wrap_step_finger_deg": 1.4
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\kdtlkangry.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\kdtlkangry.fbx"
+  },
+  {
+    "clip": "kdtlksad",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      459
+    ],
+    "selected_window": [
+      185,
+      304
+    ],
+    "exported_frames": 119,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 34.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "relaxed"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 62.11,
+      "head_pitch_min_deg": 52.59,
+      "head_pitch_max_deg": 67.18,
+      "max_finger_step_deg": 9.94,
+      "mesh_min_z_min_mm": -0.01,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 9.67,
+      "loop_seam_finger_deg": 29.68
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        120
+      ],
+      "n_frames": 119,
+      "head_pitch_median_deg": 28.18,
+      "head_pitch_min_deg": 19.11,
+      "head_pitch_max_deg": 33.82,
+      "max_finger_step_deg": 0.49,
+      "mesh_min_z_min_mm": 0.27,
+      "mesh_min_z_max_mm": 2.75,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.5,
+      "loop_wrap_step_finger_deg": 0.38
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        120
+      ],
+      "n_frames": 119,
+      "head_pitch_median_deg": 28.18,
+      "head_pitch_min_deg": 19.11,
+      "head_pitch_max_deg": 33.82,
+      "max_finger_step_deg": 0.49,
+      "mesh_min_z_min_mm": 0.27,
+      "mesh_min_z_max_mm": 2.75,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.5,
+      "loop_wrap_step_finger_deg": 0.38
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\kdtlksad.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\in_place\\kdtlksad.fbx"
+  },
+  {
+    "clip": "lhandchop",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      373
+    ],
+    "selected_window": [
+      1,
+      373
+    ],
+    "exported_frames": 373,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 0.96,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "forearm_wrap",
+      "relaxed"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 1,
+    "finger_boundaries_fixed": 5,
+    "before": {
+      "head_pitch_median_deg": 77.99,
+      "head_pitch_min_deg": 23.45,
+      "head_pitch_max_deg": 88.91,
+      "max_finger_step_deg": 22.59,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.04,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        374
+      ],
+      "n_frames": 373,
+      "head_pitch_median_deg": 77.99,
+      "head_pitch_min_deg": 3.59,
+      "head_pitch_max_deg": 88.91,
+      "max_finger_step_deg": 12.0,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.04,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\root_motion\\lhandchop.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "listen",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      363
+    ],
+    "selected_window": [
+      158,
+      290
+    ],
+    "exported_frames": 132,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 18.01,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 23.01,
+      "head_pitch_min_deg": 19.99,
+      "head_pitch_max_deg": 24.56,
+      "max_finger_step_deg": 3.46,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 1.44,
+      "loop_seam_finger_deg": 7.54
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        133
+      ],
+      "n_frames": 132,
+      "head_pitch_median_deg": 4.94,
+      "head_pitch_min_deg": 2.04,
+      "head_pitch_max_deg": 6.6,
+      "max_finger_step_deg": 1.31,
+      "mesh_min_z_min_mm": -0.83,
+      "mesh_min_z_max_mm": -0.09,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.08,
+      "loop_wrap_step_finger_deg": 1.18
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        133
+      ],
+      "n_frames": 132,
+      "head_pitch_median_deg": 4.94,
+      "head_pitch_min_deg": 2.04,
+      "head_pitch_max_deg": 6.6,
+      "max_finger_step_deg": 1.31,
+      "mesh_min_z_min_mm": -0.83,
+      "mesh_min_z_max_mm": -0.09,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.08,
+      "loop_wrap_step_finger_deg": 1.18
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\listen.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\listen.fbx"
+  },
+  {
+    "clip": "listeninj",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      451
+    ],
+    "selected_window": [
+      316,
+      434
+    ],
+    "exported_frames": 118,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 18.56,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 33.56,
+      "head_pitch_min_deg": 32.03,
+      "head_pitch_max_deg": 36.93,
+      "max_finger_step_deg": 3.83,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 2.03,
+      "loop_seam_finger_deg": 5.75
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        119
+      ],
+      "n_frames": 118,
+      "head_pitch_median_deg": 15.03,
+      "head_pitch_min_deg": 13.51,
+      "head_pitch_max_deg": 18.34,
+      "max_finger_step_deg": 1.19,
+      "mesh_min_z_min_mm": -0.56,
+      "mesh_min_z_max_mm": -0.08,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.21,
+      "loop_wrap_step_finger_deg": 1.3
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        119
+      ],
+      "n_frames": 118,
+      "head_pitch_median_deg": 15.03,
+      "head_pitch_min_deg": 13.51,
+      "head_pitch_max_deg": 18.34,
+      "max_finger_step_deg": 1.19,
+      "mesh_min_z_min_mm": -0.56,
+      "mesh_min_z_max_mm": -0.08,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.21,
+      "loop_wrap_step_finger_deg": 1.3
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\listeninj.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\listeninj.fbx"
+  },
+  {
+    "clip": "meditate",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      322
+    ],
+    "selected_window": [
+      8,
+      128
+    ],
+    "exported_frames": 120,
+    "gaze_mode": "zero",
+    "head_delta_applied_deg": 0.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "O_mudra"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 8.05,
+      "head_pitch_min_deg": 7.14,
+      "head_pitch_max_deg": 9.11,
+      "max_finger_step_deg": 3.08,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": -0.13,
+      "loop_seam_body_deg": 4.17,
+      "loop_seam_finger_deg": 34.74
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        121
+      ],
+      "n_frames": 120,
+      "head_pitch_median_deg": 8.04,
+      "head_pitch_min_deg": 7.22,
+      "head_pitch_max_deg": 9.11,
+      "max_finger_step_deg": 0.53,
+      "mesh_min_z_min_mm": 1.85,
+      "mesh_min_z_max_mm": 11.38,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.2,
+      "loop_wrap_step_finger_deg": 0.54
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        121
+      ],
+      "n_frames": 120,
+      "head_pitch_median_deg": 8.04,
+      "head_pitch_min_deg": 7.22,
+      "head_pitch_max_deg": 9.11,
+      "max_finger_step_deg": 0.53,
+      "mesh_min_z_min_mm": 1.85,
+      "mesh_min_z_max_mm": 11.38,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.2,
+      "loop_wrap_step_finger_deg": 0.54
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\root_motion\\meditate.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v4\\in_place\\meditate.fbx"
+  },
+  {
+    "clip": "meditatestand",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      337
+    ],
+    "selected_window": [
+      150,
+      275
+    ],
+    "exported_frames": 125,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 15.99,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "flat_meditate"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 17.49,
+      "head_pitch_min_deg": 16.74,
+      "head_pitch_max_deg": 18.54,
+      "max_finger_step_deg": 1.64,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": -0.01,
+      "loop_seam_body_deg": 1.05,
+      "loop_seam_finger_deg": 2.62
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        126
+      ],
+      "n_frames": 125,
+      "head_pitch_median_deg": -2.1,
+      "head_pitch_min_deg": -2.78,
+      "head_pitch_max_deg": -1.24,
+      "max_finger_step_deg": 0.08,
+      "mesh_min_z_min_mm": 0.06,
+      "mesh_min_z_max_mm": 0.66,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.04,
+      "loop_wrap_step_finger_deg": 0.06
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        126
+      ],
+      "n_frames": 125,
+      "head_pitch_median_deg": -2.1,
+      "head_pitch_min_deg": -2.78,
+      "head_pitch_max_deg": -1.24,
+      "max_finger_step_deg": 0.08,
+      "mesh_min_z_min_mm": 0.06,
+      "mesh_min_z_max_mm": 0.66,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.04,
+      "loop_wrap_step_finger_deg": 0.06
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\root_motion\\meditatestand.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\in_place\\meditatestand.fbx"
+  },
+  {
+    "clip": "nodno",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      52
+    ],
+    "selected_window": [
+      6,
+      52
+    ],
+    "exported_frames": 47,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 21.71,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": true,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 26.01,
+      "head_pitch_min_deg": 23.51,
+      "head_pitch_max_deg": 27.33,
+      "max_finger_step_deg": 11.98,
+      "mesh_min_z_min_mm": -0.08,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        48
+      ],
+      "n_frames": 47,
+      "head_pitch_median_deg": 4.31,
+      "head_pitch_min_deg": 1.81,
+      "head_pitch_max_deg": 5.64,
+      "max_finger_step_deg": 5.36,
+      "mesh_min_z_min_mm": -0.08,
+      "mesh_min_z_max_mm": -0.0,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\nodno.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "nodyes",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      60
+    ],
+    "selected_window": [
+      14,
+      60
+    ],
+    "exported_frames": 47,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 17.44,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": true,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 22.36,
+      "head_pitch_min_deg": 16.94,
+      "head_pitch_max_deg": 41.9,
+      "max_finger_step_deg": 5.26,
+      "mesh_min_z_min_mm": -0.05,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        48
+      ],
+      "n_frames": 47,
+      "head_pitch_median_deg": 4.95,
+      "head_pitch_min_deg": -0.49,
+      "head_pitch_max_deg": 24.48,
+      "max_finger_step_deg": 2.75,
+      "mesh_min_z_min_mm": -0.05,
+      "mesh_min_z_max_mm": -0.0,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\nodyes.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "offhood",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      109
+    ],
+    "selected_window": [
+      20,
+      109
+    ],
+    "exported_frames": 90,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 24.57,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 6,
+    "before": {
+      "head_pitch_median_deg": 26.56,
+      "head_pitch_min_deg": 17.77,
+      "head_pitch_max_deg": 31.92,
+      "max_finger_step_deg": 19.66,
+      "mesh_min_z_min_mm": -0.23,
+      "mesh_min_z_max_mm": 0.05,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        91
+      ],
+      "n_frames": 90,
+      "head_pitch_median_deg": 2.04,
+      "head_pitch_min_deg": -6.76,
+      "head_pitch_max_deg": 7.37,
+      "max_finger_step_deg": 8.28,
+      "mesh_min_z_min_mm": -0.23,
+      "mesh_min_z_max_mm": 0.05,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\offhood.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "onhood",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      181
+    ],
+    "selected_window": [
+      34,
+      181
+    ],
+    "exported_frames": 148,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 24.83,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 27,
+    "before": {
+      "head_pitch_median_deg": 29.22,
+      "head_pitch_min_deg": 16.85,
+      "head_pitch_max_deg": 37.29,
+      "max_finger_step_deg": 35.82,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        149
+      ],
+      "n_frames": 148,
+      "head_pitch_median_deg": 4.39,
+      "head_pitch_min_deg": -7.93,
+      "head_pitch_max_deg": 12.52,
+      "max_finger_step_deg": 9.31,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.0,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\onhood.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "open",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      71
+    ],
+    "selected_window": [
+      1,
+      71
+    ],
+    "exported_frames": 71,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 18.47,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 1,
+    "before": {
+      "head_pitch_median_deg": 24.11,
+      "head_pitch_min_deg": 22.86,
+      "head_pitch_max_deg": 26.65,
+      "max_finger_step_deg": 14.84,
+      "mesh_min_z_min_mm": -0.21,
+      "mesh_min_z_max_mm": 0.17,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        72
+      ],
+      "n_frames": 71,
+      "head_pitch_median_deg": 5.75,
+      "head_pitch_min_deg": 4.39,
+      "head_pitch_max_deg": 8.23,
+      "max_finger_step_deg": 5.45,
+      "mesh_min_z_min_mm": -0.21,
+      "mesh_min_z_max_mm": 0.16,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\open.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "paralyzed",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      123
+    ],
+    "selected_window": [
+      59,
+      115
+    ],
+    "exported_frames": 56,
+    "gaze_mode": "zero",
+    "head_delta_applied_deg": 0.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": -10.81,
+      "head_pitch_min_deg": -11.26,
+      "head_pitch_max_deg": -10.2,
+      "max_finger_step_deg": 0.92,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": -0.01,
+      "loop_seam_body_deg": 2.01,
+      "loop_seam_finger_deg": 4.45
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        57
+      ],
+      "n_frames": 56,
+      "head_pitch_median_deg": -10.77,
+      "head_pitch_min_deg": -11.1,
+      "head_pitch_max_deg": -10.52,
+      "max_finger_step_deg": 0.6,
+      "mesh_min_z_min_mm": 0.08,
+      "mesh_min_z_max_mm": 0.49,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.18,
+      "loop_wrap_step_finger_deg": 0.61
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        57
+      ],
+      "n_frames": 56,
+      "head_pitch_median_deg": -10.77,
+      "head_pitch_min_deg": -11.1,
+      "head_pitch_max_deg": -10.52,
+      "max_finger_step_deg": 0.6,
+      "mesh_min_z_min_mm": 0.08,
+      "mesh_min_z_max_mm": 0.49,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.18,
+      "loop_wrap_step_finger_deg": 0.61
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\paralyzed.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\paralyzed.fbx"
+  },
+  {
+    "clip": "persuade",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      87
+    ],
+    "selected_window": [
+      22,
+      87
+    ],
+    "exported_frames": 66,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 17.3,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 1,
+    "before": {
+      "head_pitch_median_deg": 19.2,
+      "head_pitch_min_deg": 17.25,
+      "head_pitch_max_deg": 25.02,
+      "max_finger_step_deg": 15.73,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        67
+      ],
+      "n_frames": 66,
+      "head_pitch_median_deg": 1.97,
+      "head_pitch_min_deg": 0.1,
+      "head_pitch_max_deg": 7.73,
+      "max_finger_step_deg": 8.88,
+      "mesh_min_z_min_mm": -0.17,
+      "mesh_min_z_max_mm": 0.01,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\persuade.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "point",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      99
+    ],
+    "selected_window": [
+      1,
+      99
+    ],
+    "exported_frames": 99,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 18.3,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "point_index"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 4,
+    "before": {
+      "head_pitch_median_deg": 18.55,
+      "head_pitch_min_deg": 16.74,
+      "head_pitch_max_deg": 24.11,
+      "max_finger_step_deg": 21.27,
+      "mesh_min_z_min_mm": -0.09,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        100
+      ],
+      "n_frames": 99,
+      "head_pitch_median_deg": 0.26,
+      "head_pitch_min_deg": -1.55,
+      "head_pitch_max_deg": 5.81,
+      "max_finger_step_deg": 13.7,
+      "mesh_min_z_min_mm": -0.09,
+      "mesh_min_z_max_mm": -0.0,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\point.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "pointdown",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      78
+    ],
+    "selected_window": [
+      11,
+      78
+    ],
+    "exported_frames": 68,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 17.47,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "point_index"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 9,
+    "before": {
+      "head_pitch_median_deg": 20.26,
+      "head_pitch_min_deg": 18.73,
+      "head_pitch_max_deg": 24.1,
+      "max_finger_step_deg": 19.54,
+      "mesh_min_z_min_mm": -0.38,
+      "mesh_min_z_max_mm": 0.64,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        69
+      ],
+      "n_frames": 68,
+      "head_pitch_median_deg": 2.92,
+      "head_pitch_min_deg": 1.48,
+      "head_pitch_max_deg": 6.7,
+      "max_finger_step_deg": 13.3,
+      "mesh_min_z_min_mm": -0.38,
+      "mesh_min_z_max_mm": 0.64,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v5\\root_motion\\pointdown.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "pointloop",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      210
+    ],
+    "selected_window": [
+      80,
+      166
+    ],
+    "exported_frames": 86,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 8.42,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "point_index"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 13.42,
+      "head_pitch_min_deg": 12.85,
+      "head_pitch_max_deg": 13.81,
+      "max_finger_step_deg": 2.22,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 1.54,
+      "loop_seam_finger_deg": 4.75
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        87
+      ],
+      "n_frames": 86,
+      "head_pitch_median_deg": 5.02,
+      "head_pitch_min_deg": 4.45,
+      "head_pitch_max_deg": 5.41,
+      "max_finger_step_deg": 1.14,
+      "mesh_min_z_min_mm": -0.29,
+      "mesh_min_z_max_mm": -0.05,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.14,
+      "loop_wrap_step_finger_deg": 0.56
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        87
+      ],
+      "n_frames": 86,
+      "head_pitch_median_deg": 5.02,
+      "head_pitch_min_deg": 4.45,
+      "head_pitch_max_deg": 5.41,
+      "max_finger_step_deg": 1.14,
+      "mesh_min_z_min_mm": -0.29,
+      "mesh_min_z_max_mm": -0.05,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.14,
+      "loop_wrap_step_finger_deg": 0.56
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\pointloop.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\in_place\\pointloop.fbx"
+  },
+  {
+    "clip": "rolleyes",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      61
+    ],
+    "selected_window": [
+      9,
+      61
+    ],
+    "exported_frames": 53,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 20.92,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": true,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 18.25,
+      "head_pitch_min_deg": 9.24,
+      "head_pitch_max_deg": 27.36,
+      "max_finger_step_deg": 10.65,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": -0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        54
+      ],
+      "n_frames": 53,
+      "head_pitch_median_deg": -2.67,
+      "head_pitch_min_deg": -11.66,
+      "head_pitch_max_deg": 6.45,
+      "max_finger_step_deg": 7.11,
+      "mesh_min_z_min_mm": -0.13,
+      "mesh_min_z_max_mm": -0.0,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\rolleyes.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "salute",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      89
+    ],
+    "selected_window": [
+      19,
+      89
+    ],
+    "exported_frames": 71,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 18.63,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": true,
+    "hand_preset": [
+      "flat_salute"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 5,
+    "finger_boundaries_fixed": 14,
+    "before": {
+      "head_pitch_median_deg": 19.41,
+      "head_pitch_min_deg": 16.53,
+      "head_pitch_max_deg": 24.59,
+      "max_finger_step_deg": 30.83,
+      "mesh_min_z_min_mm": -0.08,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        72
+      ],
+      "n_frames": 71,
+      "head_pitch_median_deg": 0.83,
+      "head_pitch_min_deg": -1.95,
+      "head_pitch_max_deg": 5.97,
+      "max_finger_step_deg": 8.89,
+      "mesh_min_z_min_mm": -0.08,
+      "mesh_min_z_max_mm": 0.01,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\salute.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "scanning",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      171
+    ],
+    "selected_window": [
+      10,
+      171
+    ],
+    "exported_frames": 162,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 30.98,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 36.58,
+      "head_pitch_min_deg": 31.04,
+      "head_pitch_max_deg": 43.25,
+      "max_finger_step_deg": 4.59,
+      "mesh_min_z_min_mm": -0.23,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        163
+      ],
+      "n_frames": 162,
+      "head_pitch_median_deg": 6.12,
+      "head_pitch_min_deg": 0.06,
+      "head_pitch_max_deg": 12.33,
+      "max_finger_step_deg": 3.14,
+      "mesh_min_z_min_mm": -0.23,
+      "mesh_min_z_max_mm": 0.0,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\scanning.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "shrug",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      72
+    ],
+    "selected_window": [
+      22,
+      72
+    ],
+    "exported_frames": 51,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 21.67,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 26.7,
+      "head_pitch_min_deg": 24.49,
+      "head_pitch_max_deg": 30.22,
+      "max_finger_step_deg": 7.48,
+      "mesh_min_z_min_mm": -0.06,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        52
+      ],
+      "n_frames": 51,
+      "head_pitch_median_deg": 5.11,
+      "head_pitch_min_deg": 2.84,
+      "head_pitch_max_deg": 8.63,
+      "max_finger_step_deg": 2.85,
+      "mesh_min_z_min_mm": -0.06,
+      "mesh_min_z_max_mm": 0.0,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\shrug.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "spasm",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      114
+    ],
+    "selected_window": [
+      21,
+      90
+    ],
+    "exported_frames": 69,
+    "gaze_mode": "zero",
+    "head_delta_applied_deg": 0.0,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 1,
+    "before": {
+      "head_pitch_median_deg": 1.32,
+      "head_pitch_min_deg": -10.19,
+      "head_pitch_max_deg": 12.22,
+      "max_finger_step_deg": 14.31,
+      "mesh_min_z_min_mm": -0.21,
+      "mesh_min_z_max_mm": 0.18,
+      "loop_seam_body_deg": 16.08,
+      "loop_seam_finger_deg": 35.33
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        70
+      ],
+      "n_frames": 69,
+      "head_pitch_median_deg": 1.32,
+      "head_pitch_min_deg": -9.17,
+      "head_pitch_max_deg": 12.22,
+      "max_finger_step_deg": 5.63,
+      "mesh_min_z_min_mm": -2.47,
+      "mesh_min_z_max_mm": -0.48,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 1.01,
+      "loop_wrap_step_finger_deg": 5.63
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        70
+      ],
+      "n_frames": 69,
+      "head_pitch_median_deg": 1.32,
+      "head_pitch_min_deg": -9.17,
+      "head_pitch_max_deg": 12.22,
+      "max_finger_step_deg": 5.63,
+      "mesh_min_z_min_mm": -2.47,
+      "mesh_min_z_max_mm": -0.48,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 1.01,
+      "loop_wrap_step_finger_deg": 5.63
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\spasm.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\spasm.fbx"
+  },
+  {
+    "clip": "talkinj",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      725
+    ],
+    "selected_window": [
+      317,
+      470
+    ],
+    "exported_frames": 153,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 19.96,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 1,
+    "before": {
+      "head_pitch_median_deg": 34.96,
+      "head_pitch_min_deg": 30.73,
+      "head_pitch_max_deg": 40.01,
+      "max_finger_step_deg": 15.68,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 7.73,
+      "loop_seam_finger_deg": 12.96
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        154
+      ],
+      "n_frames": 153,
+      "head_pitch_median_deg": 14.96,
+      "head_pitch_min_deg": 10.82,
+      "head_pitch_max_deg": 20.1,
+      "max_finger_step_deg": 4.66,
+      "mesh_min_z_min_mm": 0.0,
+      "mesh_min_z_max_mm": 0.18,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.24,
+      "loop_wrap_step_finger_deg": 1.65
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        154
+      ],
+      "n_frames": 153,
+      "head_pitch_median_deg": 14.96,
+      "head_pitch_min_deg": 10.82,
+      "head_pitch_max_deg": 20.1,
+      "max_finger_step_deg": 4.66,
+      "mesh_min_z_min_mm": 0.0,
+      "mesh_min_z_max_mm": 0.18,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.24,
+      "loop_wrap_step_finger_deg": 1.65
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\talkinj.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\talkinj.fbx"
+  },
+  {
+    "clip": "taunt",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      136
+    ],
+    "selected_window": [
+      8,
+      136
+    ],
+    "exported_frames": 129,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 18.44,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 1,
+    "finger_boundaries_fixed": 6,
+    "before": {
+      "head_pitch_median_deg": 21.92,
+      "head_pitch_min_deg": 19.74,
+      "head_pitch_max_deg": 26.05,
+      "max_finger_step_deg": 21.68,
+      "mesh_min_z_min_mm": -0.19,
+      "mesh_min_z_max_mm": 0.26,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        130
+      ],
+      "n_frames": 129,
+      "head_pitch_median_deg": 3.49,
+      "head_pitch_min_deg": 1.32,
+      "head_pitch_max_deg": 7.63,
+      "max_finger_step_deg": 7.82,
+      "mesh_min_z_min_mm": -0.19,
+      "mesh_min_z_max_mm": 0.26,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\taunt.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "tlkforce",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      330
+    ],
+    "selected_window": [
+      164,
+      321
+    ],
+    "exported_frames": 157,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 22.2,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 3,
+    "finger_boundaries_fixed": 34,
+    "before": {
+      "head_pitch_median_deg": 27.2,
+      "head_pitch_min_deg": 24.98,
+      "head_pitch_max_deg": 29.59,
+      "max_finger_step_deg": 51.97,
+      "mesh_min_z_min_mm": -0.11,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 7.9,
+      "loop_seam_finger_deg": 37.78
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        158
+      ],
+      "n_frames": 157,
+      "head_pitch_median_deg": 5.06,
+      "head_pitch_min_deg": 2.8,
+      "head_pitch_max_deg": 7.34,
+      "max_finger_step_deg": 8.52,
+      "mesh_min_z_min_mm": 0.07,
+      "mesh_min_z_max_mm": 1.33,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.62,
+      "loop_wrap_step_finger_deg": 6.95
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        158
+      ],
+      "n_frames": 157,
+      "head_pitch_median_deg": 5.06,
+      "head_pitch_min_deg": 2.8,
+      "head_pitch_max_deg": 7.34,
+      "max_finger_step_deg": 8.52,
+      "mesh_min_z_min_mm": 0.07,
+      "mesh_min_z_max_mm": 1.33,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.62,
+      "loop_wrap_step_finger_deg": 6.95
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\tlkforce.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\tlkforce.fbx"
+  },
+  {
+    "clip": "tlknorm",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      530
+    ],
+    "selected_window": [
+      139,
+      314
+    ],
+    "exported_frames": 175,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 14.71,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 3,
+    "before": {
+      "head_pitch_median_deg": 19.71,
+      "head_pitch_min_deg": 17.03,
+      "head_pitch_max_deg": 23.7,
+      "max_finger_step_deg": 20.4,
+      "mesh_min_z_min_mm": -0.07,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 4.92,
+      "loop_seam_finger_deg": 16.3
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        176
+      ],
+      "n_frames": 175,
+      "head_pitch_median_deg": 5.0,
+      "head_pitch_min_deg": 2.36,
+      "head_pitch_max_deg": 9.0,
+      "max_finger_step_deg": 8.34,
+      "mesh_min_z_min_mm": -0.32,
+      "mesh_min_z_max_mm": -0.04,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.91,
+      "loop_wrap_step_finger_deg": 2.92
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        176
+      ],
+      "n_frames": 175,
+      "head_pitch_median_deg": 5.0,
+      "head_pitch_min_deg": 2.36,
+      "head_pitch_max_deg": 9.0,
+      "max_finger_step_deg": 8.34,
+      "mesh_min_z_min_mm": -0.32,
+      "mesh_min_z_max_mm": -0.04,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.91,
+      "loop_wrap_step_finger_deg": 2.92
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\tlknorm.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\tlknorm.fbx"
+  },
+  {
+    "clip": "tlkplead",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      269
+    ],
+    "selected_window": [
+      158,
+      260
+    ],
+    "exported_frames": 102,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 15.77,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 2,
+    "finger_boundaries_fixed": 18,
+    "before": {
+      "head_pitch_median_deg": 20.77,
+      "head_pitch_min_deg": 17.21,
+      "head_pitch_max_deg": 23.02,
+      "max_finger_step_deg": 24.33,
+      "mesh_min_z_min_mm": -0.04,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 5.45,
+      "loop_seam_finger_deg": 11.8
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        103
+      ],
+      "n_frames": 102,
+      "head_pitch_median_deg": 4.96,
+      "head_pitch_min_deg": 1.45,
+      "head_pitch_max_deg": 7.26,
+      "max_finger_step_deg": 7.79,
+      "mesh_min_z_min_mm": 0.42,
+      "mesh_min_z_max_mm": 3.26,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.98,
+      "loop_wrap_step_finger_deg": 2.17
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        103
+      ],
+      "n_frames": 102,
+      "head_pitch_median_deg": 4.96,
+      "head_pitch_min_deg": 1.45,
+      "head_pitch_max_deg": 7.26,
+      "max_finger_step_deg": 7.79,
+      "mesh_min_z_min_mm": 0.42,
+      "mesh_min_z_max_mm": 3.26,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.98,
+      "loop_wrap_step_finger_deg": 2.17
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\tlkplead.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\tlkplead.fbx"
+  },
+  {
+    "clip": "tlksad",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      480
+    ],
+    "selected_window": [
+      135,
+      446
+    ],
+    "exported_frames": 311,
+    "gaze_mode": "neutral",
+    "head_delta_applied_deg": 20.98,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 36.98,
+      "head_pitch_min_deg": 27.54,
+      "head_pitch_max_deg": 40.08,
+      "max_finger_step_deg": 10.82,
+      "mesh_min_z_min_mm": -0.04,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 2.93,
+      "loop_seam_finger_deg": 5.34
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        312
+      ],
+      "n_frames": 311,
+      "head_pitch_median_deg": 16.14,
+      "head_pitch_min_deg": 6.57,
+      "head_pitch_max_deg": 19.15,
+      "max_finger_step_deg": 7.62,
+      "mesh_min_z_min_mm": -0.97,
+      "mesh_min_z_max_mm": -0.03,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.39,
+      "loop_wrap_step_finger_deg": 1.11
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        312
+      ],
+      "n_frames": 311,
+      "head_pitch_median_deg": 16.14,
+      "head_pitch_min_deg": 6.57,
+      "head_pitch_max_deg": 19.15,
+      "max_finger_step_deg": 7.62,
+      "mesh_min_z_min_mm": -0.97,
+      "mesh_min_z_max_mm": -0.03,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.39,
+      "loop_wrap_step_finger_deg": 1.11
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\tlksad.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\tlksad.fbx"
+  },
+  {
+    "clip": "touchheart",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      67
+    ],
+    "selected_window": [
+      21,
+      67
+    ],
+    "exported_frames": 47,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 17.37,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 21.16,
+      "head_pitch_min_deg": 20.09,
+      "head_pitch_max_deg": 22.7,
+      "max_finger_step_deg": 8.65,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        48
+      ],
+      "n_frames": 47,
+      "head_pitch_median_deg": 3.8,
+      "head_pitch_min_deg": 2.73,
+      "head_pitch_max_deg": 5.33,
+      "max_finger_step_deg": 3.91,
+      "mesh_min_z_min_mm": -0.03,
+      "mesh_min_z_max_mm": 0.0,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\touchheart.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "unlockdr",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      136
+    ],
+    "selected_window": [
+      1,
+      136
+    ],
+    "exported_frames": 136,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 5.78,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 27,
+    "before": {
+      "head_pitch_median_deg": 50.83,
+      "head_pitch_min_deg": 19.76,
+      "head_pitch_max_deg": 53.82,
+      "max_finger_step_deg": 27.43,
+      "mesh_min_z_min_mm": -0.23,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        137
+      ],
+      "n_frames": 136,
+      "head_pitch_median_deg": 49.91,
+      "head_pitch_min_deg": 0.31,
+      "head_pitch_max_deg": 53.82,
+      "max_finger_step_deg": 9.19,
+      "mesh_min_z_min_mm": -0.23,
+      "mesh_min_z_max_mm": 0.01,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\unlockdr.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "uppoint",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      100
+    ],
+    "selected_window": [
+      21,
+      100
+    ],
+    "exported_frames": 80,
+    "gaze_mode": "gesture_head",
+    "head_delta_applied_deg": 12.73,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [
+      "point_index"
+    ],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 10,
+    "before": {
+      "head_pitch_median_deg": 8.92,
+      "head_pitch_min_deg": 6.27,
+      "head_pitch_max_deg": 27.11,
+      "max_finger_step_deg": 32.59,
+      "mesh_min_z_min_mm": -0.28,
+      "mesh_min_z_max_mm": 0.08,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        81
+      ],
+      "n_frames": 80,
+      "head_pitch_median_deg": -3.72,
+      "head_pitch_min_deg": -6.36,
+      "head_pitch_max_deg": 14.39,
+      "max_finger_step_deg": 12.57,
+      "mesh_min_z_min_mm": -0.28,
+      "mesh_min_z_max_mm": 0.08,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v3\\root_motion\\uppoint.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "usecomp",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      110
+    ],
+    "selected_window": [
+      18,
+      110
+    ],
+    "exported_frames": 93,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 11.61,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 1,
+    "finger_boundaries_fixed": 12,
+    "before": {
+      "head_pitch_median_deg": 43.37,
+      "head_pitch_min_deg": 29.16,
+      "head_pitch_max_deg": 48.85,
+      "max_finger_step_deg": 19.69,
+      "mesh_min_z_min_mm": -0.11,
+      "mesh_min_z_max_mm": 0.05,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        94
+      ],
+      "n_frames": 93,
+      "head_pitch_median_deg": 34.28,
+      "head_pitch_min_deg": 5.05,
+      "head_pitch_max_deg": 45.56,
+      "max_finger_step_deg": 9.16,
+      "mesh_min_z_min_mm": -0.11,
+      "mesh_min_z_max_mm": 0.05,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\usecomp.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "usecomplp",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      322
+    ],
+    "selected_window": [
+      151,
+      267
+    ],
+    "exported_frames": 116,
+    "gaze_mode": "attenuated",
+    "head_delta_applied_deg": 8.21,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 1,
+    "before": {
+      "head_pitch_median_deg": 46.55,
+      "head_pitch_min_deg": 44.82,
+      "head_pitch_max_deg": 47.68,
+      "max_finger_step_deg": 15.8,
+      "mesh_min_z_min_mm": -0.05,
+      "mesh_min_z_max_mm": 0.01,
+      "loop_seam_body_deg": 6.89,
+      "loop_seam_finger_deg": 13.14
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        117
+      ],
+      "n_frames": 116,
+      "head_pitch_median_deg": 38.83,
+      "head_pitch_min_deg": 35.02,
+      "head_pitch_max_deg": 40.3,
+      "max_finger_step_deg": 7.39,
+      "mesh_min_z_min_mm": -1.04,
+      "mesh_min_z_max_mm": -0.11,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 1.2,
+      "loop_wrap_step_finger_deg": 2.36
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        117
+      ],
+      "n_frames": 116,
+      "head_pitch_median_deg": 38.83,
+      "head_pitch_min_deg": 35.02,
+      "head_pitch_max_deg": 40.3,
+      "max_finger_step_deg": 7.39,
+      "mesh_min_z_min_mm": -1.04,
+      "mesh_min_z_max_mm": -0.11,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 1.2,
+      "loop_wrap_step_finger_deg": 2.36
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\usecomplp.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\usecomplp.fbx"
+  },
+  {
+    "clip": "victory",
+    "src_group": "port",
+    "is_loop": false,
+    "raw_range": [
+      1,
+      146
+    ],
+    "selected_window": [
+      1,
+      146
+    ],
+    "exported_frames": 146,
+    "gaze_mode": "victory_level",
+    "head_delta_applied_deg": 15.91,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 21,
+    "before": {
+      "head_pitch_median_deg": 9.48,
+      "head_pitch_min_deg": 1.81,
+      "head_pitch_max_deg": 41.15,
+      "max_finger_step_deg": 25.99,
+      "mesh_min_z_min_mm": -0.16,
+      "mesh_min_z_max_mm": 0.2,
+      "loop_seam_body_deg": 0.0,
+      "loop_seam_finger_deg": 0.0
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        147
+      ],
+      "n_frames": 146,
+      "head_pitch_median_deg": -4.78,
+      "head_pitch_min_deg": -12.06,
+      "head_pitch_max_deg": 10.32,
+      "max_finger_step_deg": 11.13,
+      "mesh_min_z_min_mm": -0.16,
+      "mesh_min_z_max_mm": 0.2,
+      "max_bone_len_err_mm": 0.001,
+      "loop_wrap_step_body_deg": 0.0,
+      "loop_wrap_step_finger_deg": 0.0
+    },
+    "after_ip": null,
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\victory.fbx",
+    "out_ip": null
+  },
+  {
+    "clip": "weld",
+    "src_group": "port",
+    "is_loop": true,
+    "raw_range": [
+      1,
+      303
+    ],
+    "selected_window": [
+      123,
+      224
+    ],
+    "exported_frames": 101,
+    "gaze_mode": "look_at_rhand",
+    "head_delta_applied_deg": 16.78,
+    "strafe_yaw_deg": 0.0,
+    "arm_ik_applied": false,
+    "hand_preset": [],
+    "arm_relax_applied": false,
+    "finger_spikes_fixed": 0,
+    "finger_boundaries_fixed": 0,
+    "before": {
+      "head_pitch_median_deg": 56.79,
+      "head_pitch_min_deg": 56.48,
+      "head_pitch_max_deg": 57.15,
+      "max_finger_step_deg": 3.64,
+      "mesh_min_z_min_mm": -0.02,
+      "mesh_min_z_max_mm": 0.0,
+      "loop_seam_body_deg": 2.96,
+      "loop_seam_finger_deg": 8.88
+    },
+    "after_rm": {
+      "reimport_frames": [
+        2,
+        102
+      ],
+      "n_frames": 101,
+      "head_pitch_median_deg": 40.62,
+      "head_pitch_min_deg": 40.55,
+      "head_pitch_max_deg": 40.65,
+      "max_finger_step_deg": 1.97,
+      "mesh_min_z_min_mm": 0.1,
+      "mesh_min_z_max_mm": 0.83,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.11,
+      "loop_wrap_step_finger_deg": 1.77
+    },
+    "after_ip": {
+      "reimport_frames": [
+        2,
+        102
+      ],
+      "n_frames": 101,
+      "head_pitch_median_deg": 40.62,
+      "head_pitch_min_deg": 40.55,
+      "head_pitch_max_deg": 40.65,
+      "max_finger_step_deg": 1.97,
+      "mesh_min_z_min_mm": 0.1,
+      "mesh_min_z_max_mm": 0.83,
+      "max_bone_len_err_mm": 0.0,
+      "loop_wrap_step_body_deg": 0.11,
+      "loop_wrap_step_finger_deg": 1.77
+    },
+    "out_rm": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\root_motion\\weld.fbx",
+    "out_ip": "C:\\RGBMoCap\\library\\male\\pmm_polished_v2\\in_place\\weld.fbx"
+  }
+]

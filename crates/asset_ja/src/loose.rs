@@ -392,6 +392,15 @@ fn carried(model: &ModelIr) -> Carried {
     c
 }
 
+/// A helper bone of the new bodies, as `rhlp_elbow_g`. The joint it stands
+/// at turns it, so it is part of the body and never hangs loose.
+fn helper(name: &str) -> bool {
+    let name = name.as_bytes();
+    name.len() > 5
+        && matches!(name[0], b'l' | b'r' | b'L' | b'R')
+        && name[1..5].eq_ignore_ascii_case(b"hlp_")
+}
+
 /// The trees of loose bones of `model`, before they become points: each
 /// tree's anchor and its bones, parents first.
 fn trees(model: &ModelIr, carried: &Carried) -> Vec<(usize, Vec<usize>)> {
@@ -424,7 +433,7 @@ fn trees(model: &ModelIr, carried: &Carried) -> Vec<(usize, Vec<usize>)> {
         None
     };
     let mut loose: BTreeSet<usize> = (0..nodes.len())
-        .filter(|&i| !mapped[i])
+        .filter(|&i| !mapped[i] && !helper(&nodes[i].name))
         .filter(|&i| carried.skin[i] > 0 || carried.rigid[i] > 0)
         .filter(|&i| !mapped_below(i) && anchor(i).is_some())
         .collect();

@@ -84,7 +84,10 @@ around them and reports before changing one.
   conditions (`Active`, TSL's `Active2` with `Logic`, `Not`, `Not2`) and
   `IsChild`. `Dlg::scripts` lists every script it names.
 - `fmt_odyssey::lip::Lip`: a line's mouth shapes over time; `shapes_at`
-  gives the two shapes around a moment and the blend between them.
+  gives the two shapes around a moment and the blend between them. Shape
+  `n` is the pose `n`/30 s into a head's `talk` clip, and the mouth goes
+  straight from one pose to the next (`Animator::speak`). Two lines of a
+  recording of K1 fit this better than any other way that was tried.
 - A level's library carries its conversations: the DLGs its objects speak
   (`ObjectData::conversation`, from the instance or its template), those
   its scripts name in string constants, and every script those DLGs name.

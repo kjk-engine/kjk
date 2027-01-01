@@ -1,0 +1,639 @@
+# Words of the two games that the dictionary does not know, with their sounds (ARPABET without stress), and misprints of their texts.
+#
+# "|" stands between several ways to say a word. "=" says a word with the sounds of other words. Plurals and possessives need no entry.
+# Each way with sounds was tested on up to 8 recordings of the word, and the one that fits them best comes first.
+ID AY D IY
+IDs AY D IY Z
+aaida EY D AH
+abandonned = abandoned
+accursed AH K ER S T
+adana AH D AA N AH
+adare AH D AA R
+ahh AA | AH
+ahhh AA
+ahlan AE L AH N | AA L AH N | AH L AE N
+ahto AA T OW
+ajunta AH JH AH N T AH
+ajuur AH JH UH R
+alderaan AO L D ER AA N | AE L D ER AH N
+algwinn AE L G W IH N
+alhan = ahlan
+althir AE L TH IH R
+anchorhead = anchor head
+anda AE N D ER
+andor AE N D AO R
+aratech EH R AH T EH K
+arca AA R K AH
+argh AA R
+arren EH R AH N
+astro AE S T R OW
+astrogation AE S T R AH G EY SH AH N
+astromech = astro mech | AE S T R AH M EH K
+ataru AH T AA R UW
+athough = although
+atris EY T R IH S
+atton AE T AH N
+augh AA
+authoratative = authoritative
+autoprint = auto print
+azkul AE Z K UW L
+bafka B AE F K AE
+bakkel B AH T K EH L | B AH K EH L
+bantha B AE N TH AH
+baragwin B EH R AH G W IH N
+basilisk B AE S AH L IH S K | B AE Z AH L IH S K
+bastila B AE S T AH L AH | B AE S T IH L AH | B AA S T AH L AH
+batono B AH T OW N OW
+batu B AH T UW | B AE T UW
+begone B IH G AO N | B IH G OW N
+bek B EH K
+belay B AH L EY
+belaya B AH L AY AH
+bendak B EH N D AH K
+berun B AH R UW N | B ER UW N
+bindo B IH N D OW
+biped B AY P EH D
+bipedal B AY P EH D AH L
+birthed B ER TH T
+bith B IH TH
+bloodlust = blood lust
+bochaba B OW CH AA B AH
+bochoba B OW CH AA B AH
+bolook B AH L UW K | B AH L UH K
+boma B OW M AH
+bostuco B AO S T UW K OW | B OW S T UW K OW
+bothan B AA TH AH N
+bralor B R EY L AO R | B R EY L ER
+brejik B R EH JH IH K | B R EY JH IH K
+brr B ER
+burrowed B ER OW D
+bzzt B Z T
+calo K AA L OW | K AE L OW
+canderous K AE N D ER AH S
+cannok K AE N AH K
+carbonite K AA R B AH N AY T
+carth K AA R TH
+casandra K AH S AE N D R AH
+casus K AE S AH S
+cathar K AE TH AA R | K AE TH ER
+chano CH AA N OW
+chodo CH OW D OW
+chuundar CH UW N D AA R
+civillian = civilian
+comlink = comm link
+comm K AA M
+computationally K AA M P Y UW T EY SH AH N AH L IY
+conceed = concede
+congradulations = congratulations
+convienience = convenience
+coorta K AO R T AH
+coperation = cooperation
+coporation = corporation
+corellian K ER EH L Y AH N
+coreward = core ward | K AO R W ER D
+corroding K ER OW D IH NG
+corrun K AO R AH N
+coruscant K AO R AH S AH N T
+crawler K R AO L ER
+cred K R EH D
+credtis = credits
+creepier K R IY P IH R | K R IY P IY ER
+creet K R IY T
+crystalline K R IH S T AH L IH N
+csd S IY EH S D IY
+cybernetic S AY B ER N EH T IH K
+czerka Z ER K AH
+damnable D AE M N AH B AH L
+dantooine D AE N T UW IY N | D AE N T W IY N | D AA N T UW IY N
+daraala D AA R AA L AH | D ER AA L AH
+darters D AA R T ER Z
+datapad D EY T AH P AE D | D AE T AH P AE D
+davik D AE V IH K | D AA V IH K
+davrel D AE V R AH L
+deactivating D IY AE K T AH V EY T IH NG
+deactivation D IY AE K T IH V EY SH AH N
+deadeye = dead eye
+defiles D IH F AY L Z
+dejarik D AH JH AA R IH K
+demolition D EH M AH L IH SH AH N
+depressurization D IY P R EH SH ER IH Z EY SH AH N | D IH P R EH SH AH R AH Z EY SH AH N
+derred D EH R D
+desparate = desperate
+devaronian D EH V ER OW N IY AH N
+dewback D UW B AE K
+dhagon D EY G AH N | D AE G AH N
+disruptor D IH S R AH P T ER
+dodonna D OW D AA N AH
+doowwwwnn = down
+dorak D AO R AH K
+doublecrossing = double crossing
+dr D AA K T ER
+dreshdae D R EH SH D EY
+drexl D R EH K S AH L
+drinksh = drinks
+droid D R OY D
+droma D R OW M AH
+duelist D UW AH L IH S T
+dur D ER
+durasteel D UH R AH S T IY L
+duros D UH R OW Z | D UH R OW S
+dustil D AH S T AH L
+dxun D AH K S AH N
+ebon IY B AH N | EH B AH N
+eccenticities = eccentricities
+echani IY CH AE N IY | IY CH AA N IY
+eco EH K OW
+ecospheres = eco spheres
+edean EH D IY AH N | IY D IY AH N
+egotistic IY G AH T IH S T IH K
+elassa AH L AA S AH | AH L AE S AH | IH L AE S AH
+elora AH L AO R AH
+embarass = embarrass
+embarassing = embarrassing
+emitter IH M IH T ER
+enclave AA N K L EY V | EH N K L EY V
+endar EH N D AA R
+enought = enough
+enthralling IH N TH R AO L IH NG
+entrie = entry
+er ER
+eres EH R IY Z
+ergeron ER G ER AA N
+evactuate = evacuate
+eventualities IH V EH N CH UW AE L IH T IY Z
+everrything = everything
+evisceration IH V IH S ER EY SH AH N
+exar EH K S AA R
+facilites = facilities
+falt F AO L T
+fassa F AE S AH
+fazza F AA Z AH
+fd EH F D IY
+ferrocrete F EH R OW K R IY T
+firaxa F ER AE K S AH
+firaxan F ER AE K S AH N | F IH R AE K S AH N
+firith F IH R IH TH
+flipdarters = flip darters
+freedon F R IY D AH N
+freyyr F R EY ER | F R EY R
+gadon G AE D AH N | G AH D AA N
+gaffi G AE F IY
+galactic G AH L AE K T IH K
+galia G AA L IY AH
+gammorean = gamorrean
+gammoreans G AH M AO R IY AH N Z
+gamorrean G AH M AO R IY AH N
+gand G AE N D
+gandroff G AE N D R AO F
+garouk G AH R UW K
+geg G EH G
+gelesi G AH L EH S IY
+gelrood G EH L R UW D
+gendar G EH N D AA R
+genoharadan JH IY N OW HH ER AE D AH N
+gerevick G EH R AH V IH K
+geriel G EH R IY AH L
+gerlon G ER L AA N | G ER L AH N
+gizka G IH Z K AH
+gluupor G L UW P AO R | G L UW P ER
+goto G OW T OW | G OW T UW
+grenn G R EH N
+grr G ER
+guld G OW L D
+guldar G AH L D AA R
+gurke G ER K
+habat HH AE B AE T | HH AH B AE T | HH AE B AH T
+haha HH AA HH AH | HH AA HH AA
+hairball = hair ball
+handmaiden = hand maiden
+handmaidens = hand maidens
+handon HH AE N D AH N
+hanharr HH AA N HH AA R | HH AE N ER
+happeing = happening
+heardmates = herd mates
+heh HH EH | HH AH | HH
+hendar HH EH N D AA R | HH EH N D ER
+herdmates = herd mates
+himsefl = himself
+hitmen = hit men
+hk EY CH K EY
+hm M
+hmm M
+hmmph HH M F
+hmph HH AH M
+hnh HH AH | AH N
+holdan HH OW L D AH N | HH AA L D AH N
+holo HH AA L OW
+holocron HH AA L AH K R AA N
+holodisc = holo disc
+holorecord = holo record | HH AA L ER R EH K ER D
+holotechnology = holo technology
+holotransceiver = holo transceiver
+holovid = holo vid
+homeworld = home world
+hortath HH AO R T AH TH
+hostile HH AA S T AH L | HH AA S T AY L
+hostiles HH AA S T AY L Z
+hostilites = hostilities
+hq EY CH K Y UW
+hrakert HH R AE K ER T | R AE K ER T
+hssiss HH IH S IH S
+hudrow HH UW D R OW | HH AA D R OW | HH AH D R OW
+hukta HH UH K T AH | HH AH K T AH
+hungered HH AH NG G ER D
+hussef HH UW S EH F
+hutt HH AH T
+hutta HH AH T AH
+hydrolium HH AY D R OW L IY AH M
+hydrospanner HH AY D R OW S P AE N ER
+hyperdrive = hyper drive
+hyperspace = hyper space
+igear AY G IH R | IH G IY R
+ii T UW
+iii TH R IY
+impracticality IH M P R AE K T IH K AE L AH T IY
+inconsiderate IH N K AH N S IH D ER AH T
+indentity = identity
+independant = independent
+ingratitude IH N G R AE T AH T UW D
+initialization IH N IH SH AH L IH Z EY SH AH N
+instinctual IH N S T IH NG K CH UW AH L
+inteference = interference
+intellence = intelligence
+inter IH N T ER
+intergalactic = inter galactic
+intialize = initialize
+iriaz IH R IY AH Z
+iridian IH R IH D IY AH N
+iridonia IH R AH D OW N IY AH
+iridonian IH R IH D OW N IY AH N
+iridorian IH R IH D AO R IY AH N
+ithor IY TH AO R
+ithorak IH TH AO R AE K | IH TH ER AE K
+ithorian IH TH AO R IY AH N
+ixgil IH K S G IH L
+iziz AY Z IH Z
+jagi JH AA G IY
+javyar JH AE V Y AA R | JH AA V Y AA R
+jawa JH AA W AH
+jedi JH EH D AY
+jeedai = jedi
+jekk'jekk JH EH K JH EH K
+jolee JH OW L IY | JH AA L IY
+jorak JH AO R AH K
+jordo JH AO R D OW
+jorran JH AO R AH N
+juhani JH UW HH AA N IY | JH AH HH AA N IY
+juma JH UW M AH
+junkman = junk man
+juyo JH UW Y OW | Y UW IY OW | JH UW OW
+kadir K AH D IH R
+kadron K AE D R AH N
+kae K EY
+kaeira K EY IH R AH
+karath K EH R AH TH
+kashyyyk K AE SH IH K
+katarr K AH T AA R | K AE T AA R | K EY T ER
+kavar K AE V AA R | K AH V AA R
+kel K EH L
+kelborn K EH L B AO R N
+kex K EH K S
+keycard = key card
+khooda = khoonda
+khoonda K UW N D AH
+kindnesses K AY N D N AH S IH Z
+kinrath K IH N R AE TH | K IH N R AH TH
+kolto K OW L T OW
+komad K OW M AE D
+korriban K AO R IH B AE N | K AO R AH B AH N
+kraat K R AA T
+krayt K R EY T
+kreia K R EY AH | K R AY AH
+kumus K UW M AH S
+l'xing EH L S IH NG | EH L Z IH NG
+laigrek L EY G R EH K
+laka L AA K AH
+languge = language
+lasavvou L EH S AH V AO
+lashowe L AE SH OW
+lifedebt = life debt
+lightsaber L AY T S EY B ER
+linu L AY N UW
+liquidious L IH K W IH D IY AH S
+lockd = locked
+loppak L OW P AE K | L AA P AH K
+loremaster = lore master | L AO R M AH S T ER
+lorgal L AO R G AA L
+lorso L AO R S OW
+lusoff L UW S AO F
+luxa L AH K S AH
+lys L IH S
+madclaw = mad claw
+magcon M AE G K AA N
+magics M AE JH IH K S
+maintenence = maintenance
+malachor M AE L AH K AO R
+malak M AE L AH K | M AH L AE K | M AE L IH K
+manaan M AE N AA N | M AH N AA N | M AH N AE N
+manadlore = mandalore
+mandalorain = mandalorian
+mandalore M AE N D AH L AO R
+mandaloreans M AE N D AH L AO R IY AH N Z
+mandalorian M AE N D AH L AO R IY AH N
+mandolorian = mandalorian
+marka M AA R K AH
+marl M AA R L
+matale M AH T AE L | M AH T AA L IY | M AE T AH L
+mateil M AH T IY L
+matrik M AE T R IH K | M EY T R IH K
+meatbag = meat bag
+mech M EH K
+med M EH D
+medlab = med lab
+medpac M EH D P AE K
+mekel M IY K AH L | M EH K AH L
+merc M ER K
+mical M IH K AH L
+micrometeorite = micro meteorite
+miliarty = military
+milord M IH L AO R D
+miraluka M IH R AH L UW K AH
+mm M
+mmm M
+mod M AO D | M AA D
+moron M AO R AA N | M AO R AH N
+motta M AA T AH
+moza M OW Z AH
+murglak M ER G L AE K
+mynock M AY N AA K
+nadaa N AH D AA
+nadd N AE D
+naga N AA G AH
+nal N AW L
+nallek N AE L EH K
+nar N AA R
+navi N AE V IH
+navicomputer = navi computer
+nayama N AH Y AA M AH | N AY AE M AH
+nerf N ER F
+nerfherder N ER F HH ER D ER
+nettic N EH T IH K
+niklos N IH K L OW S | N IH K L OW Z
+niman N IY M AH N
+noboby = nobody
+noooo = no
+nurik N Y UH R IH K | N UH R IH K
+ocassionally = occasionally
+occassions = occasions
+occured AH K ER D
+offworld = off world
+offworlder = off world er
+onasi OW N AE S IY
+onassi = onasi
+onderon AA N D ER AA N | AA N D ER AH N
+onderonian AA N D ER OW N IY AH N
+ooo UW
+opo OW P OW
+ordo AO R D OW
+ossus OW S AH S | AA S AH S
+othar AH TH AA R
+outworn = out worn
+overpressure = over pressure
+pacifies P AE S AH F AY Z
+pacifisim = pacifism
+padawan P AE D AH W AA N
+pall P AA L | P AO L
+passcard = pass card
+passcode = pass code
+passkey = pass key
+pato P AA T OW
+pazaak P AH Z AE K | P AH Z AA K | P AA Z AA K
+peragian P ER EY JH IY AH N
+peragus P AH R AA G AH S | P EH R AH G AH S
+perma P ER M AH
+permacrete = perma creet
+perseverence = perseverance
+personage P ER S AH N IH JH
+pfft P F T
+photo F OW T OW
+photoreceptor = photo receptor
+photoreceptors = photo receptors
+pico P IY K OW
+picosecond = pico second
+placation P L AH K EY SH AH N
+plasteel P L AE S T IY L
+ponlar P AA N L AA R
+portait = portrait
+postion = position
+pressue = pressure
+promosing = promising
+promotor = promoter
+psst P S T
+puchased = purchased
+qel K EH L
+quarren K W AO R AH N
+quatra K W AA T R AH
+queedle K W IY D AH L
+ragnos R AE G N OW S
+rahasia R AH HH EY ZH AH | R AH HH AE S IY AH
+rakata R AH K AA T AH
+rakghoul R AE K G UW L
+ravager R AE V AH JH ER
+re R IY
+reciprocation R IH S IH P R AH K EY SH AH N
+reforged R IY F AO R JH D
+reinitializing = re initializing
+repulsor R IY P AH L S ER | R IH P AH L S ER
+resecure = re secure
+resignedly R IH Z AY N D L IY
+reticule R EH T IH K Y UW L
+reuinite = reunite
+revan R EH V AH N
+rightfulness R AY T F AH L N AH S
+riiken R AY K AH N
+rodian R OW D IY AH N
+ronto R AA N T OW
+rorworr R AO R W AO R
+rotworms = rot worms
+royalist R OY AH L IH S T
+rukil R UW K AH L | R UW K IH L
+ryloth R AY L AH TH
+s'posed S P OW Z D
+sadow S AE D OW | S AH D AW
+samhan S AE M HH AE N
+sandcawler = sand crawler
+sandcawlers = sand crawlers
+sandcrawler = sand crawler
+sandral S AE N D R AH L
+saquesh S AA K W EH SH
+schematic S K AH M AE T IH K
+schematics S K AH M AE T IH K S
+schutta SH AH T AH
+scrambler S K R AE M B L ER
+selkath S EH L K AE TH | S EH L K AH TH
+sensitive S EH N S AH T IH V
+sentient S EH N T IY AH N T | S EH N SH AH N T
+seperates = separates
+sergeant S AA R JH AH N T
+serroco S EH R AA K OW | S ER AA K OW
+shaardan SH AA R D AE N | SH AA R D AH N
+shaddaa SH AH D AA | SH AA D AA | SH AE D AA
+shcared = scared
+shh SH
+shien SH IY N
+shith = sith
+shlummie SH L AH M IY
+sho = so | SH OW
+shorry = sorry
+shortempered = short tempered
+shoud = should
+shtreets = streets
+shtupid = stupid
+shyrack SH AY R AE K
+shyriiwook SH IH R IY W UH K
+sightedness S AY T AH D N AH S
+singeing S IH N JH IH NG
+sirrah S ER AH
+sis S IH S
+sith S IH TH
+sith'ari S IH TH AA R IY
+skyscrape = sky scrape
+slaver S L EY V ER
+sleheyron S L EH HH EY R AH N | S L EH HH EH R AH N
+slushiness S L AH SH IY N AH S
+slusk S L AH S K
+sniveling S N IH V AH L IH NG
+soresu S ER IY S UW
+spaceward = space ward
+starkiller = star killer | S T AA R K AH L ER
+starport = star port
+stasis S T EY S IH S
+stealthed S T EH L TH T
+sturdiest S T ER D IY AH S T
+sublevel = sub level
+subparts = sub parts
+subroutine = sub routine
+subroutines = sub routines
+subspace = sub space
+sullio S UW L IY OW | S AH L IY OW
+sullustan S AH L AH S T AH N
+sunry S AH N R IY
+suppressor S AH P R EH S ER
+survivng = surviving
+susceptable = susceptible
+suulru S UW L R UW
+suvam S UW V AH M
+systech = sis tech
+tach T AE K
+taepalae T EY P AH L EY
+tagren T AE G R AH N
+talia T AE L IY AH | T AA L IY AH
+targetting = targeting
+taris T EH R IH S | T AA R IH S
+tarisian T AH R IY SH IY AH N | T AH R IY JH AH N | T ER IY S IY AH N | T ER IH ZH AH N
+tatooine T AE T UW IY N
+tech T EH K
+tectonically T EH K T AA N IH K L IY
+telos T EH L OW S | T IY L OW S | T EY L OW S
+telosian T AH L OW Z IY AH N | T AH L OW ZH AH N
+templates T EH M P L EY T S
+terena T ER EY N AH | T ER IY N AH
+tha = the
+thek TH EH K
+thirstiness TH ER S T IY N AH S
+thish = this
+thristy = thirsty
+thumbstick = thumb stick
+tibanna T IH B AE N AH
+trackside = track side
+transceiver T R AE N S IY V ER
+traya T R EY AH | T R EH AH
+trayus T R EY AH S
+trewin T R UW IH N
+triangulate T R AY AE NG G Y AH L EY T
+trp T IY AA R P IY
+tsf T IY EH S EH F
+tsk T S K
+tuk'ata T UW K AA T AH | T AH K AA T AH
+tulak T UW L AE K
+turbolift = turbo lift
+twi'lek T W AY L EH K | T W IH L EH K
+tyvark T AY V AA R K
+ugh AH G | AH
+uh AH
+uhh AH
+ukatis Y UW K AA T IH S
+ulgos AH L G OW Z
+ulic UW L IH K
+uller AH L ER
+uln UW N | AH L N
+umm AH M
+un AH N
+unalike = un alike
+uncompromised AH N K AA M P R AH M AY Z D
+undeployed = un deployed
+undercity = under city
+unghh AH NG
+unhg AH NG
+unmodified = un modified
+unpause AH N P AO Z
+unready AH N R EH D IY
+unrivalled AH N R AY V AH L D
+unscarred = un scarred
+unthreatening AH N TH R EH T AH N IH NG
+unwrinkled AH N R IH NG K AH L D
+upload = up load
+uploaded = up loaded
+upwind = up wind
+urellian Y UH R EH L IY AH N
+uriah Y UH R AY AH
+utensil Y UW T EH N S AH L
+uthar UW TH AA R
+vaklu V AE K L UW
+valku = vaklu
+vandar V AE N D AA R | V AE N D ER
+vao V EY OW
+vaporator V EY P ER EY T ER | V AE P ER EY T ER
+vegeance = vengeance
+ves V EH S
+vibro V AY B R OW
+vibroblade = vibro blade
+vid V IH D
+vii S EH V AH N
+visquis V IH S K W IH S
+vocabulator V OW K AE B Y AH L EY T ER
+vogga V OW G AH | V AA G AH
+voiceprint = voice print
+vrook V R UW K | V R UH K
+vulkar V AH L K ER
+vulnerary V AH L N ER EH R IY
+whoah W OW
+wielder W IY L D ER
+wookie W UH K IY | W UW K IY
+wookiee W UH K IY
+wormhead = worm head
+wraid R EY D
+wroshyr R AA SH ER
+xarga Z AA R G AH | K S AA R G AH
+yeowch Y AW CH
+yima Y EY M AH
+ylesia Y AH L IY ZH AH
+youself = yourself
+yuka Y UW K AH
+yurt Y UH R T | Y ER T
+yusanis Y UW S AA N AH S
+yuthura Y UW TH ER AH | Y UW TH AO R AH
+zaalbar Z AA L B ER | Z AE L B AA R | Z AA L B AA R
+zaalber = zaalbar
+zabrak Z AE B R AE K
+zaerdra Z EH R D R AH
+zakkeg Z AE K EH G | Z AA K EH G
+zax Z AE K S
+zelka Z EH L K AH
+zhar Z JH AA R | JH AA R | Z AA R
+zherron Z EH R AH N
+zhug Z UW G | JH AH G
+ziagrom Z AY AH G R AA M
+zoriis Z AO R IH S | Z AO R IY IH Z
+zuka Z UW K AH
+zuulan Z UW L AH N

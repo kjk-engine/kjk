@@ -325,7 +325,8 @@ const KEEP_FRAMES: u32 = 600;
 
 /// A character's posed or swayed structure stays cached this many frames after
 /// the character was last listed, so brief frustum-edge culling never drops
-/// and recreates its BLAS.
+/// and recreates its BLAS. A structure whose mesh is gone is dropped at once,
+/// because nothing can show it again.
 const KEEP_POSED_FRAMES: u32 = 600;
 
 /// Bit 16 of an instance's number: a placeable or a door.
@@ -343,6 +344,11 @@ const ROOM: u32 = 1 << 18;
 /// doors' meshes. Its low 16 bits are where its geometries' numbers start
 /// in the numbers buffer.
 const MERGED: u32 = 1 << 19;
+
+/// Bit 20 of an instance's number: a character's hair on cards. A ray meets a
+/// card where the hair's texture is clear too, so each card stops a part of
+/// the light alone (`odyssey_ray_shadows.wesl`'s `ray_layers`).
+pub(crate) const HAIR: u32 = 1 << 20;
 
 /// The mask of the characters' instances (and, combined with `PROP_MASK`,
 /// placeables and doors).
@@ -764,7 +770,14 @@ struct PosedGeom {
     size: BlasTriangleGeometrySizeDescriptor,
 }
 
-/// All posed skinned meshes of one character merged into a single multi-geometry BLAS.
+/// One character's posed meshes that share a structure: the character's model,
+/// and whether the meshes are hair cards. A structure has one number for all
+/// its meshes, and hair has the bit [`HAIR`] in it. So a character with hair
+/// on cards has two structures.
+type PosedOwner = (u32, bool);
+
+/// The posed skinned meshes of one [`PosedOwner`], merged into a single
+/// multi-geometry BLAS.
 struct PosedGroup {
     geoms: Vec<PosedGeom>,
     blas: Blas,
@@ -1110,7 +1123,7 @@ pub struct RayStructures {
     room_geoms: Buffer,
     /// Per-triangle packed room surface table (`3 x u32` = 12 bytes/tri: albedo+flags, rgb9e5 emission, oct normal).
     room_tris: RoomTable,
-    posed: HashMap<u32, PosedGroup>,
+    posed: HashMap<PosedOwner, PosedGroup>,
     swayed: HashMap<PosedKey, Posed>,
     last_skinned: Option<BufferId>,
     last_sway: Option<BufferId>,
@@ -2413,7 +2426,7 @@ pub(crate) fn build(
     };
     // Each instance: which structure, where it is placed, and its number.
     enum Of {
-        Posed(u32),
+        Posed(PosedOwner),
         Swayed(PosedKey),
         Still(AssetId<Mesh>),
         Props(usize, usize),
@@ -2437,10 +2450,10 @@ pub(crate) fn build(
     let mut rigid = 0u64;
     let mut active_posed = 0u64;
     // Dirty or unbuilt character pieces to rebuild this frame.
-    let mut character_to_build: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut character_to_build: Vec<(PosedOwner, Vec<u32>)> = Vec::new();
     let mut swayed_to_build: Vec<(PosedKey, u32)> = Vec::new();
     type PosedOwnerEntry = (PosedKey, PosedGeom, u32, bool);
-    let mut posed_by_owner: HashMap<u32, (u32, Vec<PosedOwnerEntry>)> = HashMap::new();
+    let mut posed_by_owner: HashMap<PosedOwner, (u32, Vec<PosedOwnerEntry>)> = HashMap::new();
     for piece in pieces {
         match piece.placed {
             RayPlaced::Posed { first, count } => {
@@ -2450,7 +2463,7 @@ pub(crate) fn build(
                     unfit += 1;
                     continue;
                 };
-                let owner = piece.key.0;
+                let owner = (piece.key.0, piece.number & HAIR != 0);
                 let entry = posed_by_owner
                     .entry(owner)
                     .or_insert_with(|| (piece.number, Vec::new()));
@@ -2538,7 +2551,7 @@ pub(crate) fn build(
             }
         }
     }
-    let mut posed_owners: Vec<(u32, (u32, Vec<PosedOwnerEntry>))> =
+    let mut posed_owners: Vec<(PosedOwner, (u32, Vec<PosedOwnerEntry>))> =
         posed_by_owner.into_iter().collect();
     posed_owners.sort_unstable_by_key(|(owner, _)| *owner);
     for (owner, (number, mut entries)) in posed_owners {
@@ -2547,7 +2560,7 @@ pub(crate) fn build(
             let dropped = entries.len() - per;
             unfit += dropped as u64;
             warn_once!(
-                owner,
+                owner = owner.0,
                 dropped,
                 per,
                 "ray_structures: character owner exceeded device max_blas_geometry_count"
@@ -2625,13 +2638,16 @@ pub(crate) fn build(
         );
     }
     let posed_before = structures.posed.len();
-    structures
-        .posed
-        .retain(|_, held| frame.wrapping_sub(held.shown) <= KEEP_POSED_FRAMES);
+    let keeps = |mesh: AssetId<Mesh>, shown: u32, frames: u32| {
+        frame.wrapping_sub(shown) <= frames && meshes.get(mesh).is_some()
+    };
+    structures.posed.retain(|_, held| {
+        (held.geoms.iter()).all(|g| keeps(g.mesh, held.shown, KEEP_POSED_FRAMES))
+    });
     let swayed_before = structures.swayed.len();
     structures
         .swayed
-        .retain(|_, held| frame.wrapping_sub(held.shown) <= KEEP_POSED_FRAMES);
+        .retain(|&(_, mesh, _), held| keeps(mesh, held.shown, KEEP_POSED_FRAMES));
     let dropped_posed = posed_before.saturating_sub(structures.posed.len()) as u64;
     let dropped_swayed = swayed_before.saturating_sub(structures.swayed.len()) as u64;
     if dropped_posed + dropped_swayed > 0 {
@@ -2755,7 +2771,7 @@ pub(crate) fn build(
     let still_before = structures.still.len();
     structures
         .still
-        .retain(|_, still| frame.wrapping_sub(still.shown) <= KEEP_FRAMES);
+        .retain(|&mesh, still| keeps(mesh, still.shown, KEEP_FRAMES));
     let dropped_still = still_before.saturating_sub(structures.still.len()) as u64;
     if dropped_still > 0 {
         BLAS_DROPPED.fetch_add(dropped_still, Ordering::Relaxed);
@@ -2763,7 +2779,7 @@ pub(crate) fn build(
 
     // Mark every BLAS that will be built in the coalesced pass below as built
     // before populating TLAS slots so TLAS and all BLASes build in one call.
-    let mut valid_char_builds: Vec<(u32, Vec<u32>)> = Vec::new();
+    let mut valid_char_builds: Vec<(PosedOwner, Vec<u32>)> = Vec::new();
     if skinned.is_some() {
         for (owner, first_indices) in character_to_build {
             if let Some(held) = structures.posed.get_mut(&owner)

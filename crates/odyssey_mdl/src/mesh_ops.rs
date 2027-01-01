@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use collision::libm::{acos, pow};
+use collision::libm::{acos, log, pow};
 use fmt_odyssey::{DetFloat as _, fmin};
 use glam::{DMat4, DVec2, DVec3};
 
@@ -307,6 +307,10 @@ pub fn compute_tangent_basis(
 #[derive(Debug, Clone)]
 pub struct SkinPartition {
     pub mesh: PreparedMesh,
+    /// The vertex of the unsplit mesh that each vertex of `mesh` was copied from. Data that was
+    /// computed once for the whole mesh, such as the tangents, is looked up by it, so a vertex
+    /// on the border of two partitions carries the same bits in both.
+    pub source: Vec<u32>,
     /// Ordered list of model node indices for slots `0..bone_nodes.len()` (`<= 16`).
     pub bone_nodes: Vec<u16>,
     /// Per-vertex 4 bone slots (`0..bone_nodes.len()`, or `-1.0` when weight is 0).
@@ -334,6 +338,9 @@ fn limit_error(counts: BTreeMap<u16, usize>) -> SkinLimitError {
 
 /// Partitions a skinned [`PreparedMesh`] into one or more [`SkinPartition`]s, each
 /// referencing at most `max_bones` (16) unique bones.
+///
+/// A vertex that several partitions use is copied to each with the same bits in its position,
+/// normal, texture place and weights ([`SkinPartition::source`]).
 ///
 /// When `auto_split` is `false` and the mesh uses more than `max_bones` bones,
 /// returns `Err(SkinLimitError)` with per-bone vertex counts instead of silently
@@ -369,7 +376,7 @@ pub fn partition_skin_mesh(
         return Err(limit_error(bone_counts));
     }
 
-    // Compute per-triangle bone set (up to 12 bones per triangle).
+    // The bones of each triangle (up to 12).
     let tri_bones: Vec<Vec<u16>> = mesh
         .triangles
         .iter()
@@ -388,15 +395,33 @@ pub fn partition_skin_mesh(
         })
         .collect();
 
-    // Greedy bin-packing: grow each partition by picking triangles that add the
-    // fewest new bones (0 first, then minimal delta) until no remaining triangle
-    // fits within `max_bones`.
-    let mut remaining: Vec<usize> = (0..mesh.triangles.len()).collect();
-    let mut partitions: Vec<SkinPartition> = Vec::new();
+    // The clustering replaces the greedy split only when it needs fewer partitions, so a mesh
+    // that the greedy split already handles well packs to the same bytes as before.
+    let greedy = greedy_groups(&tri_bones, max_bones);
+    let clustered =
+        clustered_groups(&tri_bones, max_bones).filter(|groups| groups.len() <= MAX_SKIN_PARTS);
+    let groups = match (greedy, clustered) {
+        (Some(greedy), Some(clustered)) if clustered.len() < greedy.len() => clustered,
+        (Some(greedy), _) => greedy,
+        (None, Some(clustered)) => clustered,
+        (None, None) => return Err(limit_error(bone_counts)),
+    };
+    Ok(groups
+        .iter()
+        .map(|tris| build_partition(mesh, tris))
+        .collect())
+}
+
+/// Grows one group of triangles after the other. Each group takes the triangle that adds the
+/// fewest new bones until no remaining triangle fits within `max_bones`. Returns `None` when it
+/// needs more than [`MAX_SKIN_PARTS`] groups.
+fn greedy_groups(tri_bones: &[Vec<u16>], max_bones: usize) -> Option<Vec<Vec<usize>>> {
+    let mut remaining: Vec<usize> = (0..tri_bones.len()).collect();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
 
     while !remaining.is_empty() {
-        if partitions.len() == MAX_SKIN_PARTS {
-            return Err(limit_error(bone_counts));
+        if groups.len() == MAX_SKIN_PARTS {
+            return None;
         }
         let mut current_bones: BTreeSet<u16> = BTreeSet::new();
         let mut current_tris: Vec<usize> = Vec::new();
@@ -455,10 +480,169 @@ pub fn partition_skin_mesh(
         }
 
         current_tris.sort_unstable();
-        partitions.push(build_partition(mesh, &current_tris));
+        groups.push(current_tris);
+    }
+    Some(groups)
+}
+
+/// How many times `clustered_groups` tries again with other choices.
+const CLUSTER_ROUNDS: u32 = 48;
+/// How many of the uncovered bone sets `clustered_groups` tries to grow each group from.
+const CLUSTER_SEEDS: usize = 48;
+/// How many times `clustered_groups` tries to do with one group fewer.
+const CLUSTER_REPAIRS: u32 = 300;
+/// How many seeds it tries for a group then.
+const CLUSTER_REPAIR_SEEDS: usize = 8;
+
+/// Splits the triangles by their bone sets into as few groups of at most `max_bones` bones as a
+/// repeated greedy cover finds. Each round picks, again and again, the group of bones that
+/// covers the most triangles that are still uncovered. Later rounds weigh the sets differently,
+/// from a fixed seed, so the result is the same on every run.
+///
+/// Returns `None` when the mesh has more than 128 bones or a triangle needs more than
+/// `max_bones` bones on its own.
+fn clustered_groups(tri_bones: &[Vec<u16>], max_bones: usize) -> Option<Vec<Vec<usize>>> {
+    let bones: BTreeSet<u16> = tri_bones.iter().flatten().copied().collect();
+    if bones.len() > 128 {
+        return None;
+    }
+    let slot: HashMap<u16, u32> = bones.iter().copied().zip(0u32..).collect();
+    let masks: Vec<u128> = tri_bones
+        .iter()
+        .map(|set| set.iter().fold(0u128, |mask, b| mask | 1 << slot[b]))
+        .collect();
+    let most = u32::try_from(max_bones).ok()?;
+    if masks.iter().any(|mask| mask.count_ones() > most) {
+        return None;
     }
 
-    Ok(partitions)
+    // The bone sets that no other set contains, each with its number of triangles. A smaller
+    // set is covered by whichever group takes a set around it.
+    let mut counts: BTreeMap<u128, u64> = BTreeMap::new();
+    for &mask in &masks {
+        *counts.entry(mask).or_insert(0) += 1;
+    }
+    let mut by_size: Vec<u128> = counts.keys().copied().collect();
+    by_size.sort_by_key(|mask| (std::cmp::Reverse(mask.count_ones()), *mask));
+    let mut sets: Vec<(u128, u64)> = Vec::new();
+    for mask in by_size {
+        match sets.iter_mut().find(|(outer, _)| mask & !outer == 0) {
+            Some((_, count)) => *count += counts[&mask],
+            None => sets.push((mask, counts[&mask])),
+        }
+    }
+
+    let mut best: Option<Vec<u128>> = None;
+    let mut state = 0x9E37_79B9u32;
+    let mut random = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    for round in 0..CLUSTER_ROUNDS {
+        let mut open: Vec<(u128, f64)> = sets
+            .iter()
+            .map(|&(mask, count)| {
+                // Few triangles with many bones are the hard ones to place, so a set's worth
+                // grows only slowly with its triangles.
+                let shake = 0.8 * f64::from(random()) / f64::from(u32::MAX);
+                let shake = if round == 0 { 1.0 } else { 0.6 + shake };
+                (mask, (1.0 + log(count as f64)) * shake)
+            })
+            .collect();
+        let mut groups: Vec<u128> = Vec::new();
+        while !open.is_empty() && best.as_ref().is_none_or(|b| groups.len() + 1 < b.len()) {
+            let stride = open.len().div_ceil(CLUSTER_SEEDS);
+            let grown = open
+                .iter()
+                .step_by(stride)
+                .map(|&(seed, _)| grow_group(seed, &open, most))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((group, _)) = grown else { break };
+            open.retain(|(mask, _)| mask & !group != 0);
+            groups.push(group);
+        }
+        if open.is_empty() && best.as_ref().is_none_or(|b| groups.len() < b.len()) {
+            best = Some(groups);
+        }
+    }
+
+    // Two to four groups that lie together are taken out and grown again, which now and then
+    // needs one group fewer.
+    let mut groups = best?;
+    for _ in 0..CLUSTER_REPAIRS {
+        if groups.len() < 3 {
+            break;
+        }
+        let first = groups[random() as usize % groups.len()];
+        let mut near: Vec<(u32, u128)> = groups
+            .iter()
+            .map(|&group| ((group & first).count_ones() * 8 + random() % 24, group))
+            .collect();
+        near.sort_by_key(|&(shared, group)| (std::cmp::Reverse(shared), group));
+        let out = 2 + random() as usize % 3;
+        let mut next: Vec<u128> = near.iter().skip(out).map(|&(_, group)| group).collect();
+        let mut open: Vec<(u128, f64)> = sets
+            .iter()
+            .filter(|(mask, _)| next.iter().all(|group| mask & !group != 0))
+            .map(|&(mask, count)| {
+                let shake = 0.4 + 1.2 * f64::from(random()) / f64::from(u32::MAX);
+                (mask, (1.0 + log(count as f64)) * shake)
+            })
+            .collect();
+        while !open.is_empty() && next.len() < groups.len() {
+            let stride = open.len().div_ceil(CLUSTER_REPAIR_SEEDS);
+            let grown = open
+                .iter()
+                .step_by(stride)
+                .map(|&(seed, _)| grow_group(seed, &open, most))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            let Some((group, _)) = grown else { break };
+            open.retain(|(mask, _)| mask & !group != 0);
+            next.push(group);
+        }
+        // An equal number is taken too, so the search moves on.
+        if open.is_empty() {
+            groups = next;
+        }
+    }
+
+    let mut tris: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+    for (ti, mask) in masks.iter().enumerate() {
+        let at = groups.iter().position(|group| mask & !group == 0)?;
+        tris[at].push(ti);
+    }
+    tris.retain(|group| !group.is_empty());
+    Some(tris)
+}
+
+/// Grows the bone set `seed` by the sets of `open` that give the most worth for each new bone,
+/// until no other fits within `most` bones. Returns the bones and the worth they cover.
+fn grow_group(seed: u128, open: &[(u128, f64)], most: u32) -> (u128, f64) {
+    let mut group = seed;
+    loop {
+        let mut next: Option<(f64, u128)> = None;
+        for &(mask, worth) in open {
+            let new = (mask & !group).count_ones();
+            if new == 0 || (group | mask).count_ones() > most {
+                continue;
+            }
+            let gain = worth / f64::from(new * new);
+            if next.is_none_or(|(best, _)| gain > best) {
+                next = Some((gain, mask));
+            }
+        }
+        match next {
+            Some((_, mask)) => group |= mask,
+            None => break,
+        }
+    }
+    let worth = (open.iter())
+        .filter(|(mask, _)| mask & !group == 0)
+        .map(|(_, worth)| worth)
+        .sum();
+    (group, worth)
 }
 
 fn build_partition(mesh: &PreparedMesh, tri_indices: &[usize]) -> SkinPartition {
@@ -466,6 +650,7 @@ fn build_partition(mesh: &PreparedMesh, tri_indices: &[usize]) -> SkinPartition 
     let has_dangly = mesh.dangly_constraints.len() == mesh.positions.len();
 
     let mut vert_remap: HashMap<u32, u32> = HashMap::new();
+    let mut source = Vec::new();
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut uv1 = Vec::new();
@@ -483,6 +668,7 @@ fn build_partition(mesh: &PreparedMesh, tri_indices: &[usize]) -> SkinPartition 
             let new_v = *vert_remap.entry(old_v).or_insert_with(|| {
                 let idx = positions.len() as u32;
                 let ov = old_v as usize;
+                source.push(old_v);
                 positions.push(mesh.positions[ov]);
                 normals.push(mesh.normals.get(ov).copied().unwrap_or([0.0, 0.0, 1.0]));
                 uv1.push(mesh.uv1.get(ov).copied().unwrap_or([0.0, 0.0]));
@@ -554,6 +740,7 @@ fn build_partition(mesh: &PreparedMesh, tri_indices: &[usize]) -> SkinPartition 
             skin_weights,
             dangly_constraints,
         },
+        source,
         bone_nodes,
         vertex_slots,
         vertex_weights,
@@ -995,4 +1182,265 @@ fn welded_components(wpts: &[[f32; 3]], triangles: &[[u32; 3]], weld_m: f32) -> 
         comps.push(comp_verts);
     }
     comps
+}
+
+/// Facial speech & blink bones verified against `game::face` and `game::speech`.
+/// Vertices weighted to any of these bones are locked during `meshopt` LOD
+/// simplification so dialogue lip-sync, jaw opening, and eyelid closure stay
+/// watertight and artifact-free even at LOD2.
+pub const FACIAL_LOCK_BONES: &[&str] = &[
+    "eyellid",
+    "eyerlid",
+    "f_um_g",
+    "f_llm_g",
+    "f_rlm_g",
+    "f_lmc_g",
+    "f_rmc_g",
+    "f_jaw_g",
+    "f_tonguetip_g",
+    "f_lns_g",
+    "f_rns_g",
+];
+
+/// The prefix of the face bones that kjk computes from a head's face file (`fx_00` and so on).
+pub const FACE_BONE_PREFIX: &str = "fx_";
+
+/// The bones of the games' heads that a face file may read (docs/FACE.md). A head with `fx_`
+/// bones keeps all of them, also those whose own mesh it replaces.
+pub const FACE_DRIVER_BONES: &[&str] = &[
+    "f_jaw_g",
+    "f_um_g",
+    "f_lmc_g",
+    "f_rmc_g",
+    "f_llm_g",
+    "f_rlm_g",
+    "f_tonguetip_g",
+    "f_lbrw_g",
+    "f_rbrw_g",
+    "f_mdbrw_g",
+    "f_llweye_g",
+    "f_rlweye_g",
+    "f_lns_g",
+    "f_rns_g",
+    "eyela",
+    "eyera",
+    "eyellid",
+    "eyerlid",
+    "neck_g",
+    "head_g",
+    "necklwr_g",
+];
+
+/// Places on a face that is skinned to `fx_` bones where LOD simplification keeps every vertex,
+/// each a node and the radius around it in metres. These are the lips, and the eyelids with the
+/// skin next to them, which the eyeball would come through if it were flatter. All other skin of such a face may be simplified, because locking every vertex of an
+/// `fx_` bone would lock the whole face.
+pub const FACE_LOCK_PLACES: &[(&str, f32)] = &[
+    ("f_um_g", 0.012),
+    ("f_lmc_g", 0.012),
+    ("f_rmc_g", 0.012),
+    ("f_llm_g", 0.012),
+    ("f_rlm_g", 0.012),
+    ("eyela", 0.024),
+    ("eyera", 0.024),
+];
+
+/// Configuration for `simplify_prepared_mesh`.
+#[derive(Debug, Clone, Copy)]
+pub struct SimplifyConfig {
+    /// Target triangle fraction (`0.0..=1.0`, e.g. `0.50` for LOD1, `0.25` for LOD2).
+    pub target_ratio: f32,
+    /// Maximum allowed absolute geometric error in metres (`SimplifyOptions::ErrorAbsolute`).
+    pub target_error_m: f32,
+    /// Meshes with fewer triangles than this threshold are kept untouched.
+    pub min_triangles: usize,
+}
+
+/// Simplifies a deduplicated `PreparedMesh` via `meshopt::simplify::simplify_with_attributes_and_locks`
+/// while preserving UV-seam coincidence, open boundaries (neck, wrists, ankles, hair edges),
+/// facial speech/blink vertices, pinned dangly rims, normals, UVs, and skin weights.
+pub fn simplify_prepared_mesh(
+    mesh: &PreparedMesh,
+    locked_bone_nodes: &HashSet<u16>,
+    is_dangly: bool,
+    config: SimplifyConfig,
+) -> PreparedMesh {
+    simplify_prepared_mesh_locked(mesh, locked_bone_nodes, |_| false, is_dangly, config)
+}
+
+/// [`simplify_prepared_mesh`] that also keeps every vertex whose place `keep` answers for.
+pub fn simplify_prepared_mesh_locked(
+    mesh: &PreparedMesh,
+    locked_bone_nodes: &HashSet<u16>,
+    keep: impl Fn([f32; 3]) -> bool,
+    is_dangly: bool,
+    config: SimplifyConfig,
+) -> PreparedMesh {
+    let tri_count = mesh.triangles.len();
+    let vert_count = mesh.positions.len();
+    if vert_count == 0
+        || tri_count < config.min_triangles
+        || !config.target_ratio.is_finite()
+        || config.target_ratio >= 0.999
+    {
+        return mesh.clone();
+    }
+
+    // Snap near-coincident UV-seam / hard-normal duplicate vertices to exact
+    // bit-identical positions so meshoptimizer's spatial position hash treats
+    // interior UV seams as topological interior edges while `LockBorder` locks
+    // only true open geometric boundaries (neck seam, wrists, ankles, hair rim).
+    const INV_SNAP_EPS: f32 = 1e5;
+    let mut pos_reps: HashMap<[i32; 3], [f32; 3]> = HashMap::with_capacity(vert_count);
+    let mut snapped_positions: Vec<[f32; 3]> = Vec::with_capacity(vert_count);
+    for &p in &mesh.positions {
+        let key = [
+            quant(p[0], INV_SNAP_EPS),
+            quant(p[1], INV_SNAP_EPS),
+            quant(p[2], INV_SNAP_EPS),
+        ];
+        let rep = *pos_reps.entry(key).or_insert(p);
+        snapped_positions.push(rep);
+    }
+
+    // Pack snapped positions as tightly-packed `[f32; 3]` bytes (stride = 12).
+    let mut pos_bytes = Vec::with_capacity(vert_count * 12);
+    for p in &snapped_positions {
+        for c in p {
+            pos_bytes.extend_from_slice(&c.to_ne_bytes());
+        }
+    }
+    let Ok(adapter) = meshopt::VertexDataAdapter::new(&pos_bytes, 12, 0) else {
+        return mesh.clone();
+    };
+
+    // Pack `[nx, ny, nz, u, v]` attribute stream (5 f32s = 20 bytes stride).
+    const ATTR_FLOATS: usize = 5;
+    const ATTR_STRIDE: usize = ATTR_FLOATS * std::mem::size_of::<f32>();
+    const ATTR_WEIGHTS: [f32; ATTR_FLOATS] = [0.5, 0.5, 0.5, 1.0, 1.0];
+    assert!(
+        ATTR_STRIDE <= 256 && ATTR_WEIGHTS.len() <= 32,
+        "meshopt attribute limits exceeded"
+    );
+    let mut attrs = Vec::with_capacity(vert_count * ATTR_FLOATS);
+    for i in 0..vert_count {
+        let n = mesh.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]);
+        let uv = mesh.uv1.get(i).copied().unwrap_or([0.0, 0.0]);
+        attrs.extend_from_slice(&[n[0], n[1], n[2], uv[0], uv[1]]);
+    }
+
+    // Build per-vertex lock slice (`&[bool]`): lock facial speech/blink bone
+    // vertices and pinned dangly rim vertices (`constraint == 0.0`).
+    let has_skin =
+        mesh.skin_node_indices.len() == vert_count && mesh.skin_weights.len() == vert_count;
+    let has_dangly = mesh.dangly_constraints.len() == vert_count;
+    let mut locks = vec![false; vert_count];
+    for (i, locked) in locks.iter_mut().enumerate() {
+        if has_skin && !locked_bone_nodes.is_empty() {
+            let nodes = mesh.skin_node_indices[i];
+            let weights = mesh.skin_weights[i];
+            if (0..4).any(|k| weights[k] > 0.01 && locked_bone_nodes.contains(&nodes[k])) {
+                *locked = true;
+            }
+        }
+        if is_dangly && has_dangly && mesh.dangly_constraints[i] <= 0.001 {
+            *locked = true;
+        }
+        *locked |= keep(mesh.positions[i]);
+    }
+
+    let mut indices = Vec::with_capacity(tri_count * 3);
+    for &[a, b, c] in &mesh.triangles {
+        indices.push(a);
+        indices.push(b);
+        indices.push(c);
+    }
+
+    let target_tris = ((tri_count as f32) * config.target_ratio.clamp(0.05, 1.0))
+        .round()
+        .fmax(12.0) as usize;
+    let target_indices = (target_tris * 3).min(indices.len());
+    let options = meshopt::SimplifyOptions::LockBorder | meshopt::SimplifyOptions::ErrorAbsolute;
+
+    let simplified_indices = meshopt::simplify_with_attributes_and_locks(
+        &indices,
+        &adapter,
+        &attrs,
+        &ATTR_WEIGHTS,
+        ATTR_STRIDE,
+        &locks,
+        target_indices,
+        config.target_error_m.fmax(1e-5),
+        options,
+        None,
+    );
+    if simplified_indices.len() < 3 || simplified_indices.len() >= indices.len() {
+        return mesh.clone();
+    }
+
+    // Compact vertex buffers to only vertices referenced by surviving triangles.
+    // `meshopt` indexes into the original vertex array, so skin weights,
+    // dangly constraints, normals, and UVs remain exact without renormalization.
+    let has_uv2 = mesh.uv2.len() == vert_count;
+    let mut remap = vec![u32::MAX; vert_count];
+    let mut positions = Vec::new();
+    let mut normals = Vec::new();
+    let mut uv1 = Vec::new();
+    let mut uv2 = Vec::new();
+    let mut skin_node_indices = Vec::new();
+    let mut skin_weights = Vec::new();
+    let mut dangly_constraints = Vec::new();
+    let mut triangles = Vec::with_capacity(simplified_indices.len() / 3);
+
+    for tri in simplified_indices.as_chunks::<3>().0 {
+        let mut out_tri = [0u32; 3];
+        let mut valid = true;
+        for (slot, &old_idx) in tri.iter().enumerate() {
+            let old = old_idx as usize;
+            if old >= vert_count {
+                valid = false;
+                break;
+            }
+            let mapped = if remap[old] != u32::MAX {
+                remap[old]
+            } else {
+                let next = positions.len() as u32;
+                remap[old] = next;
+                positions.push(snapped_positions[old]);
+                normals.push(mesh.normals.get(old).copied().unwrap_or([0.0, 0.0, 1.0]));
+                uv1.push(mesh.uv1.get(old).copied().unwrap_or([0.0, 0.0]));
+                if has_uv2 {
+                    uv2.push(mesh.uv2[old]);
+                }
+                if has_skin {
+                    skin_node_indices.push(mesh.skin_node_indices[old]);
+                    skin_weights.push(mesh.skin_weights[old]);
+                }
+                if has_dangly {
+                    dangly_constraints.push(mesh.dangly_constraints[old]);
+                }
+                next
+            };
+            out_tri[slot] = mapped;
+        }
+        if valid && out_tri[0] != out_tri[1] && out_tri[1] != out_tri[2] && out_tri[2] != out_tri[0]
+        {
+            triangles.push(out_tri);
+        }
+    }
+
+    if triangles.is_empty() {
+        return mesh.clone();
+    }
+
+    PreparedMesh {
+        positions,
+        normals,
+        uv1,
+        uv2,
+        triangles,
+        skin_node_indices,
+        skin_weights,
+        dangly_constraints,
+    }
 }

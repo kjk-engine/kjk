@@ -1087,6 +1087,7 @@ fn damaged_mesh() -> Result<String, String> {
         affected_by_fog: true,
         refusals: Vec::new(),
         folded: Vec::new(),
+        face: None,
     };
     let files = asset_odyssey::made::Files([].into());
     let mut skipped = Default::default();

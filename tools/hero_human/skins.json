@@ -1,0 +1,16 @@
+{
+ "f_freckled": {"label": "Freckled", "neck": [208, 160, 137], "freckles": 1.0, "red": 0.25, "seed": 21},
+ "f_olive": {"label": "Olive", "neck": [184, 138, 107], "seed": 22},
+ "f_brown": {"label": "Brown", "neck": [150, 104, 76], "seed": 23},
+ "f_deep": {"label": "Dark brown", "neck": [98, 66, 50], "seed": 24},
+ "f_mature": {"label": "Middle-aged", "neck": [198, 152, 129], "age": 0.6, "wrinkles": 0.5, "spots": 0.3, "seed": 25},
+ "f_old": {"label": "Old", "neck": [199, 154, 133], "age": 1.0, "wrinkles": 1.0, "spots": 0.9, "red": 0.35, "seed": 26},
+ "f_mature_dark": {"label": "Middle-aged, dark brown", "neck": [116, 80, 60], "age": 0.6, "wrinkles": 0.55, "seed": 27},
+ "m_ruddy": {"label": "Ruddy", "neck": [202, 147, 124], "red": 0.9, "freckles": 0.45, "pores": 1.2, "seed": 31},
+ "m_olive": {"label": "Olive", "neck": [175, 130, 100], "pores": 1.2, "seed": 32},
+ "m_brown": {"label": "Brown", "neck": [143, 98, 72], "pores": 1.2, "seed": 33},
+ "m_deep": {"label": "Dark brown", "neck": [92, 62, 47], "pores": 1.2, "seed": 34},
+ "m_weathered": {"label": "Weathered", "neck": [180, 130, 103], "pores": 1.5, "age": 0.9, "wrinkles": 0.7, "spots": 0.55, "red": 0.7, "seed": 35},
+ "m_old": {"label": "Old", "neck": [195, 150, 131], "pores": 1.4, "age": 1.0, "wrinkles": 1.0, "spots": 0.9, "red": 0.35, "seed": 36},
+ "m_mature_dark": {"label": "Middle-aged, dark brown", "neck": [110, 75, 57], "pores": 1.3, "age": 0.6, "wrinkles": 0.55, "seed": 37}
+}

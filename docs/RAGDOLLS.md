@@ -239,6 +239,131 @@ deterministic and costs the sim nothing. Rapier, 120 steps a second.
   under the whole mesh, for even a frame, stretches it. A world started
   over in the same scene puts the whole meshes back (`severing::uncut`).
 
+### Dressed hero bodies
+
+A hero body in remade equipment (`kjk_game::remade`) has the skin, the
+underwear and the garments as layers of their own. The skin below the clothes
+is not among the meshes, so a plain cut would show a hollow limb.
+
+- The cut takes the full model, also when a smaller one was shown. The
+  smaller models of a body that was cut are removed.
+- The whole skin of the body is cut once more, beside the meshes
+  (`severing::core_ends`). It is never drawn, but both ends of the wound take
+  their shape from it. The wound is therefore closed below any clothes. Each
+  end also carries the skin up to 12 cm from the cut (`severing::with_skin`),
+  because loose cloth leaves a gap through which one sees the side of the limb.
+- An outfit can have several meshes, and the outline of one sleeve can run
+  through two of them. So each mesh is cut without an end
+  (`ragdoll::slice::slice_open_garment`). The last mesh to be cut then closes the
+  edges of all of them together (`ragdoll::slice::close_garments`). The bones of
+  the limb move this common end.
+- The common end covers everything inside the outer outline of the clothes. The
+  turned-in part of a hem and the inner side of a lined sleeve leave no hole in
+  it, because the limb goes through there.
+- Garments leave out the cloth below a plate, because nobody sees it. The edge of
+  a cut sleeve is therefore often open there. So the outline is found for all
+  edges together (`crates/ragdoll/src/outline.rs`). The edges are split where they
+  cross. An open end on the outside is joined to the nearest edge within 22 mm. A
+  walk around the outside of all of them then gives the outline. It follows the
+  outer side of the plate, and loose ends inside of it do not matter. This takes
+  less than 1 ms for one cut.
+- The edges can still leave an opening that is wider than 22 mm, for example at
+  an open collar. Then the edge of the whole skin joins them, because the neck
+  fills the collar. The head is a mesh of its own, so the open line of the skin at
+  the neck is closed before that.
+- Cloth can stand off from the body between two plates, and its cut edge is then a
+  single line. The closed end is extended to this line when both of its ends are at
+  most 85 mm away from the outline.
+- The two sides of a coat overlap and leave a slit of up to 22 mm. The slit is
+  closed when bare skin lies behind it.
+- A gap stays when loose cloth stands off from the body and reaches neither rule.
+  One then sees the inside of the cloth and the closed end of the body beside it.
+- A cut through the whole body leaves loose pieces that are near to each other,
+  such as the trunk and a hand that hangs beside it. Their outlines often cross.
+  One end for both would stretch between them when they fall apart. So the end of
+  the skin is cut with a straight line where its outline changes from one piece to
+  another one, or from the trunk to a forearm or a lower leg
+  (`ragdoll::slice::cut_apart`).
+- No line divides a sleeve that hangs in front of the trunk. In such a cut, each
+  loose piece therefore gets the ends of its own clothes and its own skin, and
+  the ends of two pieces may overlap (`ragdoll::slice::piece_ends`). The edges of
+  one piece are triangulated. Then every triangle that the open air reaches is
+  taken away (`crates/ragdoll/src/enclosed.rs`). An edge stops the air, and so
+  does a gap of up to 22 mm. The gap may be 85 mm wide where a sheet ends, because
+  a plate stands off from the body. Between an arm and the trunk it is only 2 mm.
+  This takes about 3 ms for one cut, on one of the threads that make the slices.
+- A sheet that tears between two loose pieces is open there. A straight line
+  closes both parts of it.
+- An outline can touch itself. When the filling with triangles then finds no free
+  corner, it takes the flattest one (`ragdoll::slice::ear_clip_2d`). A large one
+  made a sheet across the open air between the arm and the hip.
+- The plane also divides a mesh whose own bones are all on one side, because the
+  skin inside of it is divided there too. Otherwise one half would keep both legs
+  of the trousers, and the other half would have a leg without trousers.
+- The ragdoll falls apart by its parts, but skin and clothes are one surface. A
+  cut can leave skin on a side where none of its bones has a body, for example a
+  slab of the back whose spine is on the other side. So the whole skin decides.
+  It is split into the pieces that still hang together on each side, and each of
+  them follows one loose piece of the ragdoll (`ragdoll::slice::skin_pieces`).
+  Clothes and closed ends follow the skin below them.
+- A cut through the shoulder can take the upper arm away and leave the forearm as
+  a loose piece of the ragdoll, while its skin still hangs on the trunk below the
+  armpit. Then the forearm stays with the trunk, in the skin and in every garment.
+- One sheet of cloth can lie on the trunk and on a sleeve. It tears between them
+  when more than 10 square centimetres of it belong to another loose piece. The
+  piece that a closed end follows is the one with the most length of its outline.
+- A piece of skin can have no bone at all on its side. It then moves with the
+  nearest bone along the skeleton, and the place only decides between equal ones
+  (`ragdoll::slice::Kin`). The hand often hangs nearer to a slice of the thigh
+  than the joint of the hip does.
+  Every mesh of a remade body can follow every bone of the ragdoll, also when none
+  of its points has a weight on it (`character_gen::dressing::offer_bones`). A mesh
+  of boots and gloves would otherwise only offer the hands to a slice of a boot,
+  and its closed end would follow the hip.
+- A stiff plate of armor follows a helper joint, which is a mix of several bones.
+  The edge of its closed end follows the same bones with the same shares
+  (`ragdoll::slice::Rim::rebind`). With the largest bone alone, the end came out
+  through the cloth when the trunk bent.
+- A dressed body has many large meshes, and slicing them is 10 to 20 ms of
+  work. The frame of the blow only notes how the body hangs and chooses the
+  plane. Other threads then make the slices (`severing::Slicing`), and the next
+  frame puts them in place (`severing::Cuttings`). The body is drawn whole until
+  then. A body that waited for 3 frames gets its slices in any case, and that
+  frame helps to make them. A plain body is still cut in the frame of the blow.
+- The ragdoll of a dressed body is fitted to more than 50,000 points. The thread
+  that reads the character does it, before the character appears
+  (`kjk_game::body_ahead`).
+- A ragdoll that starts to fall collects the walls and floors around it
+  (`kjk_game::ragdolls`). The physics world keeps those that it already has.
+  Several threads work out the faces of the others.
+- A sword cuts one limb and leaves the rest of the body whole. A plane that
+  crosses the armpit or the crotch also crosses the trunk, and the end of the
+  limb would then be bent. So the cut looks for the nearest plane that crosses
+  only the limb on every layer (`ragdoll::slice::plane_through_limb`). It may
+  move up to 12 cm down the bone, and it may turn until it lies at a right angle
+  to the bone. A move of 1 cm counts as much as a turn of 10 degrees. A suit
+  with a low armpit needed 7 cm in a test, and a cut through the forearm needs
+  no move. The ragdoll itself is still split at the plane of the sword. A cut
+  that takes the head keeps the plane of the sword too.
+- Sometimes no such plane exists, for example in a robe whose skirt hangs on
+  both legs. The plane that gives the most layers a flat end is used then. On
+  the other layers the cut leaves the plane, and it follows the line where the
+  bones of the limb stop moving the cloth more than the rest of the body does
+  (`ragdoll::slice::scope_of`). Both lines go right through the triangles, so
+  the border is smooth and closed.
+- The end of the limb lies 0.3 mm above the common end of the clothes. The end of
+  the clothes is flat. The end of the limb has a raised rim and small bumps.
+- Heavy armor is no closed body, because its cloth is left out below the plates.
+  A plane therefore meets 10 to 15 separate lines on it. The common end covers
+  what all of these lines enclose together, so the dark end of the armor has no
+  gaps between a plate and the cloth. A model that is no garment, such as an
+  original suit of armor, has its lines joined to closed outlines first
+  (`ragdoll::slice::common_outlines`).
+- The end of a garment has its own look (`odyssey_wound.wesl`, the kinds 4 and
+  5). The metal map of the outfit says for each point of the edge whether it is
+  metal, and the end takes this from the nearest point. The edge of a
+  lightsaber's cut glows longer on metal than on cloth.
+
 ## Filming deaths
 `kjk play --aim TAG` turns the scripted player's view each tick to the
 chest of the nearest creature with that tag (the living first, then the

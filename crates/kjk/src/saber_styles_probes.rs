@@ -23,7 +23,7 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use sim::combat::saber::Style;
+use sim::combat::saber::{SaberRules, Style};
 use sim::probe::{Checks, check};
 use vfs::Discovery;
 
@@ -125,8 +125,8 @@ fn library(data: &Styled) -> Result<String, String> {
 
 /// Where Movie Duels is installed, the level has the style's stance set,
 /// named `_humanoid_kotor+form_zero`, and the player's character stands in
-/// it. Without Movie Duels the level has no stance sets, the style binds
-/// no character, and the check is skipped.
+/// it under the Advanced rules. Without Movie Duels the level has no stance
+/// sets, the style binds no character, and the check is skipped.
 fn stance_set(data: &Styled) -> Result<String, String> {
     let Some(sets) = data
         .stage
@@ -147,6 +147,10 @@ fn stance_set(data: &Styled) -> Result<String, String> {
         .stage
         .scene(data.target, 160.0, sim::combat::Sheet::dev_jedi())
         .ok_or("no scene")?;
+    // Stance sets play under the Advanced rules alone.
+    let mut world = world(&data.stage, &start)?;
+    world.set_saber_rules(SaberRules::DuelAdvanced);
+    let start = world.snapshot();
     let stands = crate::scenes::fighter(&start, seat0(&start)).stance_set;
     let bound = data.stage.level.styles().len();
     check(
