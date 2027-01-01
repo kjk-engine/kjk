@@ -85,20 +85,7 @@ fn shade(in: VertexOutput) -> vec4<f32> {
     return vec4<f32>(texel.rgb * params.tint.rgb * params.tint.a, 0.0);
 }
 
-@if(LEGACY_BLEND) {
-struct LegacyOut {
-    @location(0) accum: vec4<f32>,
-    @location(1) transmittance: vec4<f32>,
-}
-
-@fragment
-fn fragment(in: VertexOutput) -> LegacyOut {
-    let value = shade(in);
-    return LegacyOut(value, value);
-}
-} @else {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     return shade(in);
-}
 }
