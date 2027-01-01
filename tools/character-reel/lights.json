@@ -1,0 +1,2 @@
+[{"name": "reel", "label": "Reel", "like": "studio", "key": {"azimuth": -42, "elevation": 34, "power": 0.95, "color": [1.0, 0.95, 0.88]},
+  "fill": {"power": 0.10, "color": [0.7, 0.82, 1.0]}, "rim": {"azimuth": 148, "elevation": 30, "power": 0.95, "panel": 2.4, "color": [0.62, 0.80, 1.0]}, "backdrop": [0.028, 0.031, 0.040]}]
