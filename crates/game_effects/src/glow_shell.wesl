@@ -91,26 +91,13 @@ fn shade(in: VertexOutput) -> vec4<f32> {
 }
 }
 
-@if(LEGACY_BLEND) {
-struct LegacyOut {
-    @location(0) accum: vec4<f32>,
-    @location(1) transmittance: vec4<f32>,
-}
-
-@fragment
-fn fragment(in: VertexOutput) -> LegacyOut {
-    let value = shade(in);
-@if(LEGACY_MODULATE) {
-    let doubled = vec4<f32>(2.0 * value.rgb, value.a);
-    return LegacyOut(doubled, doubled);
-} @else {
-    return LegacyOut(value, value);
-}
-}
-} @else {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    return shade(in);
+    let value = shade(in);
+@if(LEGACY_MODULATE) {
+    return vec4<f32>(2.0 * value.rgb, value.a);
+} @else {
+    return value;
 }
 }
 

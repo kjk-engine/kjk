@@ -302,7 +302,7 @@ the game that the HUD fills and a plugin draws, as the script effects'
 glows are drawn by `script_glow_view` in `crates/game_effects`. The shell
 could then move to `crates/game_effects` too, and `game_action_hud` would
 no longer depend on the hub. Three ties inside the hub would change with
-it. The legacy blend names the shell's shader (`legacy_blend::mrt_copy`),
+it. The legacy blend names the shell's shader (`legacy_blend::run_copy`),
 where a system calls `legacy_blend::copy_blends_of`. Its extract gate is
 added by the hub (`extract_gates.rs`), where a system calls
 `extract_gates::gate_material`. The dump counts its materials with the

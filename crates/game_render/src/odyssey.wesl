@@ -2633,34 +2633,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 
 @if(LEGACY_BLEND) {
-@if(HALF_SIZE_PARTICLES) {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-@if(DOORWAY) {
-    return shade(through_doorway(in), is_front);
-} @else {
-    return shade(in, is_front);
-}
-}
-} @else {
-struct FragmentOut {
-    @location(0) accum: vec4<f32>,
-    @location(1) trans: vec4<f32>,
-}
-
-@fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOut {
 @if(DOORWAY) {
     let value = shade(through_doorway(in), is_front);
 } @else {
     let value = shade(in, is_front);
 }
 @if(LEGACY_MODULATE) {
-    let modulated = vec4<f32>(value.rgb * 2.0, 1.0);
-    return FragmentOut(modulated, modulated);
+    return vec4<f32>(value.rgb * 2.0, 1.0);
 } @else {
-    return FragmentOut(value, value);
-}
+    return value;
 }
 }
 } @else {
