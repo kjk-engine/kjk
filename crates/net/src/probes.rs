@@ -2440,23 +2440,33 @@ pub fn flood() -> Probes {
 fn flooded() -> std::io::Result<[[u64; 3]; 2]> {
     /// A loop that is still reading then does not end at all.
     const GIVES_UP: u64 = 20_000;
+    /// How many rounds the sender is ahead of the reader. A Mac takes a moment to deliver a
+    /// datagram to another socket of the same computer.
+    const AHEAD: u64 = 100;
+    const DELIVERED: std::time::Duration = std::time::Duration::from_millis(50);
     let clock: Clock = Arc::new(|| NetTime(0));
     let bind = || Udp::bind((std::net::Ipv4Addr::LOCALHOST, 0).into(), clock.clone());
     let sender = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
     let reads = |to: Peer, end: &mut dyn Transport, long: u64| -> std::io::Result<u64> {
         let Peer::Addr(to) = to else { return Ok(0) };
-        let mut reads = 0;
-        while reads < GIVES_UP {
+        let send = || -> std::io::Result<()> {
             for _ in 0..long {
                 sender.send_to(&[0; MAX_DATAGRAM + 1], to)?;
             }
-            sender.send_to(&[0; 32], to)?;
+            sender.send_to(&[0; 32], to).map(drop)
+        };
+        (0..AHEAD).try_for_each(|_| send())?;
+        std::thread::sleep(DELIVERED);
+        let mut reads = 0;
+        while reads < GIVES_UP {
+            send()?;
             if end.recv().is_none() {
                 break;
             }
             reads += 1;
         }
         // The rest is read, so that the next loop begins with an empty socket.
+        std::thread::sleep(DELIVERED);
         while end.recv().is_some() {}
         while end.recv().is_some() {}
         Ok(reads)
