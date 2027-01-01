@@ -128,7 +128,7 @@ pub static SPECS: &[Spec] = &[
                 max: sim::MOST_SKIP_S as i64 / 60,
             },
         )],
-        help: "Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. When players are in several areas, somebody in each of these areas has to enter this command within a minute. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.",
+        help: "Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. In co-op the host has to enter this command too. When players are in several areas, somebody in each of these areas has to enter it. All of them have a minute for it. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.",
         example: "skiptime 480",
         group: Group::World,
         place: Place::Game,

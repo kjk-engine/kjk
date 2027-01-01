@@ -426,7 +426,8 @@ pub enum Action {
         refusal: Option<String>,
     },
     /// The player rests or waits, and the campaign's clock goes forward by this many seconds.
-    /// When players are in several areas, somebody in each of them has to ask for it.
+    /// The host has to ask for it, and when players are in several areas, somebody in each of them
+    /// too (`ClockRule`).
     SkipTime { seconds: u32 },
     /// What the player does on a screen of a mod.
     UseScreen(Box<ScreenUse>),

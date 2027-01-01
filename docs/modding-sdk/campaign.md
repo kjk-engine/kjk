@@ -244,8 +244,9 @@ fact `seconds`. A module with a system can also catch up in several calls
 (`tier3-spec.md`, "Systems").
 
 - The console command `skiptime 480` asks for 8 hours.
-- When the players are in several areas, the clock goes forward as soon as one player in each
-  area asks for it within the same 60 seconds. The shortest of the times counts.
+- In co-op the clock goes forward only when the host asks for it too. When the players are in
+  several areas, one player in each area has to ask for it. All of them have to ask within the
+  same 60 seconds. The shortest of the times counts.
 - When a mod asks for a skip while the players are in several areas, the skip is refused with
   the word `players`.
 
@@ -289,7 +290,7 @@ quests = "world"
 
 | Key | Values | Meaning |
 |---|---|---|
-| `clock` | `"free"`, `"agreed"` or `"fixed"` | With `"free"` the clock moves forward when somebody in each place with players wants to wait. With `"agreed"` somebody in each group of players has to want it, and a player without a group counts as a group. With `"fixed"` nobody can move the clock forward. |
+| `clock` | `"free"`, `"agreed"` or `"fixed"` | With `"free"` the clock moves forward when the host and somebody in each other place with players want to wait. With `"agreed"` somebody in each group of players has to want it, and a player without a group counts as a group. With `"fixed"` nobody can move the clock forward. |
 | `trade_approval_s` | 1 to 600 | The project approves the trades of mods itself, and a trade waits this many seconds for the answer. |
 | `credits` | `"group"`, `"character"` or `"world"` | With `"group"` the players of a group share one purse. With `"character"` each player has credits of their own. With `"world"` everybody in the universe shares one purse. The default is `"group"`. |
 | `items`, `experience` | `"group"`, `"character"` or `"world"` | The same for the items and for the experience. The default is `"group"`. |

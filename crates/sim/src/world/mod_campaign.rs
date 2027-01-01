@@ -26,8 +26,8 @@ use sim_core::{CellId, SimId, UniverseId};
 use super::craft_facts;
 use super::scripts::Scripts;
 use super::{
-    Avatar, Away, Benched, Clock, Fighting, Id, Object, Placed, Player, PlayerSheet, RuleBookRes,
-    Static, scale,
+    Avatar, Away, Benched, Clock, Fighting, Id, LEADER_SEAT, Object, Placed, Player, PlayerSheet,
+    RuleBookRes, Static, scale,
 };
 use super::{host_orders, mod_factions, mod_interact, mod_screens};
 use crate::action::Action;
@@ -1141,16 +1141,18 @@ fn wait(world: &mut World, seat: Seat, seconds: u32) {
         skip(world, shortest.unwrap_or(seconds));
         return;
     }
+    let asked: BTreeSet<Seat> = needed.into_iter().flatten().collect();
     let mut notices = world.resource_mut::<crate::notice::Notices>();
-    for of in needed.iter().flatten() {
+    for of in asked {
         let by = seat;
-        notices.0.push((*of, Notice::WantsToWait { by, seconds }));
+        notices.0.push((of, Notice::WantsToWait { by, seconds }));
     }
 }
 
 /// The players who have to agree before the clock goes on. One player of each set is enough. A set
 /// is a group of players with [`ClockRule::Agreed`], and a player without a group is alone then.
-/// Otherwise a set is everybody in one area. A cell alone needs nobody else.
+/// Otherwise a set is everybody in one area, and the host is a set too. So a guest never moves the
+/// clock alone.
 fn who_agrees(world: &mut World, clock: ClockRule) -> Vec<BTreeSet<Seat>> {
     let facts = world.get_resource::<sim_world::UniversePartyView>();
     let facts = (facts.cloned()).unwrap_or_else(sim_world::UniversePartyView::default);
@@ -1159,7 +1161,8 @@ fn who_agrees(world: &mut World, clock: ClockRule) -> Vec<BTreeSet<Seat>> {
         for (seat, cell) in &facts.seat_cells {
             sets.entry((cell.0, 0)).or_default().insert(*seat);
         }
-        return sets.into_values().collect();
+        let host = BTreeSet::from([LEADER_SEAT]);
+        return sets.into_values().chain([host]).collect();
     }
     let mut players: Vec<(Seat, SimId)> = (facts.entities.values())
         .filter_map(|entry| Some((entry.seat?, entry.id)))

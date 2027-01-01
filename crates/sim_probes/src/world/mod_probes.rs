@@ -1907,6 +1907,22 @@ fn skipped() -> Result<String, String> {
     groups.steps(2);
     groups.step(wait(0, 60));
     let agreed = [alone, together, ahead(&groups)];
+    // With the usual rules the host has to want it too, also when everybody is in one area.
+    let mut coop = Game::new(2, SessionRules::default())?;
+    coop.told.clear();
+    coop.step(wait(1, 1_800));
+    let host_is_asked = coop.told.contains(&(
+        Seat(0),
+        Notice::WantsToWait {
+            by: Seat(1),
+            seconds: 1_800,
+        },
+    ));
+    let guest_alone = ahead(&coop);
+    coop.step(wait(0, 3_600));
+    let with_host = ahead(&coop);
+    coop.step(wait(0, 60));
+    let coop_waits = [guest_alone, with_host, ahead(&coop)];
     let wanted = [
         ("clock.skipped", "seconds=28800"),
         ("clock.skipped", "seconds=60"),
@@ -1922,13 +1938,15 @@ fn skipped() -> Result<String, String> {
             && clock == 0
             && asked
             && agreed == [0, 1_800_000, 1_860_000]
+            && host_is_asked
+            && coop_waits == [0, 1_800_000, 1_860_000]
             && why
                 == [(
                     "change.refused".to_string(),
                     format!("mod={MOD} change=time reason=rules"),
                 )],
         format!(
-            "heard {heard:?}, and the system {skips:?}. The clock is {skipped} ms ahead of the game. With a fixed clock: {why:?}. With groups that have to agree the clock was {agreed:?} ms ahead after the first player, after both and after one of the same group, and the second player was asked {asked}"
+            "heard {heard:?}, and the system {skips:?}. The clock is {skipped} ms ahead of the game. With a fixed clock: {why:?}. With groups that have to agree the clock was {agreed:?} ms ahead after the first player, after both and after one of the same group, and the second player was asked {asked}. With the usual rules it was {coop_waits:?} ms ahead after a guest, after the host too and after the host alone, and the host was asked {host_is_asked}"
         ),
     )
 }

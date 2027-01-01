@@ -335,7 +335,7 @@ pub enum Conversations {
 /// Who can move the campaign's clock forward by waiting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ClockRule {
-    /// Somebody in each place with players has to want it.
+    /// The host has to want it, and somebody in each other place with players.
     #[default]
     Free,
     /// Somebody in each group of players has to want it.

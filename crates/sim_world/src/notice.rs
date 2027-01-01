@@ -1049,8 +1049,8 @@ pub enum Notice {
     NoWorkshop,
     /// The time cannot be skipped now (`Action::SkipTime`).
     CannotWait,
-    /// The player of `by` wants to rest or wait. The clock goes on as soon as somebody in each
-    /// of the players' areas wants it too.
+    /// The player of `by` wants to rest or wait. The clock goes on as soon as the host and
+    /// somebody in each of the players' areas want it too.
     WantsToWait {
         by: Seat,
         seconds: u32,
