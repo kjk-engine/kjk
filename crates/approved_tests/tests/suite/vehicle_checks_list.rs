@@ -1,8 +1,7 @@
-//! The checks of vehicles and space (`vehicle_probes`) are in two lists. `kjk sim probes` has one,
-//! and it needs the whole game. The example `vehicles` has the other one, and CI runs it. A group
-//! that is missing in the second list runs nowhere without somebody noticing it.
+//! The checks of vehicles and space are in one list, `vehicle_probes::groups::GROUPS`. CI runs all
+//! of them with the program `vehicles`. A module that is missing in the list runs nowhere without
+//! somebody noticing it.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -17,35 +16,14 @@ fn code(name: &str) -> String {
     lines.flatten().collect::<Vec<_>>().join("\n")
 }
 
-/// Every function of `vehicle_probes` that `code` names, such as `on_foot::probes`.
-fn functions(code: &str) -> BTreeSet<&str> {
-    let named = code.split("vehicle_probes::").skip(1);
-    named
-        .map(|rest| {
-            let is_path = |letter: char| letter.is_alphanumeric() || "_:".contains(letter);
-            let end = rest.find(|letter| !is_path(letter));
-            &rest[..end.unwrap_or(rest.len())]
-        })
-        .collect()
-}
-
 #[test]
 fn ci_runs_every_group_of_the_vehicle_checks() {
-    let game = code("crates/kjk/src/sim_probes.rs");
-    let list = game.split("const GROUPS: &[Group] = &[").nth(1);
-    let list = list.and_then(|rest| rest.split("\n];").next());
-    let of_game = functions(list.expect("the list of kjk"));
-    assert!(of_game.contains("ships"), "{of_game:?}");
-
     let program = code("crates/vehicle_probes/examples/vehicles.rs");
-    let of_program = functions(&program);
-    let missing: Vec<_> = of_game.difference(&of_program).collect();
-    assert!(missing.is_empty(), "the example has no {missing:?}");
-
+    assert!(program.contains("vehicle_probes::groups::{GROUPS"));
     let ci = root().join(".github/workflows/ci.yml");
     let ci = fs::read_to_string(ci).expect("the workflow of CI");
-    // Behind the name of the example would be the only groups that run.
-    let runs = |line: &str| line.ends_with("-p vehicle_probes --example vehicles");
+    // Behind the name of the program would be the only groups that run.
+    let runs = |line: &str| line.ends_with("run: target/ci-test/examples/vehicles");
     assert!(ci.lines().any(runs));
 }
 

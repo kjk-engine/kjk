@@ -64,6 +64,8 @@ jobs:
       run_bevy_shader_tests: ${{ steps.classify.outputs.run_bevy_shader_tests }}
       run_cargo_deny: ${{ steps.classify.outputs.run_cargo_deny }}
       run_relay_signal: ${{ steps.classify.outputs.run_relay_signal }}
+      run_vehicle_checks: ${{ steps.classify.outputs.run_vehicle_checks }}
+      run_modding_checks: ${{ steps.classify.outputs.run_modding_checks }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -159,34 +161,6 @@ jobs:
               --skip session_64p_battle
           fi
 
-      # Vehicle and space simulation probes (`dunes` checks nothing here,
-      # because KOTOR is not installed) and the space lab's
-      # floating-origin/orbit/travel checks. Reuses `--profile ci-test` crates
-      # built by `approved tests`.
-      - name: vehicle probes
-        if: needs.scope.outputs.run_approved_tests == 'true'
-        run: cargo run --profile ci-test -p vehicle_probes --example vehicles
-
-      - name: space lab
-        if: needs.scope.outputs.run_approved_tests == 'true'
-        run: cargo run --profile ci-test -p space_lab
-
-      # The four sample projects (samples/projects), without files of a game. The
-      # first program plays three of them. Settlers has a server program of its
-      # own, and its check starts three processes of it.
-      - name: sample projects
-        if: needs.scope.outputs.run_approved_tests == 'true'
-        run: |
-          cargo run --profile ci-test -p vehicle_probes --features mods --example projects
-          cargo build --profile ci-test -p settlers_host --features checks
-          cargo run --profile ci-test -p settlers_host --features checks --example settle
-
-      # The blocks of code in the documents for people who make mods
-      # (docs/modding-sdk, docs/VEHICLES.md, docs/STAR-SYSTEMS.md, docs/WASM.md).
-      - name: examples in the modding guide
-        if: needs.scope.outputs.run_approved_tests == 'true'
-        run: cargo run --profile ci-test -p vehicle_probes --features mods --example guide
-
       # The copied bevy_shader's own tests (third_party/README.md), which
       # cover which pipelines a shader edit queues again. Reuses `--profile
       # ci-test` crates such as bevy_ecs.
@@ -215,6 +189,66 @@ jobs:
           cache-hit: ${{ steps.cache.outputs.cache-hit }}
           keep-test-bins: "true"
           token: ${{ secrets.GITHUB_TOKEN }}
+
+  # The checks of vehicles and space, and of the sample projects and the examples for people who
+  # make mods. They run beside `tests`, and only when something that they use has changed
+  # (`ci-scope.py`). This job saves no cache.
+  vehicles:
+    name: vehicles and space (ubuntu-latest)
+    needs: scope
+    if: >-
+      github.event.action != 'closed' &&
+      (needs.scope.outputs.run_vehicle_checks == 'true' || needs.scope.outputs.run_modding_checks == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # target-cache.py diffs against target/.cache-sha.
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: Restore target cache
+        uses: ./.github/actions/rust-target-restore
+        with:
+          key: tests
+
+      - name: Linux packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libasound2-dev
+
+      # All programs in one build, together with the crate of the approved tests. Cargo then uses
+      # the features of that crate for the others too, and the crates in the cache fit. A `cargo
+      # run` of one program would compile the simulation again.
+      - name: build
+        run: >-
+          cargo build --profile ci-test
+          -p approved_tests -p vehicle_probes -p settlers_host -p space_lab
+          --features vehicle_probes/mods,settlers_host/checks
+          --example vehicles --example projects --example guide --example settle
+          --bin settlers-server --bin space_lab
+
+      # The group `dunes` checks nothing here, because KOTOR is not installed.
+      - name: vehicle probes
+        if: needs.scope.outputs.run_vehicle_checks == 'true'
+        run: target/ci-test/examples/vehicles
+
+      - name: space lab
+        if: needs.scope.outputs.run_vehicle_checks == 'true'
+        run: target/ci-test/space_lab
+
+      # The four sample projects (samples/projects), without files of a game. The first program
+      # plays three of them. Settlers has a server program of its own, and its check starts three
+      # processes of it.
+      - name: sample projects
+        run: |
+          target/ci-test/examples/projects
+          target/ci-test/examples/settle
+
+      # The blocks of code in the documents for people who make mods (docs/modding-sdk,
+      # docs/VEHICLES.md, docs/STAR-SYSTEMS.md, docs/WASM.md).
+      - name: examples in the modding guide
+        run: target/ci-test/examples/guide
 
   clippy:
     name: clippy (ubuntu-latest)

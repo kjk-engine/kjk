@@ -611,7 +611,9 @@ names one module. `lib` is the crate root.
 
 ## Cross-platform check
 The workflow `sim-determinism` compares the results of Linux and Windows on x86-64
-with those of Linux and macOS on ARM. It makes the same run as below, and also the run
+with those of Linux and macOS on ARM. A pull request compares Linux on x86-64 with macOS on ARM.
+All four are compared for each push to `main`, when somebody starts the workflow by hand, and for a
+pull request with the label `cross-os`. The workflow makes the same run as below, and also the run
 of a ship (`cargo run -p vehicle_probes --example voyage`). The ship's run ends with a
 drive of 10 seconds for each of the other handling models. These are `hover`,
 `atmosphere`, `wheeled`, `walker` and `rail`.

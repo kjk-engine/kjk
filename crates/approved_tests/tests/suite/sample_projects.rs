@@ -85,8 +85,12 @@ fn ci_plays_every_project() {
     let ci = fs::read_to_string(ci).expect("the workflow of CI");
     let checks = root().join("crates/vehicle_probes/src/projects.rs");
     let checks = fs::read_to_string(checks).expect("the checks of the projects");
-    assert!(ci.contains("--example projects"));
-    assert!(ci.contains("-p settlers_host --features checks --example settle"));
+    for program in ["projects", "settle"] {
+        assert!(
+            ci.contains(&format!("target/ci-test/examples/{program}\n")),
+            "{program}"
+        );
+    }
     let folders = fs::read_dir(root().join("samples/projects")).expect("the projects");
     for folder in folders.map(|folder| folder.expect("a folder")) {
         let name = folder.file_name().into_string().expect("a name");
