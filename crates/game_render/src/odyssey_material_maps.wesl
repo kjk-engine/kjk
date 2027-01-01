@@ -87,15 +87,28 @@ fn compute_shading_normal(
     if (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) == 0u {
         return geom_n;
     }
+    // Normalize derivative scales before cross products so macro/close-up zoom
+    // never drops `tangent`/`bitangent` below the degeneracy threshold while
+    // preserving exact UV direction, anisotropy, and mirrored-UV handedness.
+    let dp_scale2 = max(dot(dp1, dp1), dot(dp2, dp2));
+    let duv_scale2 = max(dot(duv1, duv1), dot(duv2, duv2));
+    if dp_scale2 <= 1e-24 || duv_scale2 <= 1e-24 {
+        return geom_n;
+    }
+    let inv_dp = inverseSqrt(dp_scale2);
+    let inv_duv = inverseSqrt(duv_scale2);
+    let dp1_n = dp1 * inv_dp;
+    let dp2_n = dp2 * inv_dp;
+    let duv1_n = duv1 * inv_duv;
+    let duv2_n = duv2 * inv_duv;
     // WGSL `dpdy` increases downward, so `(dp1 x dp2) . geom_n < 0` on front faces;
     // reverse both cross products so `tangent` and `bitangent` follow `+u` and `+v`.
-    let dp2perp = cross(geom_n, dp2);
-    let dp1perp = cross(dp1, geom_n);
-    let tangent = dp2perp * duv1.x + dp1perp * duv2.x;
-    let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
+    let dp2perp = cross(geom_n, dp2_n);
+    let dp1perp = cross(dp1_n, geom_n);
+    let tangent = dp2perp * duv1_n.x + dp1perp * duv2_n.x;
+    let bitangent = dp2perp * duv1_n.y + dp1perp * duv2_n.y;
     let max_len2 = max(dot(tangent, tangent), dot(bitangent, bitangent));
-    // Close to a creature these are far smaller than the limit, which turned its normal map off.
-    if max_len2 <= select(1e-12, 1e-30, params.diffuse.w == 4.0 || params.diffuse.w == 5.0) {
+    if max_len2 <= 1e-12 {
         return geom_n;
     }
     let inv_max = inverseSqrt(max_len2);
