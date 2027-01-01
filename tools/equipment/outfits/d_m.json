@@ -63,7 +63,7 @@
     {"in": "strap_plate", "do": "bolt", "at": [34.6, 103.7], "size": 6, "height": 1.4, "material": "steel"},
     {"in": "strap_plate", "do": "slot", "outline": [[59.6, 109.2], [51.2, 107.7], [52.4, 106.6], [60.8, 108.1]], "depth": 2, "corner": 1.5},
     {"in": "strap_plate", "do": "groove", "line": [[36, 109], [47, 101.4]], "width": 2.4, "depth": 1.4},
-    {"in": "housing", "do": "groove", "outline": [[153.4, 108.8], [174.6, 108.8], [174.6, 97.4], [157.4, 97.4]], "width": 2.4, "depth": 1.4, "looks": ["k1_01", "k1_07", "tsl_09", "tsl_10"]},
+    {"in": "housing", "do": "groove", "outline": [[153.4, 108.8], [174.6, 108.8], [174.6, 97.4], [157.4, 97.4]], "width": 2.4, "depth": 1.4, "looks": ["k1_01"]},
     {"in": "housing", "do": "groove", "line": [[146, 95.2], [186, 95.2]], "width": 3, "depth": 2},
     {"in": "jacket", "do": "stitch", "inset": 5, "pitch": 4.5},
     {"in": "cap", "do": "stitch", "inset": 4, "pitch": 4.5},

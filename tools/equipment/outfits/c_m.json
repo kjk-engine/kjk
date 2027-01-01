@@ -27,18 +27,18 @@
     "k1_03": ["suit", "upper_suit"],
     "k1_04": ["suit", "upper_suit", "placket"],
     "k1_05": ["suit", "upper_suit"],
-    "k1_06": ["vest/piping"],
+    "k1_06": ["vest/piping", "pouch/harness"],
     "k1_07": ["suit", "upper_suit"],
-    "tsl_08": ["suit", "upper_suit", "chest_flap/suede_dark"],
+    "tsl_08": ["suit", "upper_suit", "chest_flap/suede_dark", "chest_flap/suede", "pouch/harness", "vest/piping"],
     "tsl_09": ["suit", "upper_suit"]},
    "by_hand": {"k1_02": {"leg_stripe/yellow_stripe": [0.586, 0.561, 0.4], "vest/piping": [0.5, 0.33, 0.12], "belt/suede": [0.62, 0.47, 0.29], "chest_flap/suede": [0.3, 0.28, 0.115], "chest_flap/suede_dark": [0.245, 0.225, 0.135]},
     "k1_03": {"leg_stripe/yellow_stripe": [0.448, 0.477, 0.415]},
     "k1_04": {"suit/suit": [0.215, 0.1, 0.02], "suit/upper_suit": [0.2, 0.09, 0.02], "placket/vest": [0.618, 0.368, 0.081]},
     "k1_05": {"leg_stripe/yellow_stripe": [0.45, 0.458, 0.43], "chest_flap/suede": [0.125, 0.13, 0.14], "chest_flap/suede_dark": [0.15, 0.15, 0.145], "boot/gold": [0.36, 0.33, 0.29]},
-    "k1_06": {"vest/piping": [0.47, 0.42, 0.33]},
+    "k1_06": {"vest/piping": [0.47, 0.42, 0.33], "pouch/harness": [0.72, 0.44, 0.15]},
     "k1_07": {"leg_stripe/yellow_stripe": [0.374, 0.38, 0.369], "chest_flap/suede": [0.1, 0.1, 0.105], "chest_flap/suede_dark": [0.13, 0.13, 0.12], "boot/gold": [0.36, 0.33, 0.29]},
-    "tsl_08": {"chest_flap/suede": [0.38, 0.2, 0.28], "chest_flap/suede_dark": [0.31, 0.155, 0.25], "boot/gold": [0.28, 0.15, 0.16]},
-    "tsl_09": {"vest/suit": [0.1, 0.08, 0.04], "suit/suit": [0.1, 0.08, 0.04], "suit/upper_suit": [0.03, 0.09, 0.17], "boot/gold": [0.2, 0.14, 0.1]}},
+    "tsl_08": {"chest_flap/suede": [0.38, 0.2, 0.28], "chest_flap/suede_dark": [0.31, 0.155, 0.25], "boot/gold": [0.28, 0.15, 0.16], "pouch/harness": [0.3, 0.13, 0.17], "vest/piping": [0.3, 0.12, 0.165]},
+    "tsl_09": {"vest/suit": [0.1, 0.08, 0.04], "vest/upper_suit": [0.03, 0.09, 0.17], "suit/suit": [0.1, 0.08, 0.04], "suit/upper_suit": [0.03, 0.09, 0.17], "boot/gold": [0.2, 0.14, 0.1]}},
    "always": ["hip_strap_back"], "materials": {
     "vest": {"like": "leather", "colour": [0.47, 0.28, 0.12], "rough": 0.5, "stains": 0.7},
     "suede": {"like": "leather", "colour": [0.6, 0.45, 0.28], "rough": 0.72, "stains": 0.6},
@@ -103,6 +103,7 @@
     {"in": "vest", "do": "stitch", "line": [[124, 87.2], [180, 87]], "pitch": 4.5},
     {"in": "vest", "do": "step", "outline": [[186, 41], [143, 41], [141.8, 48.6], [140.1, 53.1], [140, 56.2], [141.4, 61.7], [144.3, 71.4], [144.9, 94.2], [136.8, 102], [113, 103], [108, 105.5], [108, 115.5], [186, 115.5]], "height": 0, "corner": 1, "material": "suit", "looks": ["tsl_09"]},
     {"in": "placket", "do": "paint", "line": [[0, 20], [0, 112]], "width": 20, "dyed": true, "over": "placket/vest", "colour": [0.86, 0.61, 0.08], "looks": ["k1_04"]},
-    {"in": "placket", "do": "paint", "line": [[0, 20], [0, 112]], "width": 9, "dyed": true, "over": "placket/vest", "colour": [0.07, 0.065, 0.06], "looks": ["k1_04"]}]}
+    {"in": "placket", "do": "paint", "line": [[0, 20], [0, 112]], "width": 9, "dyed": true, "over": "placket/vest", "colour": [0.07, 0.065, 0.06], "looks": ["k1_04"]},
+    {"in": "vest", "do": "step", "outline": [[-6, 18], [-6, 38], [46, 38], [46, 44], [49, 54], [52, 64], [56, 72], [62, 88], [68, 100], [76, 115.5], [108, 115.5], [108, 105.5], [113, 103], [136.8, 102], [144.9, 94.2], [144.3, 71.4], [141.4, 61.7], [140, 56.2], [140.1, 53.1], [141.8, 48.6], [143, 41], [186, 41], [186, 18]], "height": 0, "corner": 1, "material": "upper_suit", "looks": ["tsl_09"]}]}
  ]
 }
