@@ -187,7 +187,8 @@ fn inside(rect: [f32; 4], within: [f32; 4]) -> bool {
 
 /// A toggle with no words is a picture over its whole box, as KOTOR 2 draws
 /// the HUD's weapon swap, solo and stealth buttons (issue 293). One with
-/// words is a check box, its mark half the box tall at its left.
+/// words is a check box. Its mark is a square 24 font pixels wide at the
+/// box's left, centred down it, whatever the box's height.
 pub(super) fn toggle_pictures() -> Vec<Check> {
     let mut fake = Fake::new();
     let mut painter = Painter::new(&mut fake, Palette::k1());
@@ -212,8 +213,8 @@ pub(super) fn toggle_pictures() -> Vec<Check> {
         )
         .and_then(|()| {
             expect(
-                &format!("a toggle with words has a mark half as tall: {worded:?}"),
-                worded.is_some_and(|rect| rect[3] == 18.0),
+                &format!("a toggle with words has a mark 24 font pixels square: {worded:?}"),
+                worded == Some([0.0, 6.0, 24.0, 24.0]),
             )
         })
         .map(|()| "a wordless toggle's picture fills it, a worded one's is a mark".into())
