@@ -117,7 +117,7 @@ enum File {
 
 /// The files that one of their keys gives away. A block without such a key is a part of a
 /// `mod.toml`.
-const BY_KEY: [(&str, File); 16] = [
+const BY_KEY: [(&str, File); 17] = [
     ("records", File::Records),
     ("record", File::Records),
     ("fields", File::Records),
@@ -132,6 +132,7 @@ const BY_KEY: [(&str, File); 16] = [
     ("points", File::Model),
     ("screen", File::Screen),
     ("layout", File::Layout),
+    ("override", File::Layout),
     ("layers", File::Profile),
     ("mod", File::Manifest),
 ];
@@ -579,6 +580,8 @@ void GiveGoldToCreature(object oCreature, int nGP);
 object GetItemPossessedBy(object oCreature, string sItemTag);
 // 22
 object GetEnteringObject();
+// 23
+object GetWaypointByTag(string sWaypointTag);
 "#;
 
 /// The numbers of the rows of the example Sith Bleed. kjk makes such constants from the tables of

@@ -166,9 +166,20 @@ A vehicle can fly to several places, one after the other. Send it to the first p
 most 32 places can wait. Any other order ends the route.
 
 ```c
-SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_GO, GetLocation(GetWaypointByTag("patrol_1")));
-SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_THEN, GetLocation(GetWaypointByTag("patrol_2")));
-SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_THEN, GetLocation(GetWaypointByTag("patrol_3")));
+#include "kjk_vehicles"
+
+// A patrol ship comes and flies to three places, one after the other.
+void main()
+{
+    object oPatrol = CreateVehicle(
+        "kjk.vehicles:vehicle/courier",
+        GetLocation(GetWaypointByTag("patrol_3")),
+        "kjk.vehicles:pilot/patrol",
+        STANDARD_FACTION_HOSTILE_1);
+    SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_GO, GetLocation(GetWaypointByTag("patrol_1")));
+    SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_THEN, GetLocation(GetWaypointByTag("patrol_2")));
+    SetPilotOrderAtLocation(oPatrol, PILOT_ORDER_THEN, GetLocation(GetWaypointByTag("patrol_3")));
+}
 ```
 
 ### Seats and docking
