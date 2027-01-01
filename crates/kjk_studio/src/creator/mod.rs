@@ -511,6 +511,7 @@ impl Creator {
         let gender = [Gender::Female, Gender::Male].into_iter().find(|gender| {
             let start = format!("{}_", gender.prefix());
             (models[head].ir.meshes.iter())
+                .chain(&models[body].ir.meshes)
                 .any(|mesh| mesh.texture.as_ref().is_some_and(|t| t.starts_with(&start)))
         });
         let Some(gender) = gender else { return };
@@ -564,7 +565,19 @@ impl Creator {
         });
         let on_body = Shaped::new(&bank, Side::Body, ir, full_body, &dressed.outfits);
         let far_head = full_head.is_some();
-        let on_head = Shaped::new(&bank, Side::Head, &models[head].ir, full_head, &[])?;
+        // Only for the film of the reel: a head of its own keeps its shape, and the plain
+        // head of the mod stands in for it.
+        let mut stand_in = None;
+        let on_head = match Shaped::new(&bank, Side::Head, &models[head].ir, full_head, &[]) {
+            Ok(on_head) => on_head,
+            Err(_) => {
+                let name = ["std_head_f", "std_head_m"][usize::from(gender == Gender::Male)];
+                let plain = kjk_game::viewer::model(resolver, name)?.ok_or("no plain head")?;
+                let on_head = Shaped::new(&bank, Side::Head, &plain, None, &[])?;
+                stand_in = Some(plain);
+                on_head
+            }
+        };
         let regions = Arc::new(Regions::new(&bank, &on_head.bound));
         let person = self.shown().into_owned();
         let mut rig = Rig {
@@ -586,7 +599,7 @@ impl Creator {
         rig.sum.set(&rig.bank, &rig.weights);
         let all = Changes::all(&rig.bank);
         let sum = (&rig.sum, rig.weights.as_slice());
-        let ir = &mut models[head].ir;
+        let ir = stand_in.as_mut().unwrap_or(&mut models[head].ir);
         rig.head.apply(&rig.bank, sum, &all, true, ir);
         if let Some(on_body) = &mut rig.body {
             on_body.apply(&rig.bank, sum, &all, true, &mut models[body].ir);

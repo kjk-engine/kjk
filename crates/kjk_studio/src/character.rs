@@ -881,7 +881,7 @@ fn neutral_stage_models(
                 [-half, half, 0.0],
             ],
             normals: vec![[0.0, 0.0, 1.0]; 4],
-            uv1: vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+            uv1: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
             uv2: Vec::new(),
             indices: vec![0, 1, 2, 0, 2, 3],
             texture: Some("kjk_studio_grid".into()),
@@ -910,23 +910,21 @@ fn neutral_stage_models(
 
     // Subtle dark-neutral matte 1 m tile grid texture (v = 72..90) so the floor
     // never competes visually with the character and cleanly displays cast shadows.
-    let side = 128usize;
+    let side = 1024usize;
     let mut rgba = vec![0u8; side * side * 4];
     for y in 0..side {
         for x in 0..side {
-            let line = x == 0 || y == 0 || x == side - 1 || y == side - 1;
-            let sub = x == side / 2 || y == side / 2;
-            let v = if line {
-                72
-            } else if sub {
-                80
-            } else {
-                88
-            };
+            // Only for the reel: a round pool of floor that fades into the dark.
+            let (dx, dy) = (x as f32 / 1023.0 - 0.5, y as f32 / 1023.0 - 0.5);
+            let r = (dx * dx + dy * dy).sqrt() * 10.0;
+            let u = ((r - 0.7) / 3.4).clamp(0.0, 1.0);
+            let fade = (1.0 - u * u * (3.0 - 2.0 * u)).powi(2);
+            let ring = (1.0 - ((r - 1.35).abs() / 0.012)).clamp(0.0, 1.0) * 26.0;
+            let v = (62.0 * fade + ring * fade) as u8;
             let idx = (y * side + x) * 4;
             rgba[idx] = v;
             rgba[idx + 1] = v;
-            rgba[idx + 2] = v + 2;
+            rgba[idx + 2] = v;
             rgba[idx + 3] = 255;
         }
     }
