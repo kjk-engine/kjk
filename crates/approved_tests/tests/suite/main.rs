@@ -14,6 +14,7 @@ mod companion_maps;
 mod death_clip_throws;
 mod dialogue_voices;
 mod experiments_list;
+mod lip_shapes;
 mod loose_cloth;
 mod main_shader_soft_switches;
 mod mod_manager_check;

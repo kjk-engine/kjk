@@ -184,7 +184,8 @@ pub enum Plays {
         clips: BTreeMap<String, Arc<AnimationIr>>,
     },
     /// A creature's body: posed by the cast (`cast`), whose clips key its
-    /// emitters and pass their `detonate` events (`scene::BodyClips`), as
+    /// emitters and its meshes' self-illumination and pass their `detonate`
+    /// events (`scene::BodyClips`), as
     /// the executable draws a creature model's emitters (the welding
     /// droid's sparks, a broken war droid's).
     Body,
@@ -5037,12 +5038,11 @@ pub fn module_scene_with(
             .flatten()
             .map(|arc| (*arc).clone());
         let body_fx = if unique_creature_bodies.contains(name) {
-            let lit = ir.as_ref().is_some_and(|ir| !ir.lights.is_empty());
             parsed_arc(resolver, name)
                 .ok()
                 .flatten()
                 .map(|parsed| fx_through_chain_cached(resolver, name, &parsed))
-                .filter(|fx| lit || !fx.emitters.is_empty())
+                .filter(|fx| ir.as_ref().is_some_and(|ir| body_has_fx(fx, ir)))
                 .map(|fx| OwnFx {
                     model: 0,
                     plays: Plays::Body,
@@ -6210,7 +6210,6 @@ impl CreatureLoad {
             }
         }
         let humanoid = asset_ja::rig::is_humanoid(&body);
-        let lit = !body.lights.is_empty();
         // Each body's scripted clips, looked up once, a creature model
         // type's by its creature names first.
         let acted = match self.acted.get(&look.body) {
@@ -6343,7 +6342,8 @@ impl CreatureLoad {
                 .clone()?;
             Some((name.clone(), clip))
         });
-        let fx = self.body_fx(resolver, &look.body, lit).map(|fx| OwnFx {
+        let body_ir = &models[body_index].ir;
+        let fx = (self.body_fx(resolver, &look.body, body_ir)).map(|fx| OwnFx {
             model: body_index,
             ..fx
         });
@@ -6366,10 +6366,10 @@ impl CreatureLoad {
         }))
     }
 
-    /// Body `name`'s emitters and lights (`Plays::Body`; `lit`: it has
-    /// lights), read the first time; `None` for a body with neither, or
+    /// Body `name`'s emitters, lights and keyed glow (`Plays::Body`; `ir` its
+    /// model), read the first time; `None` for a body with none of them, or
     /// whose model does not read.
-    fn body_fx(&mut self, resolver: &Resolver, name: &str, lit: bool) -> Option<OwnFx> {
+    fn body_fx(&mut self, resolver: &Resolver, name: &str, ir: &ModelIr) -> Option<OwnFx> {
         if let Some(fx) = self.emitters.get(name) {
             return fx.clone();
         }
@@ -6380,17 +6380,21 @@ impl CreatureLoad {
                 None
             }
         };
-        let fx = fx
-            .filter(|fx| lit || !fx.emitters.is_empty())
-            .map(|fx| OwnFx {
-                model: 0,
-                plays: Plays::Body,
-                chunks: Arc::new(fx.chunks(resolver)),
-                fx,
-            });
+        let fx = fx.filter(|fx| body_has_fx(fx, ir)).map(|fx| OwnFx {
+            model: 0,
+            plays: Plays::Body,
+            chunks: Arc::new(fx.chunks(resolver)),
+            fx,
+        });
         self.emitters.insert(name.to_string(), fx.clone());
         fx
     }
+}
+
+/// Whether a creature's body (`ir`, its effects `fx`) has lights or
+/// emitters, or a mesh whose glow its clips change.
+fn body_has_fx(fx: &ModelFx, ir: &ModelIr) -> bool {
+    !ir.lights.is_empty() || !fx.emitters.is_empty() || fx.animates_glow(ir)
 }
 
 /// A death line's clip: a streamed sound, or a WAV in the archives.

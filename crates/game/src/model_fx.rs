@@ -858,6 +858,29 @@ impl ModelFx {
         })
     }
 
+    /// Whether a clip keys the self-illumination of a mesh of `ir` (this
+    /// model) away from the mesh's own.
+    pub fn animates_glow(&self, ir: &ModelIr) -> bool {
+        const EPS: f32 = 1e-4;
+        self.surfaces.values().any(|surfaces| {
+            surfaces
+                .iter()
+                .filter(|(_, surface)| !surface.illum.is_empty())
+                .any(|(node, surface)| {
+                    ir.meshes
+                        .iter()
+                        .filter(|mesh| mesh.node == *node)
+                        .any(|mesh| {
+                            surface.illum.iter().any(|(_, glow)| {
+                                glow.iter()
+                                    .zip(&mesh.self_illum)
+                                    .any(|(keyed, own)| (keyed - own).abs() > EPS)
+                            })
+                        })
+                })
+        })
+    }
+
     /// What clip `clip` keys controller `kind` of light node `node` to at
     /// `at` seconds into it (linear between its keys), if it keys it.
     pub fn light_key(&self, (clip, node): (&str, &str), kind: u32, at: f32) -> Option<Vec<f32>> {
@@ -1911,14 +1934,34 @@ impl Lit {
 
     /// What `clip` keys on its node `at` seconds in, over what it shows.
     pub fn key(&mut self, fx: &ModelFx, clip: &str, at: f32) {
-        let keyed = fx
-            .surfaces
-            .get(clip)
-            .and_then(|surfaces| surfaces.get(&self.node));
-        if let Some(keys) = keyed {
+        if let Some(keys) = self.keyed(fx, clip) {
             self.alpha = sample_alpha(&keys.alpha, at).unwrap_or(self.alpha);
             self.illum = sample_illum(&keys.illum, at).unwrap_or(self.illum);
         }
+    }
+
+    /// What `clip` keys on its node's self-illumination alone: the share
+    /// `blend` of the way from its value `from` seconds in to its value `to`
+    /// seconds in (the two mouth shapes of a spoken line, or one moment).
+    pub fn key_glow(&mut self, fx: &ModelFx, clip: &str, (from, to): (f32, f32), blend: f32) {
+        if let Some(keys) = self.keyed(fx, clip)
+            && let Some(a) = sample_illum(&keys.illum, from)
+            && let Some(b) = sample_illum(&keys.illum, to)
+        {
+            self.illum = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * blend);
+        }
+    }
+
+    /// Moves its self-illumination by `weight` (0 to 1) towards what `clip`
+    /// keys on its node `at` seconds in.
+    pub fn blend_glow(&mut self, fx: &ModelFx, clip: &str, at: f32, weight: f32) {
+        if let Some(to) = (self.keyed(fx, clip)).and_then(|keys| sample_illum(&keys.illum, at)) {
+            self.illum = [0, 1, 2].map(|i| self.illum[i] + (to[i] - self.illum[i]) * weight);
+        }
+    }
+
+    fn keyed<'a>(&self, fx: &'a ModelFx, clip: &str) -> Option<&'a Surface> {
+        fx.surfaces.get(clip)?.get(&self.node)
     }
 }
 

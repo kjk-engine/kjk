@@ -3430,10 +3430,11 @@ struct Body {
     /// Its hung head's face, posed by its clips (`face`).
     face: Option<crate::face::Face>,
     /// For a body whose emitters or lights its clips key (`own_fx`), the
-    /// KOTOR clips it was posed in last and how far into each (seconds): a
+    /// KOTOR clips it was posed in last, how far into each (seconds) and
+    /// each one's weight over those before it: a
     /// droid's or beast's own and a script's over it, a humanoid's
     /// scripted and gait clips; empty when it was not posed.
-    playing: Option<Vec<(Arc<AnimationIr>, f32)>>,
+    playing: Option<Vec<(Arc<AnimationIr>, f32, f32)>>,
     /// Its robes and capes, where the solver moves them (`loose_parts`).
     loose: Option<crate::loose_parts::Wearer>,
     /// The KOTOR clips its gait and its paired combat exchange drew over it
@@ -4278,10 +4279,11 @@ pub struct Cast {
     talking: Vec<Talking>,
     #[cfg(feature = "probes")]
     talking_pinned: bool,
-    /// The KOTOR clips each body posed plays this frame and how far into
-    /// each (seconds), by its model: what keys its emitters and lights
+    /// The KOTOR clips each body posed plays this frame, how far into each
+    /// (seconds) and each one's weight over those before it, by its model:
+    /// what keys its emitters, lights and glow
     /// (`scene::BodyClips`).
-    pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
+    pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32, f32)>>,
     /// Posed `[left, right]` foot lifts (normalized by leg length) per living
     /// humanoid, used as fallback footsteps (`ambience::PosedFeet`) when a clip
     /// lacks `snd_Footstep` events.
@@ -10579,7 +10581,9 @@ fn place<T: Transforms>(
                 }
             };
             if let Some(playing) = &mut body.playing {
-                let shown = shown.iter().map(|&(clip, at, _)| (clip.clip().clone(), at));
+                let shown = shown
+                    .iter()
+                    .map(|&(clip, at, weight)| (clip.clip().clone(), at, weight));
                 playing.extend(shown);
             }
             // The model's space: the body faces +Y, turned a quarter back.
@@ -11359,7 +11363,7 @@ impl Clips {
         (odyssey_native, paired, acting): (bool, Option<&PairedClip>, Option<Acting>),
         fall: Option<Fall>,
         transforms: &mut impl Transforms,
-        mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32)>>,
+        mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32, f32)>>,
         face: Option<&crate::face::Face>,
         heard: &mut Vec<crate::clip_events::Heard>,
     ) {
@@ -11374,7 +11378,7 @@ impl Clips {
             }
         }
         if let (Some(playing), Some((own, at))) = (playing.as_deref_mut(), own) {
-            playing.push((own.clip().clone(), at));
+            playing.push((own.clip().clone(), at, 1.0));
         }
         let wield = figure.breath.wield;
         let [x, y, _] = at.state.velocity;
@@ -11451,7 +11455,7 @@ impl Clips {
                 face.follow(clip, (seconds, weight), transforms);
             }
             if let Some(playing) = playing.as_deref_mut() {
-                playing.push((clip.clip().clone(), seconds));
+                playing.push((clip.clip().clone(), seconds, weight));
             }
         }
     }
