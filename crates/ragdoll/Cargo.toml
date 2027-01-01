@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 glam.workspace = true
 rapier3d.workspace = true
+spade.workspace = true
 
 [features]
 # The probes (`kjk <layer> probes`): checks, not the game.

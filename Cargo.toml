@@ -84,6 +84,8 @@ ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
 loose_wear = { path = "crates/loose_wear", default-features = false }
 rapier3d = "0.36"
+# The triangulation that rapier already uses.
+spade = "2.15"
 wide = "1.7"
 # The view's mixer: a device through cpal, or captured offline; JA's sounds
 # are WAV (PCM) and MP3, movies' MP3 or FLAC. `cpal-realtime` (on in kira's

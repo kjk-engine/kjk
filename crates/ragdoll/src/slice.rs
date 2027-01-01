@@ -13,6 +13,7 @@ use std::sync::Arc;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 
 use crate::Group;
+use crate::enclosed::Points;
 use crate::outline::Outline;
 
 /// A quick hash for the small whole numbers that the tables of a cut have as
@@ -805,6 +806,7 @@ pub fn settle_whole_side(data: &mut MeshData, side: Side, args: &SliceArgs<'_>) 
     let rules = SlotRules { args };
     let used = used_vertices(&data.indices, n_verts);
     let side = match weighted_sides(data, &used, rules) {
+        _ if rules.follows_skin() => side,
         (true, true) => side,
         (true, false) => Side::Neg,
         (false, true) => Side::Pos,
@@ -934,6 +936,18 @@ impl SlotRules<'_, '_> {
     /// island `isl`. An island of 0 means the side has one island.
     fn valid(&self, slot: u16, side: Side, isl: u8) -> bool {
         self.on(slot, side) && (isl == 0 || self.islands(side).get(usize::from(slot)) == Some(&isl))
+    }
+
+    /// Whether the plane alone divides the mesh. The cut left the skin of the body
+    /// in known pieces, and each point of clothes on that body follows the piece
+    /// next to it, also where none of its own bones is on that side.
+    fn follows_skin(&self) -> bool {
+        let kin = self.args.kin;
+        let is_posed = |side| (0..self.slot_count()).any(|slot| self.on(slot as u16, side));
+        kin.skin.is_some()
+            && kin.nodes.iter().any(Option::is_some)
+            && is_posed(Side::Neg)
+            && is_posed(Side::Pos)
     }
 
     fn slot_count(&self) -> usize {
@@ -1857,8 +1871,9 @@ fn slice(
     // Only vertices that some triangle uses decide where the mesh goes. A mesh
     // puts geometry only on a side where a bone its used vertices weight is
     // posed, and stays whole on `-` when no such bone is posed on either side.
+    // Clothes are divided like the skin inside of them instead.
     let used = used_vertices(&mesh.indices, n_verts);
-    if skinned {
+    if skinned && !rules.follows_skin() {
         match weighted_sides(mesh, &used, rules) {
             (true, true) => {}
             (false, true) => return whole(Side::Pos),
@@ -2689,7 +2704,44 @@ fn build_caps(
         .map(|seg| [vert_to_weld[seg.a], vert_to_weld[seg.b]])
         .collect();
     let covers_holes = clothes.is_some();
-    let (closed_loops, crossings) = if let Some(clothes) = clothes {
+    // Each loose piece that a cut through the whole body leaves gets ends of its
+    // own.
+    let limb_of = |vert: &CutVert| {
+        let bone = main_bone(vert.joints, vert.weights);
+        bone.map_or((Group::Core, Group::Core), |bone| {
+            (args.kin.outer_limb(bone), args.kin.limb(bone))
+        })
+    };
+    let mut own_ends: Vec<PieceEnd> = Vec::new();
+    let by_piece = clothes.filter(|_| skinned && args.allow_pos_slots.is_none());
+    if let Some(clothes) = by_piece {
+        let limbs: Vec<(Group, Group)> = cut_verts.iter().map(limb_of).collect();
+        let movers = [cut_vert_island_neg, cut_vert_island_pos].map(|islands| -> Vec<Mover> {
+            (limbs.iter().enumerate())
+                .map(|(vert, (outer, _))| (islands.get(vert).copied().unwrap_or(0), *outer))
+                .collect()
+        });
+        let mut points = Points {
+            at: std::mem::take(&mut welded_2d),
+            limb: (welded_sources.iter())
+                .map(|sources| limbs[sources[0]].1)
+                .collect(),
+            near: (0..welded_sources.len()).collect(),
+        };
+        own_ends = piece_ends(
+            &mut points,
+            &vert_to_weld,
+            cut_segs.split_at(clothes),
+            &movers,
+        );
+        for &near in &points.near[welded_sources.len()..] {
+            welded_sources.push(welded_sources[near].clone());
+        }
+        welded_2d = points.at;
+    }
+    let (closed_loops, crossings) = if by_piece.is_some() {
+        Default::default()
+    } else if let Some(clothes) = clothes {
         let (clothes, skin) = edges.split_at(clothes);
         // The head has a mesh of its own, so the edge of the skin is open at the
         // neck. The end of the limb closes it with a straight line.
@@ -2736,6 +2788,17 @@ fn build_caps(
             outers.push((lp, area));
         } else {
             holes.push((lp, area));
+        }
+    }
+    // The sides that each outline is on, and what moves its end there. `None` for
+    // the outlines that both sides share.
+    let mut moved_by: Vec<Option<[Option<Mover>; 2]>> = Vec::new();
+    for PieceEnd { mut line, movers } in own_ends {
+        simplify_collinear(&mut line, &welded_2d, &lifts);
+        let area = signed_area_2d(&line, &welded_2d);
+        if line.len() >= 3 && area >= least_area {
+            outers.push((line, area));
+            moved_by.push(Some(movers));
         }
     }
     // If all loops ended up CW (e.g. inverted source mesh winding), flip so they still cap!
@@ -2788,6 +2851,8 @@ fn build_caps(
                 )
             })
             .collect();
+    }
+    if skinned && by_piece.is_none() {
         let (whole, holes) = (
             std::mem::take(&mut outers),
             std::mem::take(&mut outer_holes),
@@ -2904,15 +2969,20 @@ fn build_caps(
     let mut best_chord: Option<[Vec3; 2]> = None;
     let mut largest_area = 0.0f32;
 
-    for ((outer, area), hole_list) in outers.iter().zip(&outer_holes) {
+    moved_by.resize(outers.len(), None);
+    for (((outer, area), hole_list), movers) in outers.iter().zip(&outer_holes).zip(&moved_by) {
         let mut all_slices: Vec<&[usize]> = Vec::with_capacity(1 + hole_list.len());
         all_slices.push(outer.as_slice());
         for h in hole_list {
             all_slices.push(h.as_slice());
         }
 
-        let neg_isl = loop_island(&all_slices, cut_vert_island_neg);
-        let pos_isl = loop_island(&all_slices, cut_vert_island_pos);
+        let [neg_mover, pos_mover] = match movers {
+            Some(movers) => movers.map(|mover| mover.map(|(island, limb)| (island, Some(limb)))),
+            None => [cut_vert_island_neg, cut_vert_island_pos]
+                .map(|islands| Some((loop_island(&all_slices, islands), None))),
+        };
+        let [neg_isl, pos_isl] = [neg_mover, pos_mover].map(|own| own.map_or(0, |own| own.0));
         let anchor_neg = dominant_bone(&all_slices, Side::Neg, neg_isl, neg_fallbacks);
         let anchor_pos = dominant_bone(&all_slices, Side::Pos, pos_isl, pos_fallbacks);
 
@@ -2931,8 +3001,8 @@ fn build_caps(
         total_area += net_area;
         if net_area > largest_area {
             largest_area = net_area;
-            neg_cap.dominant_slot = anchor_neg;
-            pos_cap.dominant_slot = anchor_pos;
+            neg_cap.dominant_slot = neg_mover.map_or(neg_cap.dominant_slot, |_| anchor_neg);
+            pos_cap.dominant_slot = pos_mover.map_or(pos_cap.dominant_slot, |_| anchor_pos);
         }
         // Approximate longest chord in 2D for spark/flash placement.
         for i in 0..poly_pts.len() {
@@ -2985,9 +3055,12 @@ fn build_caps(
         let emit_cap = |cap: &mut CapMesh,
                         side: Side,
                         normal: Vec3,
-                        loop_isl: u8,
+                        mover: Option<(u8, Option<Group>)>,
                         fallbacks: &SideFallbacks,
                         flip: bool| {
+            let Some((loop_isl, moving_limb)) = mover else {
+                return;
+            };
             let valid = |slot: u16| rules.valid(slot, side, loop_isl);
             let eff_fallback = fallbacks.of(loop_isl);
 
@@ -3041,7 +3114,9 @@ fn build_caps(
                     // with the other limb. It takes over from its neighbour.
                     let limb = |at: usize| with[lp[at]].1;
                     let count = |of: Group| (0..n_lp).filter(|&at| limb(at) == of).count();
-                    let own = (0..n_lp).map(limb).max_by_key(|&of| count(of));
+                    let own = moving_limb
+                        .filter(|&of| count(of) > 0)
+                        .or_else(|| (0..n_lp).map(limb).max_by_key(|&of| count(of)));
                     for at in (0..n_lp).filter(|&at| Some(limb(at)) != own) {
                         let here = b_pts[start + at];
                         let away = |other: &usize| b_pts[start + other].distance_squared(here);
@@ -3162,7 +3237,7 @@ fn build_caps(
             neg_cap,
             Side::Neg,
             args.plane.normal,
-            neg_isl,
+            neg_mover,
             neg_fallbacks,
             false,
         );
@@ -3170,7 +3245,7 @@ fn build_caps(
             pos_cap,
             Side::Pos,
             -args.plane.normal,
-            pos_isl,
+            pos_mover,
             pos_fallbacks,
             true,
         );
@@ -3185,6 +3260,138 @@ fn build_caps(
         pos_cap.area = total_area;
         pos_cap.chord = best_chord;
     }
+}
+
+/// What moves a closed end: a loose piece of the body, and its arm or leg.
+type Mover = (u8, Group);
+
+/// A closed end of the clothes in a cut through the whole body.
+struct PieceEnd {
+    /// The line around it, to the left.
+    line: Vec<usize>,
+    /// What moves it on the `-` and on the `+` side. None on a side without it.
+    movers: [Option<Mover>; 2],
+}
+
+/// How wide a torn sheet may be that a straight line closes.
+const TORN_WIDE_M: f32 = 0.42;
+
+/// The straight lines that close the clothes where they tear between two loose
+/// pieces. `torn` has the points at the tears, and what is on the other side of
+/// each.
+fn across_tears(mut torn: Vec<(Mover, usize)>, points: &[Vec2]) -> Vec<[usize; 2]> {
+    torn.sort_unstable_by_key(|((island, limb), point)| (*island, *limb as u8, *point));
+    torn.dedup();
+    let mut lines = Vec::new();
+    for tear in torn.chunk_by(|a, b| a.0 == b.0) {
+        // One after the other, from one end of the tear.
+        let away = |from: usize, to: usize| points[from].distance_squared(points[to]);
+        let mut line: Vec<usize> = tear.iter().map(|(_, point)| *point).collect();
+        let start = line[0];
+        let Some(end) =
+            (line.iter().copied()).max_by(|a, b| away(start, *a).total_cmp(&away(start, *b)))
+        else {
+            continue;
+        };
+        line.sort_by(|a, b| away(end, *a).total_cmp(&away(end, *b)));
+        lines.extend(
+            (line.windows(2).map(|pair| [pair[0], pair[1]]))
+                .filter(|[a, b]| away(*a, *b) < TORN_WIDE_M * TORN_WIDE_M),
+        );
+    }
+    lines
+}
+
+/// The closed ends of the clothes in a cut through the whole body.
+///
+/// A sleeve can hang in front of the trunk and belong to another loose piece.
+/// Then no line divides what both enclose together, so each piece gets the ends
+/// of its own clothes and its own skin. They may overlap.
+///
+/// `verts` has the point of each vertex of the edge, and `movers` what it moves
+/// with on each side. The edges of the clothes come first, then those of the
+/// skin.
+fn piece_ends(
+    points: &mut Points,
+    verts: &[usize],
+    (cloth, skin): (&[CutSeg], &[CutSeg]),
+    movers: &[Vec<Mover>; 2],
+) -> Vec<PieceEnd> {
+    let welded = |seg: &CutSeg| [verts[seg.a], verts[seg.b]];
+    let skin_edges: Vec<[usize; 2]> = skin.iter().map(welded).collect();
+    // The head has a mesh of its own, so the edge of the skin is open at the neck,
+    // and a straight line closes it.
+    let skin_lines = joined_loops(&skin_edges, &points.at);
+    let mut on_line = vec![false; points.at.len()];
+    for &point in skin_lines.iter().flatten() {
+        on_line[point] = true;
+    }
+    // Both sides have the same ends when the same vertices belong together.
+    let mut pairs: Vec<(Mover, Mover)> = Vec::new();
+    for pair in movers[0].iter().copied().zip(movers[1].iter().copied()) {
+        if !pairs.contains(&pair) {
+            pairs.push(pair);
+        }
+    }
+    let is_shared = (pairs.iter().enumerate())
+        .all(|(at, a)| pairs[at + 1..].iter().all(|b| a.0 != b.0 && a.1 != b.1));
+    let mut ends = Vec::new();
+    for side in 0..if is_shared { 1 } else { 2 } {
+        let own = &movers[side];
+        let mut all: Vec<Mover> = own.clone();
+        all.sort_unstable_by_key(|(island, limb)| (*island, *limb as u8));
+        all.dedup();
+        // The parts of the skin, and what each of them moves with.
+        let mut with: Vec<With> = vec![([0; 2], Group::Core); points.at.len()];
+        for vert in skin.iter().flat_map(|seg| [seg.a, seg.b]) {
+            let (island, limb) = own[vert];
+            with[verts[vert]] = ([island, 0], limb);
+        }
+        let mut parts: Vec<(Mover, Vec<usize>)> = Vec::new();
+        for line in &skin_lines {
+            for part in cut_apart(line.clone(), &with, &points.at) {
+                let most = (all.iter().copied()).max_by_key(|&(island, limb)| {
+                    let is_own = |point: &&usize| with[**point] == ([island, 0], limb);
+                    part.iter().filter(is_own).count()
+                });
+                parts.extend(most.map(|mover| (mover, part)));
+            }
+        }
+        for mover in all {
+            let edges: Vec<[usize; 2]> = (cloth.iter())
+                .filter(|seg| own[seg.a] == mover || own[seg.b] == mover)
+                .map(welded)
+                .collect();
+            if edges.is_empty() {
+                continue;
+            }
+            let mut inside: Vec<[usize; 2]> = (skin.iter())
+                .filter(|seg| own[seg.a] == mover && own[seg.b] == mover)
+                .map(welded)
+                .filter(|edge| edge.iter().all(|&point| !on_line[point]))
+                .collect();
+            for (_, part) in parts.iter().filter(|part| part.0 == mover) {
+                let next = part.iter().cycle().skip(1);
+                inside.extend(part.iter().zip(next).map(|(&a, &b)| [a, b]));
+            }
+            // Both pieces of a torn sheet close it with the same line.
+            let torn: Vec<(Mover, usize)> = (cloth.iter())
+                .flat_map(|seg| [(seg.a, seg.b), (seg.b, seg.a)])
+                .filter(|&(from, to)| own[from] == mover && own[to] != mover)
+                .map(|(_, to)| (own[to], verts[to]))
+                .collect();
+            inside.extend(across_tears(torn, &points.at));
+            let movers = if is_shared {
+                let pair = pairs.iter().find(|pair| pair.0 == mover);
+                [Some(mover), pair.map(|pair| pair.1)]
+            } else {
+                [0, 1].map(|at| (at == side).then_some(mover))
+            };
+            let lines = points.enclosed(&edges, &inside).into_iter();
+            ends.extend(lines.map(|line| PieceEnd { line, movers }));
+        }
+    }
+    ends
 }
 
 /// How much of a sheet of cloth has to belong to a second loose piece of the body
@@ -4406,24 +4613,19 @@ pub fn ear_clip_2d(pts: &[Vec2]) -> Vec<[u32; 3]> {
             }
         }
         if !clipped {
-            // Degenerate/slightly self-touching polygon fallback: clip the most convex corner.
-            let mut best = 0;
-            let mut best_area = f32::NEG_INFINITY;
-            for i in 0..m {
-                let a = pts[idx[(i + m - 1) % m] as usize];
-                let b = pts[idx[i] as usize];
-                let c = pts[idx[(i + 1) % m] as usize];
-                let area = (b - a).perp_dot(c - a);
-                if area > best_area {
-                    best_area = area;
-                    best = i;
-                }
-            }
-            let ia = idx[(best + m - 1) % m];
-            let ib = idx[best];
-            let ic = idx[(best + 1) % m];
-            if best_area > 1.0e-10 {
-                out.push([ia, ib, ic]);
+            // The line touches itself, so no corner is free. The flattest corner
+            // goes. A large one could lie across the open air between two parts of
+            // the area.
+            let corner = |i: usize| [(i + m - 1) % m, i, (i + 1) % m].map(|at| idx[at]);
+            let area = |i: usize| {
+                let [a, b, c] = corner(i).map(|at| pts[at as usize]);
+                (b - a).perp_dot(c - a)
+            };
+            let best = (0..m)
+                .min_by(|&a, &b| area(a).abs().total_cmp(&area(b).abs()))
+                .unwrap_or(0);
+            if area(best) > 1.0e-10 {
+                out.push(corner(best));
             }
             idx.remove(best);
         }

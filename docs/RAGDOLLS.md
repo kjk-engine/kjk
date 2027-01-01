@@ -280,9 +280,26 @@ is not among the meshes, so a plain cut would show a hollow limb.
   One then sees the inside of the cloth and the closed end of the body beside it.
 - A cut through the whole body leaves loose pieces that are near to each other,
   such as the trunk and a hand that hangs beside it. Their outlines often cross.
-  One end for both would stretch between them when they fall apart. So each end is
-  cut with a straight line where its outline changes from one piece to another
-  one, or from the trunk to a forearm or a lower leg (`ragdoll::slice::cut_apart`).
+  One end for both would stretch between them when they fall apart. So the end of
+  the skin is cut with a straight line where its outline changes from one piece to
+  another one, or from the trunk to a forearm or a lower leg
+  (`ragdoll::slice::cut_apart`).
+- No line divides a sleeve that hangs in front of the trunk. In such a cut, each
+  loose piece therefore gets the ends of its own clothes and its own skin, and
+  the ends of two pieces may overlap (`ragdoll::slice::piece_ends`). The edges of
+  one piece are triangulated. Then every triangle that the open air reaches is
+  taken away (`crates/ragdoll/src/enclosed.rs`). An edge stops the air, and so
+  does a gap of up to 22 mm. The gap may be 85 mm wide where a sheet ends, because
+  a plate stands off from the body. Between an arm and the trunk it is only 2 mm.
+  This takes about 3 ms for one cut, on one of the threads that make the slices.
+- A sheet that tears between two loose pieces is open there. A straight line
+  closes both parts of it.
+- An outline can touch itself. When the filling with triangles then finds no free
+  corner, it takes the flattest one (`ragdoll::slice::ear_clip_2d`). A large one
+  made a sheet across the open air between the arm and the hip.
+- The plane also divides a mesh whose own bones are all on one side, because the
+  skin inside of it is divided there too. Otherwise one half would keep both legs
+  of the trousers, and the other half would have a leg without trousers.
 - The ragdoll falls apart by its parts, but skin and clothes are one surface. A
   cut can leave skin on a side where none of its bones has a body, for example a
   slab of the back whose spine is on the other side. So the whole skin decides.
