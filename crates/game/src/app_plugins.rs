@@ -208,9 +208,8 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
             .and_then(|ctx| ctx.profile.as_ref().map(|(_, loaded)| loaded.profile.game))
             .or_else(crate::screens::first_campaign)
             == Some(vfs::Game::Kotor2);
-        let mut mod_inputs = session::mod_hooks::ModInputs::default();
-        mod_inputs.merge_combat_modes(screens.combat_modes, initial_tsl);
-        app.insert_resource(crate::settings::ActiveModInputs(mod_inputs));
+        let (inputs, ids) = crate::combat_modes::menu_controls(screens.combat_modes, initial_tsl);
+        app.insert_resource(inputs).insert_resource(ids);
     }
     app.add_plugins((
         crate::settings::SettingsPlugin,

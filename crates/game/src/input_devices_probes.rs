@@ -273,6 +273,65 @@ fn two_pads() -> Result<String, String> {
     )
 }
 
+/// Jump tapped on a button that has a hold too, for 133 ms, acts as it is let
+/// go. The same press heard from the keyboard as the button went down, a frame
+/// after, or from a second pad, still jumps once, held for no frame more. A tap
+/// with no key jumps once, and so does one 20 frames after a key.
+fn late_tap() -> Result<String, String> {
+    use GamepadButton::DPadDown;
+    let run = |second: bool, key: Option<usize>| {
+        let mut bench = Bench::new(InputDevices::Automatic);
+        let down = crate::pad::Chord::named("DPadDown");
+        bench.0.insert_resource(crate::pad::PadMap::with([
+            (Action::Jump, down),
+            (Action::SwitchWeapons, None),
+        ]));
+        let pad = bench.pad();
+        let other = second.then(|| bench.pad());
+        let both = |down: bool| -> Vec<(Entity, GamepadButton, bool)> {
+            (std::iter::once(pad).chain(other))
+                .map(|pad| (pad, DPadDown, down))
+                .collect()
+        };
+        bench.heard();
+        for frame in 0..8 {
+            let keys: &[(Typed, bool)] = if key == Some(frame) {
+                &[(Typed::Space, true)]
+            } else {
+                &[]
+            };
+            let buttons = if frame == 0 { both(true) } else { Vec::new() };
+            bench.frame(keys, &buttons);
+        }
+        bench.frame(&[(Typed::Space, false)], &both(false));
+        let held = (bench.0.world().resource::<Actions>()).held(Action::Jump);
+        bench.idle(10);
+        (bench.heard().jumps, held)
+    };
+    let pad = run(false, None);
+    let keys = [run(false, Some(0)), run(false, Some(1))];
+    let pads = run(true, None);
+    let mut bench = Bench::new(InputDevices::Automatic);
+    let apart = bench.pad();
+    bench.0.insert_resource(crate::pad::PadMap::with([
+        (Action::Jump, crate::pad::Chord::named("DPadDown")),
+        (Action::SwitchWeapons, None),
+    ]));
+    bench.frame(&[(Typed::Space, true)], &[]);
+    bench.frame(&[(Typed::Space, false)], &[]);
+    bench.idle(20);
+    bench.frame(&[], &[(apart, DPadDown, true)]);
+    bench.idle(7);
+    bench.frame(&[], &[(apart, DPadDown, false)]);
+    let later = bench.heard().jumps;
+    sim::probe::check(
+        pad == (1, true) && keys == [(1, false); 2] && pads == (1, true) && later == 2,
+        format!(
+            "(jumps, held as it is let go) the pad alone {pad:?}, with the key too {keys:?}, on two pads {pads:?}; a key, then a tap 20 frames later: {later} jumps"
+        ),
+    )
+}
+
 /// A fast double tap on one device counts twice, and a press of another
 /// device after the echo window counts too.
 fn real_presses() -> Result<String, String> {
@@ -401,6 +460,10 @@ pub fn probes() -> sim::probe::Checks {
             next_frame(),
         ),
         ("one controller seen as two pads presses once", two_pads()),
+        (
+            "a tap that acts as it is let go, heard twice, counts once",
+            late_tap(),
+        ),
         (
             "real presses still count: a double tap, another device later",
             real_presses(),

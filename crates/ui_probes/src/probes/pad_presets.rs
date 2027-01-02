@@ -3536,6 +3536,186 @@ pub(super) fn rename() -> Vec<Check> {
     )]
 }
 
+/// The Layout tab with `button`'s panel open and the picker of its row
+/// `slot` (a click, a hold, each with the chord modifier, and then the power
+/// wheel's).
+fn slot_picker(button: &str, slot: usize, vm: &ViewModel, assets: &mut Fake) -> Stack {
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open(pad_presets::NAME, vm);
+    stack.step(assets, vm, &keys(&[]));
+    stack.step(assets, vm, &keys(&[]));
+    stack.press(&format!("BTN_PAD_{button}"));
+    stack.step(assets, vm, &keys(&[]));
+    stack.step(assets, vm, &keys(&[]));
+    stack.click_row(pad_presets::SLOTS, slot);
+    stack.step(assets, vm, &keys(&[]));
+    stack.step(assets, vm, &keys(&[]));
+    stack
+}
+
+/// The picker's rows, each with whether it is marked Current.
+fn picker_rows(stack: &Stack, vm: &ViewModel) -> Vec<(String, bool)> {
+    stack
+        .state_of(pad_presets::PICKS, vm)
+        .and_then(|state| state.list)
+        .map_or_else(Vec::new, |list| {
+            (list.rows.iter())
+                .map(|row| {
+                    let current = row.value.as_deref() == Some(b"Current".as_slice());
+                    (String::from_utf8_lossy(&row.text).into_owned(), current)
+                })
+                .collect()
+        })
+}
+
+/// What a click on the picker's first row sets.
+fn first_pick(stack: &mut Stack, vm: &ViewModel, assets: &mut Fake) -> Vec<(String, String)> {
+    stack.click_row(pad_presets::PICKS, 0);
+    set(&stack.step(assets, vm, &keys(&[])).intents)
+}
+
+/// "Same as any weapon" in the picker clears what this button has apart with
+/// a gun, and nothing else:
+/// - Saber style is on the D-pad's up held with any weapon, and on the right
+///   stick too with a gun. The D-pad's up does the same with a gun already:
+///   the row is Current there, and picking it changes nothing.
+/// - Kick is there with a gun as well, and on another button. The row then
+///   clears it there alone, and both actions keep their other buttons.
+pub(super) fn picker_same_one_button() -> Vec<Check> {
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_gun_same_one_button", Err(why))];
+    }
+    let with = |kicks: bool| {
+        let mut vm = view("default");
+        vm.gun_view = true;
+        let rows = std::iter::once(&mut vm.pad_keys)
+            .chain(vm.pad_presets.iter_mut().map(|(_, rows)| rows));
+        for row in rows.flatten() {
+            let (key, gun, gun_key) = match row.action.as_str() {
+                "saber_style" if kicks => ("DPadUp:Hold", "RightThumb", "RightThumb"),
+                "saber_style" => ("DPadUp:Hold", "RightThumb", "DPadUp:Hold,RightThumb"),
+                "kick" if kicks => (
+                    "RightTrigger",
+                    "North:Hold,DPadUp:Hold",
+                    "RightTrigger,North:Hold,DPadUp:Hold",
+                ),
+                _ => continue,
+            };
+            row.key = key.into();
+            row.gun = Some(gun.into());
+            row.gun_key = Some(gun_key.into());
+        }
+        vm
+    };
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for (kicks, want) in [
+        (false, Vec::new()),
+        (
+            true,
+            vec![("pad_gun.kick".to_string(), "North:Hold".to_string())],
+        ),
+    ] {
+        let vm = with(kicks);
+        let mut stack = slot_picker("DPadUp", 1, &vm, &mut assets);
+        let first = picker_rows(&stack, &vm).first().cloned();
+        let sets: Vec<(String, String)> = first_pick(&mut stack, &vm, &mut assets)
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("pad"))
+            .collect();
+        ok &= first
+            .as_ref()
+            .is_some_and(|(text, current)| text == "Same as any weapon" && *current != kicks)
+            && sets == want;
+        seen.push(format!(
+            "Kick there {kicks}: first row {first:?}, sets {sets:?}"
+        ));
+    }
+    vec![check(
+        "pad_gun_same_one_button",
+        expect(&seen.join("; "), ok)
+            .map(|()| "Same as any weapon clears this button's gun binding alone".into()),
+    )]
+}
+
+/// The picker opens with its cursor on the action its button has, also where
+/// that is the action's second button: Previous power, on the D-pad's up and
+/// on X, from X's row of the power wheel.
+pub(super) fn picker_opens_on_action() -> Vec<Check> {
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_picker_opens_on_action", Err(why))];
+    }
+    let mut vm = view("default");
+    let rows =
+        std::iter::once(&mut vm.pad_keys).chain(vm.pad_presets.iter_mut().map(|(_, rows)| rows));
+    for rows in rows {
+        rows.push(KeyRow {
+            more: vec!["West".into()],
+            ..row("previous_power", "Previous power", "DPadUp")
+        });
+    }
+    let on = |button: &str, assets: &mut Fake| {
+        let stack = slot_picker(button, 4, &vm, assets);
+        let at = stack.list_at(pad_presets::PICKS).map(|(_, row)| row);
+        at.and_then(|at| picker_rows(&stack, &vm).get(at).cloned())
+    };
+    let seen = ["DPadUp", "West"].map(|button| on(button, &mut assets));
+    let ok = (seen.iter()).all(|row| *row == Some(("Previous power".to_string(), true)));
+    vec![check(
+        "pad_picker_opens_on_action",
+        expect(&format!("on the D-pad's up, then on X: {seen:?}"), ok)
+            .map(|()| "the picker opens on the action the button has".into()),
+    )]
+}
+
+/// None in a mode's picker leaves alone an action that the mode leaves out.
+/// Its picker on RB held, where the mode has nothing and the power wheel is
+/// hidden, has None as Current, and picking it changes nothing. With Crouch
+/// there too, None takes Crouch's button away and not the power wheel's.
+pub(super) fn picker_none_keeps_hidden() -> Vec<Check> {
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_picker_none_keeps_hidden", Err(why))];
+    }
+    let mut seen = Vec::new();
+    let mut ok = true;
+    for (crouches, want) in [
+        (false, Vec::new()),
+        (true, vec![("pad.crouch".to_string(), "none".to_string())]),
+    ] {
+        let mut vm = view("default");
+        if crouches {
+            let changed = [("crouch", "RightTrigger:Hold")];
+            vm.pad_keys = rows(&changed);
+            vm.pad_presets[0].1 = rows(&changed);
+        }
+        vm.pad_sets = vec![crate::vm::PadSet {
+            id: "classic".into(),
+            name: "Classic".into(),
+            off: vec!["wheel".into()],
+            ..Default::default()
+        }];
+        vm.pad_set = "classic".into();
+        let mut stack = slot_picker("RightTrigger", 1, &vm, &mut assets);
+        let first = picker_rows(&stack, &vm).first().cloned();
+        let sets: Vec<(String, String)> = first_pick(&mut stack, &vm, &mut assets)
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("pad"))
+            .collect();
+        ok &= first == Some(("None".to_string(), !crouches)) && sets == want;
+        seen.push(format!(
+            "Crouch there {crouches}: first row {first:?}, sets {sets:?}"
+        ));
+    }
+    vec![check(
+        "pad_picker_none_keeps_hidden",
+        expect(&seen.join("; "), ok)
+            .map(|()| "None leaves alone an action the mode leaves out".into()),
+    )]
+}
+
 /// The Layout tab's picker asks as the Bindings list does
 /// (`bind_more::ask`): an action with no button picked for the only button
 /// another action has is offered no Swap, and A on Replace, which takes

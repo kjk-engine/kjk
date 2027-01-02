@@ -106,6 +106,10 @@ const PICK_WAIT: f32 = 0.5;
 /// pad's own dead middle) leaves the pointer in the wheel's centre, where
 /// nothing is highlighted.
 pub const STICK_CENTRE: f32 = 0.3;
+/// How far the right stick must move (its whole push is 1) before it takes
+/// the pointer back from a step taken while it was held still. A thumb that
+/// rests on the stick moves it less than this.
+const STICK_MOVED: f32 = 0.15;
 /// How long after Switch leader in the wheel a change of the body played
 /// keeps the wheel open (seconds): the game takes the lead a few frames
 /// later (`Wheel::led`).
@@ -139,6 +143,10 @@ pub struct Wheel {
     anchor: Option<(f32, usize)>,
     /// How long the right stick has rested in its middle (seconds).
     rested: f32,
+    /// Where the right stick was held when a step, or Switch leader, put the
+    /// pointer on an entry. The stick moves the pointer again once it has
+    /// moved from there (`STICK_MOVED`).
+    parked: Option<Vec2>,
     /// How far the mouse wheel turned short of a notch.
     spare: f32,
     /// The uses on their way after the key was let go, and the action bar's
@@ -402,6 +410,7 @@ impl Wheel {
         };
         let angle = angle.to_radians();
         self.pointer = Vec2::new(angle.sin(), angle.cos()) * ring.radius;
+        self.parked = Some(frame.stick);
         self.highlight(Some(at), frame.arcs);
     }
 
@@ -433,7 +442,11 @@ impl Wheel {
             self.by_stick = false;
             self.anchor = None;
         }
-        if frame.stick != Vec2::ZERO {
+        self.parked = (self.parked)
+            .filter(|at| frame.stick != Vec2::ZERO && at.distance(frame.stick) < STICK_MOVED);
+        if self.parked.is_some() {
+            // Held still since a step: the entry stepped to stays.
+        } else if frame.stick != Vec2::ZERO {
             let push = frame.stick.clamp_length_max(1.0);
             self.pointer = if push.length() < STICK_CENTRE {
                 Vec2::ZERO
@@ -523,6 +536,7 @@ impl Wheel {
             let angle = ring.angles[to].to_radians();
             self.pointer = Vec2::new(angle.sin(), angle.cos()) * ring.radius;
             self.by_stick = false;
+            self.parked = Some(frame.stick);
             self.anchor = None;
             self.highlight(Some((self.first + to) % entries), frame.arcs);
         }

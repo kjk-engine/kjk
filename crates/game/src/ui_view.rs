@@ -735,6 +735,17 @@ pub(crate) fn return_to_menu(world: &mut World, notice: Option<String>) {
             ui.stack.open("message", &ui.vm);
         }
     }
+    // The session's controls are gone with it: the menu's pages have those of
+    // the built-in modes, as they do when the game opens there.
+    let menu = world.get_resource::<Ui>().and_then(|ui| {
+        let tsl = ui.vm.session.campaign == Some(vfs::Game::Kotor2);
+        (!ui.combat_modes.is_empty())
+            .then(|| crate::combat_modes::menu_controls(&ui.combat_modes, tsl))
+    });
+    if let Some((inputs, ids)) = menu {
+        world.insert_resource(inputs);
+        world.insert_resource(ids);
+    }
 }
 
 /// The GPU side: the camera, each run's entity and mesh, and the images

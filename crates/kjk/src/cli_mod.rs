@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use fmt_odyssey::ResType;
 use kjk_game::profile::{LoadedProfile, PausedLayer, apply_rule_files};
 use mod_manager::ErrorCode;
-use mod_manager::issues::{count, game_name};
+use mod_manager::issues::{count, game_name, mod_game_name};
 use record::{
     ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle, scan_static_conflicts,
     styles_allowed, validate_patch_offline,
@@ -1242,7 +1242,7 @@ fn check_single_mod(
             "id": manifest.id,
             "name": manifest.name,
             "version": manifest.version,
-            "game": manifest.game.key(),
+            "game": manifest.game_key(),
             "tier": manifest.tier,
             "engine_api": manifest.engine_api,
             "sim_impact": sim_impact,
@@ -1270,7 +1270,7 @@ fn check_single_mod(
         .to_string(),
         OutputFormat::Text => {
             let (id, version) = (&manifest.id, &manifest.version);
-            let what = format!("{id} v{version} ({}, {changes})", game_name(manifest.game));
+            let what = format!("{id} v{version} ({}, {changes})", mod_game_name(&manifest));
             let found = [
                 (rule_changes, "rule change"),
                 (files.patches.len(), "record change"),

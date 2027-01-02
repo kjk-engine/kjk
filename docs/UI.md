@@ -1142,7 +1142,10 @@ Running and checking:
     inside the list's frame with even margins, the
     same on both tabs. Every edit is kept as it is made, in the settings
     at once; nothing waits for a save. Both tabs are one model: Discard
-    changes puts back the bindings and the mouse's settings alike.
+    changes puts back the keyboard's and the mouse's bindings and the
+    mouse's settings alike, and never the controller's. The mouse's settings
+    belong to no mode, so it puts them back after the mode was switched too
+    (the probe `kbm_discard_after_mode`).
     - Default resets the shown tab alone: the keyboard's and mouse's
       bindings on Bindings (`reset` = `keys`), the mouse's two settings on
       Settings (`reset` = `options_mouse`). It is greyed where they are
@@ -1308,7 +1311,7 @@ Running and checking:
     `pad_picker_second_set`. The Bindings list's entry for Second set
     takes no face button either (its slots', which would read "LB+A+A"):
     A, B, X or Y pressed, alone or with LB, binds nothing, and the entry
-    says "Not A, B, X or Y: they use its slots." (probe
+    says "You cannot use A, B, X or Y, because they are slots 5 to 8." (probe
     `pad_second_set_no_face`); a file's face chord for it is not read. Wherever Second set is bound, from either
     tab, each button holding it reads "With LB, keep held: Action bar
     5-8", the face buttons' lines name its chord ("With LB + LT: Action
@@ -1959,11 +1962,11 @@ Running and checking:
     only the actions an answer changes. Swap has the focus, so A, A swaps
     as before: the other action takes the old button of the button bound
     (only that one: its other buttons stay), or, from "+ Add", loses the
-    button ("Jump moves to B. Crouch moves to A."; "Crouch's B becomes
-    A." where Crouch has more buttons). Replace (the same word as the
+    button ("Jump moves to B. Crouch moves to A."; "Crouch moves from B
+    to A." where Crouch has more buttons). Replace (the same word as the
     Layout tab's picker; "Add here too" before) moves the button and the
     other has it no more: on a box chosen it takes that box's place
-    ("Jump's A becomes B. Crouch loses B."), and from "+ Add" the action has
+    ("Jump moves from A to B. Crouch loses B."), and from "+ Add" the action has
     it beside its others ("Jump is added to B. Crouch loses B."). The
     line wraps to two lines at most, the box widening first and then its
     words a little smaller. A box's Replace never meets the cap (it adds
@@ -2777,7 +2780,8 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   pulse), once, the frame it opens, any way it opens, on the pad whose
   button went down last (else every pad, `pad::felt_by`), with Vibration
   on and a pad in play;
-  stepping through it and closing it have none (`pad::wheel_tick`). Probe
+  closing it has none (`pad::wheel_tick`), and a step through it has a
+  lighter one of its own (`pad::WHEEL_STEPPED`, below). Probe
   `the power wheel ticks as it opens`.
 - The power wheel (`game::wheel_view`, `ui::screens::wheel`). Holding
   `Power wheel` (F, RB held on a pad: a click of RB kicks; the pad's hold
@@ -2824,7 +2828,10 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   highlighted entry has no arc, the steps move the highlight round the
   ring, from the top where none is highlighted, and put the pointer on
   the entry stepped to, so that it stays highlighted until the mouse or
-  the stick moves (`Wheel::steer`). Each step that lands on another
+  the stick moves (`Wheel::steer`). A stick that is already held stays out
+  of it until it has moved by 0.15 of its push (`STICK_MOVED`). The steps
+  never leave an arc. They go round its items until the player moves the
+  highlight to another entry with the mouse or the stick. Each step that lands on another
   power ticks the pad that stepped (`pad::WHEEL_STEPPED`: the weak motor
   at 0.075 for 0.02 s, at most one each 60 ms, `WHEEL_STEP_EVERY`, and
   none for a step that changes nothing). X and B step back and on too

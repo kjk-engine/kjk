@@ -284,6 +284,10 @@ A mod that moves characters itself (`kjk_move_tick`) still gets the movement key
 and the left stick there (`forward` and `right`), to steer by. Without that hook
 nobody walks.
 
+A minigame, such as a swoop race or a turret, has all of the game's own controls
+whatever the mode leaves out. The mode leaves them out again when the minigame
+ends.
+
 A combat mode says whether its buttons can do something else while a gun is
 in hand:
 

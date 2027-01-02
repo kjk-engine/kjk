@@ -86,7 +86,8 @@ impl Project {
             version: self.manifest.version.clone(),
             name: self.manifest.name.clone(),
             layer_kind: "mod_folder".to_string(),
-            game: Some(self.manifest.game.key().to_string()),
+            // A mod for both games is added to either game's profile.
+            game: (!self.manifest.any_game).then(|| self.manifest.game.key().to_string()),
             digest: format!("my-mods:{folder}"),
             files: 0,
             bytes: 0,
@@ -136,7 +137,8 @@ pub struct MyMod {
     pub id: String,
     #[serde(serialize_with = "clean_path")]
     pub folder: PathBuf,
-    /// `k1`, `tsl` or `ja`.
+    /// `k1`, `tsl` or `ja`, or `both` for a mod for KOTOR and KOTOR II alike.
+    /// None when kjk cannot read the `mod.toml`.
     pub game: Option<&'static str>,
     /// The mod's version, when it follows the rule for versions
     /// (`record::validate_mod_version`). Another version could be any text.
@@ -188,7 +190,7 @@ pub fn my_mods(paths: &Paths) -> Vec<MyMod> {
                     let shown = Shown::of(&ModSource::Dir(folder.clone()));
                     row.studio = in_studio(&folder, &manifest, &shown);
                     row.starts = starts_of(&manifest, &shown);
-                    row.game = Some(manifest.game.key());
+                    row.game = Some(manifest.game_key());
                     row.picture = Some(trials::cover(paths, &manifest.id)).filter(|p| p.is_file());
                     row.untrusted_metadata = untrusted::metadata([
                         ("name", json!(manifest.name)),

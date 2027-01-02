@@ -24,7 +24,9 @@
 //! next frame, is the same press arriving again, and is dropped. A player
 //! cannot press one action on two devices that quickly on purpose. Presses
 //! from one device are never dropped, so a fast double tap on one device
-//! still counts twice.
+//! still counts twice. A controller's button that has a tap and a hold acts
+//! only as it is let go or has been held. Such a press is compared with the
+//! other device's by when its button went down (`Echoes::fresh_after`).
 
 use bevy::input::gamepad::{
     GamepadAxisChangedEvent, GamepadButtonChangedEvent, GamepadButtonStateChangedEvent,
@@ -120,17 +122,16 @@ pub enum Source {
     Pad(Entity),
 }
 
-/// The presses of the last `ECHO_SECONDS` and the frame before, by what
-/// they pressed (a menu move, a game action), for telling a press from its
-/// echo (`fresh`).
+/// The last press of each thing pressed (a menu move, a game action), for
+/// telling a press from its echo (`fresh`).
 #[derive(Debug)]
 pub struct Echoes<K> {
     /// Seconds since the first frame (`tick`).
     clock: f32,
     /// Frames since the first (`tick`).
     frame: u64,
-    /// Each recent press: what it pressed, its device, and its second and
-    /// frame.
+    /// The last press of each: what it pressed, its device, and the second
+    /// and frame it acted.
     recent: Vec<(K, Source, f32, u64)>,
     logged: u32,
 }
@@ -147,27 +148,35 @@ impl<K> Default for Echoes<K> {
 }
 
 impl<K: Copy + PartialEq + std::fmt::Debug> Echoes<K> {
-    /// A new frame, `dt` seconds after the last. A press made in the frame
-    /// before is kept. An older press is kept while it is younger than
-    /// `ECHO_SECONDS` and `ECHO_FRAMES`.
+    /// A new frame, `dt` seconds after the last.
     pub fn tick(&mut self, dt: f32) {
         self.clock += dt;
         self.frame += 1;
-        let (clock, frame) = (self.clock, self.frame);
-        self.recent.retain(|(_, _, at, seen)| {
-            let frames = frame - seen;
-            frames <= 1 || (clock - at < ECHO_SECONDS && frames <= ECHO_FRAMES)
-        });
     }
 
     /// Whether this press of `what` from `source` is a new press. It is not
-    /// when a different device pressed `what` within the echo window: that
-    /// is the same press heard again, and it is dropped.
+    /// when a different device pressed `what` within the echo window (the
+    /// frame before, or `ECHO_SECONDS` and `ECHO_FRAMES`): that is the same
+    /// press heard again, and it is dropped.
     pub fn fresh(&mut self, what: K, source: Source) -> bool {
+        self.fresh_after(what, source, 0.0)
+    }
+
+    /// `fresh`, for a press that acts now and whose button went down `ago`
+    /// seconds ago. It is also an echo when the different device's press acted
+    /// within `ECHO_SECONDS` of the button going down.
+    pub fn fresh_after(&mut self, what: K, source: Source, ago: f32) -> bool {
+        let (clock, frame) = (self.clock, self.frame);
         let first = self
             .recent
             .iter()
-            .find(|(seen, ..)| *seen == what)
+            .find(|(seen, _, at, acted)| {
+                let (since, frames) = (clock - at, frame - acted);
+                *seen == what
+                    && (frames <= 1
+                        || (since < ECHO_SECONDS && frames <= ECHO_FRAMES)
+                        || (ago > 0.0 && (since - ago).abs() < ECHO_SECONDS))
+            })
             .map(|(_, from, ..)| *from);
         match first {
             Some(from) if from != source => {

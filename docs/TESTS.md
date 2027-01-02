@@ -257,6 +257,26 @@ time. A compiled script, a changed compiled script, a script source and a
 compiled script in `override/` each change the profile's simulation digest,
 because the game compiles a mod's sources itself. A script's debug notes
 (`*.ndb`) and a commit in the mod's `.git/` folder leave it the same.
+Three tests of controller presets and combat modes in `studio_sdk_core` were
+proposed on 2027-01-02 for pull request 1185, and they await approval. None
+of them needs a game install.
+`a_controls_preset_folder_counts_what_it_packs` checks the simulation impact
+of a mod with nothing but controller presets. A `README.md`, a `.gitignore`,
+a file in `.git/` and an earlier package in `dist/` leave the mod client-only.
+A table in `override/` makes it a mod that changes the simulation.
+`an_inputs_gun_buttons_need_guns` reads the `mod.toml` of a combat mode with
+an input that has `default_gamepad_guns`. It is refused without `guns` and
+with `guns = false`, and accepted with `guns = true`.
+`a_mod_for_both_games_has_presets_alone` reads `mod.toml` files with
+`game = "both"`. One with `[presentation]`, `[[provides]]`, `[streaming]` or
+`[mod].overrides` is refused, and the same file with `game = "k1"` is
+accepted. One with nothing but presets is accepted, also with `[requires]` or
+`[order]`.
+`a_mod_for_both_games_in_my_mods_goes_into_either_profile` in
+`mod_manager_m5_tools` was proposed on 2027-01-02 for the same pull request
+and awaits approval. It adds a mod with `game = "both"` from My mods to a
+KOTOR profile and to a KOTOR II profile. The list of My mods has `both` as
+its game, and the README that kjk writes for it names both games.
 The 267 tests of the mod manager were proposed on 2026-12-23 and approved on
 2026-12-24. They are in the 17 files `mod_manager_*.rs` in
 `crates/approved_tests/tests/suite`, and each file says at its top what its

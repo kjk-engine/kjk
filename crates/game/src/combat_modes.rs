@@ -1749,6 +1749,21 @@ pub fn builtin_pad_sets(
     )
 }
 
+/// The controls of the built-in combat `modes` and those modes' ids, for the
+/// main menu: with no session, its pages of controls have each mode's set
+/// (`pad_sets`). `tsl` says that the menu shows KOTOR 2.
+pub(crate) fn menu_controls(
+    modes: &sim::CombatModeRegistry,
+    tsl: bool,
+) -> (crate::settings::ActiveModInputs, CombatModeIds) {
+    let mut inputs = session::mod_hooks::ModInputs::default();
+    inputs.merge_combat_modes(modes, tsl);
+    (
+        crate::settings::ActiveModInputs(inputs),
+        CombatModeIds::of(None, modes),
+    )
+}
+
 /// Reads which switchable and built-in modes are active and publishes them on
 /// the UI data bus, in `ActiveCombatModes` and in `ActiveModeCapabilities`.
 /// The bus says whether an active mode provides KOTOR's HUD and KOTOR's
@@ -3371,6 +3386,7 @@ pub fn control_set_probes() -> sim::probe::Checks {
         ("mod.toml [controls] rules", control_section_rules()),
         ("controller menu sets", pad_sets_made()),
         ("a mode's controls from scratch", from_scratch()),
+        ("the main menu has each mode's controls", menu_sets()),
         (
             "a mod's presets for the game's own modes",
             crate::control_share::probe(),
@@ -3636,6 +3652,51 @@ fn control_section_rules() -> Result<String, String> {
         other => return Err(format!("a set with no inputs: {other:?}")),
     }
     Ok("read under 0.5 with \"all\", a list or nothing left out; refused under 0.4, with no or a bad name, a bad leaves_out, an unknown key, or no inputs".into())
+}
+
+/// With no session, the main menu's pages of controls have a built-in mode's
+/// set, and the Combat Mode setting's is the one in force.
+#[cfg(feature = "probes")]
+fn menu_sets() -> Result<String, String> {
+    const MODE: &str = "probe.classic";
+    let mut builder = sim::CombatModeRegistry::builder();
+    let mut mode = sim::hooks::ModeDescription::new(MODE, "1.0.0");
+    mode.caps = ModeCaps::KOTOR_CONTROLS;
+    builder
+        .register_builtin(0xFF00, mode)
+        .map_err(|key| format!("{key:?} is registered twice"))?;
+    let (inputs, ids) = menu_controls(&builder.build(), false);
+    let mut vm = ui::vm::ViewModel::default();
+    vm.settings.insert(
+        ui::screens::combat_options::COMBAT_MODE_KEY.to_string(),
+        MODE.to_string(),
+    );
+    vm.combat.modes = vec![ui::vm::CombatModeView {
+        mod_id: MODE.to_string(),
+        title: "Classic".to_string(),
+        ..Default::default()
+    }];
+    let mut app = App::new();
+    app.insert_resource(inputs)
+        .insert_resource(ids)
+        .init_resource::<ActiveCombatModes>()
+        .init_resource::<ActiveModeCapabilities>()
+        .insert_resource(Ui::new(
+            ui::screen::Stack::new(ui::screens::open),
+            None,
+            vm,
+            true,
+        ))
+        .add_systems(Update, publish_modes);
+    app.update();
+    let vm = &app.world().resource::<Ui>().vm;
+    let sets: Vec<&str> = vm.pad_sets.iter().map(|set| set.id.as_str()).collect();
+    let shown = format!("sets {sets:?}, in force {:?}", vm.pad_set);
+    if sets == [PAD_SET_JA, MODE] && vm.pad_set == MODE {
+        Ok(shown)
+    } else {
+        Err(shown)
+    }
 }
 
 /// A combat mode whose controls start from scratch (`leaves_out = "all"`) has in

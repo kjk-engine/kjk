@@ -1117,9 +1117,9 @@ for a player who joined a player's own conversation), and
 its key (key mapping "Leave a
 conversation", L by default, which is saber style's default too: it
 leaves only in a conversation); on the host's screen, while a guest asks
-it in, the request card (key mappings "Accept a join request" and "End
-a join request", Y and N by default, which are also the ready and follow
-keys: they answer only while the card is up and nothing keeps it
+it in, the request card (key mappings "Accept a join request" and
+"Decline a join request", Y and N by default, which are also the ready and
+follow keys: they answer only while the card is up and nothing keeps it
 waiting, the card saying what; Y lets the first in, N ends that
 conversation; on a controller, their own chords, LB with Select and LB with
 Start by default, which win over Ready and Quick save there only while

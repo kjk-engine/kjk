@@ -1314,6 +1314,16 @@ impl ModManifest {
         self.game == game || (self.any_game && matches!(game, Game::Kotor1 | Game::Kotor2))
     }
 
+    /// The mod's `[mod].game` as its `mod.toml` has it: a game's key, or
+    /// `BOTH_GAMES`.
+    pub fn game_key(&self) -> &'static str {
+        if self.any_game {
+            BOTH_GAMES
+        } else {
+            self.game.key()
+        }
+    }
+
     /// What `kjk mod check` asks the maker of a mod with controls of its own
     /// (`[controls]`) that does not say: whether they build on the game's
     /// (`LeavesOut`), and whether a combat mode's differ with a gun
@@ -2307,12 +2317,19 @@ impl ModManifest {
         }
 
         // Only presets mean the same in both games: a file, a rule or an input is
-        // one game's.
+        // one game's. Beside the presets there is room only for the sections
+        // that say what the mod is, what it needs and where it loads.
+        let sections_alone = doc.iter().all(|(key, _)| {
+            matches!(
+                key,
+                "mod" | "controls" | "capabilities" | "requires" | "optional_requires" | "order"
+            )
+        });
         let presets_alone = controls.as_ref().is_some_and(|own| own.set.is_empty())
             && capabilities == ModCapabilities::default()
-            && inputs.is_empty()
-            && settings.is_empty()
-            && sim.is_none();
+            && replaces.is_empty()
+            && overrides.is_empty()
+            && sections_alone;
         if any_game && !presets_alone {
             return Err(format!(
                 "mod.toml `[mod].game = \"{BOTH_GAMES}\"` is for a mod with nothing but `[[controls.presets]]` that each have a `mode`; any other mod is for one game"

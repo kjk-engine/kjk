@@ -1259,6 +1259,19 @@ pub(super) fn file_checks() -> sim::probe::Checks {
         ("camera_defaults", camera_defaults()),
         ("edit_shows_custom_page", edit_shows_custom_page()),
         ("custom_never_lost", custom_never_lost()),
+        ("custom_saved_beside_kept", custom_saved_beside_kept()),
+        ("custom_kept_through_resend", custom_kept_through_resend()),
+        ("base_kept_without_its_mod", base_kept_without_its_mod()),
+        ("mode_default_on_several_buttons", mode_default_matches()),
+        (
+            "old_controls_follow_their_modifier",
+            old_modifier_followed(),
+        ),
+        ("sets_rebuilt_reach_play", sets_rebuilt_reach_play()),
+        ("keys_follow_the_modes_defaults", keys_follow_defaults()),
+        ("walking_keys_win", walking_keys_win()),
+        ("minigame_has_every_control", minigame_has_all()),
+        ("mods_rows_stay_shown", mods_rows_stay()),
         ("new presets count up as they are saved", presets_count_up()),
         (
             "controller bindings kept per set of controls",
@@ -1345,6 +1358,481 @@ fn custom_never_lost() -> Result<String, String> {
         format!(
             "edited on LT Block's page {on_page:?}, saved Jump on {saved:?}; deleted, {now:?} in use, Jump saved on {rescued:?}, kept {kept:?}"
         ),
+    )
+}
+
+/// Custom bindings in use beside others kept aside, as the saved preset in use
+/// deleted leaves them, with an edit on LT Block's page answered by Save as new
+/// preset: both are saved, and the edit is made. With one slot left, which the
+/// older ones take, those in use stay kept and the edit is refused.
+fn custom_saved_beside_kept() -> Result<String, String> {
+    use ui::screens::key_mapping::{PAD_PRESET_DELETE, PAD_YOURS_SAVE, custom_name};
+    let lt_block = PAD_PRESETS[1].0;
+    let mut start = Settings::defaults();
+    start.apply("pad.crouch", "none");
+    start.apply(PAD_PRESET_SAVE, "custom_1");
+    start.apply(PAD_PRESET, "default");
+    start.apply("pad.jump", "North");
+    start.apply(PAD_PRESET, "custom_1");
+    start.apply(PAD_PRESET_DELETE, "custom_1");
+    let answer = |settings: &mut Settings, slot: usize| {
+        settings.apply(PAD_PRESET, lt_block);
+        settings.apply(PAD_YOURS_SAVE, &custom_name(slot));
+        settings.apply("pad.kick", "DPadUp");
+    };
+    let saved = |settings: &Settings, name: &str, value: &str| {
+        (1..=PAD_CUSTOM_MAX).any(|slot| settings.value(&custom_key(slot, name)) == Some(value))
+    };
+    let mut both = start.clone();
+    answer(&mut both, 1);
+    let room = (
+        saved(&both, "pad.jump", "North"),
+        saved(&both, "pad.crouch", "none"),
+        both.value("pad.kick") == Some("DPadUp"),
+        both.pad_saved().0.map(|(_, _, preset)| preset),
+    );
+    let mut full = start;
+    for slot in 1..PAD_CUSTOM_MAX {
+        full.values
+            .insert(custom_key(slot, PAD_MODIFIER), "LeftTrigger".into());
+    }
+    answer(&mut full, PAD_CUSTOM_MAX);
+    let refused = (
+        saved(&full, "pad.jump", "North"),
+        full.yours_kept() && full.value(&yours_key("pad.crouch")) == Some("none"),
+        full.value("pad.kick") != Some("DPadUp"),
+    );
+    // The next change is made again.
+    full.apply(PAD_SNAPSHOT, "");
+    full.apply("pad.kick", "DPadUp");
+    let after = full.value("pad.kick") == Some("DPadUp");
+    check(
+        room == (true, true, true, Some("custom_2".to_string()))
+            && refused == (true, true, true)
+            && after,
+        format!("with room {room:?}; with one slot {refused:?}, then edited {after}"),
+    )
+}
+
+/// A controller binding sent again as it is, as Discard changes on Mouse and
+/// Keyboard sends them, leaves the Custom bindings kept aside. One changed
+/// replaces them.
+fn custom_kept_through_resend() -> Result<String, String> {
+    use ui::screens::key_mapping::PAD_PRESET_DELETE;
+    let mut settings = Settings::defaults();
+    settings.apply("pad.crouch", "none");
+    settings.apply(PAD_PRESET_SAVE, "custom_1");
+    settings.apply(PAD_PRESET, "default");
+    settings.apply("pad.jump", "North");
+    settings.apply(PAD_PRESET, "custom_1");
+    settings.apply(PAD_PRESET_DELETE, "custom_1");
+    let before = settings.yours_kept();
+    for (name, value) in settings.pad_bindings() {
+        settings.apply(&name, &value);
+    }
+    let resent = settings.yours_kept();
+    settings.apply("pad.kick", "DPadUp");
+    let edited = settings.yours_kept();
+    check(
+        (before, resent, edited) == (true, true, false),
+        format!("kept {before}, sent again {resent}, after an edit {edited}"),
+    )
+}
+
+/// The preset a mod adds to Jedi Academy's controls stays the one the Custom
+/// bindings come from while its mod is not read, as at the main menu: through
+/// the display's reset, the controller menu opening, a slider, an edit, and the
+/// bindings kept aside and put back.
+fn base_kept_without_its_mod() -> Result<String, String> {
+    use ui::screens::key_mapping::PAD_YOURS;
+    let ja = || ui::vm::PadSet {
+        id: crate::combat_modes::PAD_SET_JA.into(),
+        binds: true,
+        ..Default::default()
+    };
+    let with = [ui::vm::PadSet {
+        presets: vec![ui::vm::SetPreset {
+            title: "Lefty".into(),
+            binds: vec![("jump".into(), "North".into())],
+            ..Default::default()
+        }],
+        ..ja()
+    }];
+    let mut settings = Settings::defaults();
+    settings.note_pad_sets(&with);
+    settings.apply(PAD_PRESET, "set_1");
+    settings.apply("pad.crouch", "none");
+    let first = settings.pad_base_name();
+    settings.note_pad_sets(&[ja()]);
+    let mut wrong = Vec::new();
+    for (key, value) in [
+        ("reset", "display"),
+        (PAD_SNAPSHOT, ""),
+        ("pad.deadzone", "20"),
+        ("pad.kick", "none"),
+        (PAD_PRESET, "default"),
+        (PAD_PRESET, PAD_YOURS),
+    ] {
+        settings.apply(key, value);
+        let mut back = settings.clone();
+        back.note_pad_sets(&with);
+        let base = if value == "default" {
+            back.yours_base().unwrap_or_else(String::new)
+        } else {
+            back.pad_base_name()
+        };
+        if base != "set_1" {
+            wrong.push(format!("{key} {value}: {base:?}"));
+        }
+    }
+    check(
+        first == "set_1" && wrong.is_empty(),
+        format!("first {first:?}; lost by {wrong:?}"),
+    )
+}
+
+/// A combat mode's default on several buttons, and one that replaces a default
+/// on several (Next power's), are its Default's and LT Block's: each applied is
+/// the preset in use, and no Custom bindings are kept for it.
+fn mode_default_matches() -> Result<String, String> {
+    let set = ui::vm::PadSet {
+        id: "wing".into(),
+        binds: true,
+        defaults: vec![
+            ("jump".into(), "South,RightThumb:Hold".into()),
+            ("next_power".into(), "LB+North".into()),
+        ],
+        ..Default::default()
+    };
+    let mut settings = Settings::defaults();
+    settings.note_pad_sets(&[set]);
+    settings.apply(PAD_LIVE, "wing");
+    let mut named = vec![settings.pad_preset_name()];
+    for (preset, _) in PAD_PRESETS {
+        settings.apply(PAD_PRESET, preset);
+        named.push(settings.pad_preset_name());
+    }
+    let jumps = settings.pads().chords(Action::Jump).len();
+    check(
+        named == ["default", "default", "lt_block"] && !settings.yours_kept() && jumps == 2,
+        format!(
+            "named {named:?}, Custom bindings kept {}, Jump on {jumps} buttons",
+            settings.yours_kept()
+        ),
+    )
+}
+
+/// Old Controls of a player who had the chord modifier on LT: Second set is on
+/// LT with RB, so that LB held leaves RB to the power wheel, or on no button
+/// where they had another action there.
+fn old_modifier_followed() -> Result<String, String> {
+    use bevy::input::gamepad::GamepadButton::{LeftTrigger, LeftTrigger2, RightTrigger};
+    let on_lt = crate::pad::Chord {
+        modifier: Some(LeftTrigger2),
+        button: RightTrigger,
+        held: false,
+    };
+    let taken_by = on_lt.name();
+    let moved = [
+        ("keys.layout", "15"),
+        ("pad.modifier", "LeftTrigger2"),
+        ("pad.block", "LeftTrigger2"),
+        ("pad.aim", "LeftTrigger"),
+        ("pad.alt_attack", "LeftTrigger"),
+    ];
+    let kept = |name: &str, more: &[(&str, &str)]| {
+        let file: Vec<(&str, &str)> = moved.iter().chain(more).copied().collect();
+        old_controls_of(&loaded(name, &file).0).pads()
+    };
+    let free = kept("old-modifier", &[]);
+    let taken = kept("old-modifier-taken", &[("pad.map", &taken_by)]);
+    let with_lb = (ACTIONS.iter()).any(|(action, ..)| {
+        (free.chords(*action).iter())
+            .any(|chord| chord.modifier == Some(LeftTrigger) && chord.button == RightTrigger)
+    });
+    let (own, theirs) = (
+        free.chord(Action::SecondSet),
+        taken.chord(Action::SecondSet),
+    );
+    check(
+        own == Some(crate::pad::Chord {
+            held: true,
+            ..on_lt
+        }) && !with_lb
+            && theirs.is_none()
+            && taken.chord(Action::Map) == Some(on_lt),
+        format!("Second set {own:?}, LB with RB bound {with_lb}; with Map there {theirs:?}"),
+    )
+}
+
+/// The sets of controls published again, as a session starts, reach play the
+/// same frame: a mode's own button on the bumper, moved with the chord modifier,
+/// is where the menu has it. An empty list, between two sessions, changes none.
+fn sets_rebuilt_reach_play() -> Result<String, String> {
+    use session::mod_hooks::{ModInputs, ResolvedModInput, ResolvedModInputKind};
+    const GO: &str = "modpad.wing.go";
+    let inputs = ActiveModInputs(ModInputs {
+        entries: vec![ResolvedModInput {
+            mod_id: "wing".into(),
+            mod_name: "wing".into(),
+            mod_index: 0,
+            input_id: "go".into(),
+            setting_key: "modkey.wing.go".into(),
+            name: "Go".into(),
+            default_key: None,
+            default_gamepad: Some("LT".into()),
+            default_gamepad_guns: None,
+            kind: ResolvedModInputKind::Held { bit: 0 },
+        }],
+        ..Default::default()
+    });
+    let set = ui::vm::PadSet {
+        id: "wing".into(),
+        binds: true,
+        mods: vec!["wing".into()],
+        own: vec![(GO.into(), "LeftTrigger2".into())],
+        stops: vec!["jump".into()],
+        ..Default::default()
+    };
+    let mut settings = Settings::defaults();
+    settings.note_pad_sets(std::slice::from_ref(&set));
+    settings.apply(PAD_LIVE, "wing");
+    settings.apply(PAD_MODIFIER, "LeftTrigger2");
+    let wanted = settings.mod_pads(&inputs.0).chords(0);
+    settings.pad_sets.clear();
+    let stale = settings.mod_pads(&inputs.0).chords(0);
+    let mut app = App::new();
+    app.insert_resource(settings.played_keys())
+        .insert_resource(settings.played_pads())
+        .insert_resource(settings.mod_keys(&inputs.0))
+        .insert_resource(settings.mod_pads(&inputs.0))
+        .insert_resource(settings)
+        .insert_resource(inputs)
+        .insert_resource(Ui::new(
+            ui::screen::Stack::new(ui::screens::open),
+            None,
+            ui::vm::ViewModel {
+                pad_sets: vec![set],
+                ..Default::default()
+            },
+            true,
+        ))
+        .add_systems(Update, note_pad_sets);
+    app.update();
+    let chords = |app: &App| app.world().resource::<ModPadMap>().chords(0);
+    let jumps = |app: &App| {
+        let world = app.world();
+        (world.resource::<crate::pad::PadMap>().chord(Action::Jump)).is_some()
+            || world.resource::<KeyMap>().binding(Action::Jump).is_some()
+    };
+    let now = (chords(&app), jumps(&app));
+    app.world_mut().resource_mut::<Ui>().vm.pad_sets = Vec::new();
+    app.update();
+    let between = (chords(&app), jumps(&app));
+    check(
+        stale != wanted && now == (wanted.clone(), false) && between == now,
+        format!("wanted {wanted:?}, stale {stale:?}, now {now:?}, with none published {between:?}"),
+    )
+}
+
+/// A mode whose own keys change, as Classic's with the Controls option: Use and
+/// Solo mode move from its old defaults to its new ones, in use and kept aside,
+/// and back. A key the player chose stays.
+fn keys_follow_defaults() -> Result<String, String> {
+    let set = |keys: &[(&str, &str)]| {
+        [ui::vm::PadSet {
+            id: "wing".into(),
+            binds: true,
+            keys: ui::vm::KeySet {
+                defaults: (keys.iter())
+                    .map(|(action, key)| (action.to_string(), key.to_string()))
+                    .collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        }]
+    };
+    let own = set(&[("use", UNBOUND), ("solo", "KeyV")]);
+    let plain = set(&[]);
+    let keys = |settings: &Settings| {
+        ["use", "solo", "map"].map(|name| settings.value(&format!("key.{name}")).map(String::from))
+    };
+    let usual = Settings::defaults();
+    let mut start = Settings::defaults();
+    start.note_pad_sets(&own);
+    start.apply(PAD_LIVE, "wing");
+    start.apply("key.map", "KeyN");
+    let original = keys(&start);
+    let mut wrong = Vec::new();
+    for aside in [false, true] {
+        let mut settings = start.clone();
+        for (sets, solo) in [(&plain, usual.value("key.solo")), (&own, Some("KeyV"))] {
+            if aside {
+                settings.apply(PAD_LIVE, crate::combat_modes::PAD_SET_JA);
+            }
+            settings.note_pad_sets(sets);
+            settings.apply(PAD_LIVE, "wing");
+            let used = if solo == Some("KeyV") {
+                Some(UNBOUND)
+            } else {
+                usual.value("key.use")
+            };
+            let now = keys(&settings);
+            if now != [used, solo, Some("KeyN")].map(|key| key.map(String::from)) {
+                wrong.push(format!("kept aside {aside}: {now:?}"));
+            }
+        }
+    }
+    let mut chosen = start.clone();
+    chosen.apply("key.solo", "KeyJ");
+    // Use's key is another's now, so Use takes none.
+    chosen.apply("key.map", usual.value("key.use").unwrap_or(""));
+    chosen.note_pad_sets(&plain);
+    let chosen = keys(&chosen);
+    check(
+        wrong.is_empty()
+            && original[0].as_deref() == Some(UNBOUND)
+            && chosen[0].as_deref() == Some(UNBOUND)
+            && chosen[1].as_deref() == Some("KeyJ"),
+        format!("at first {original:?}, wrong {wrong:?}; chosen {chosen:?}"),
+    )
+}
+
+/// A mode's input by default on an arrow key has no key where the player walks
+/// with that arrow, in play and in the list. It has it otherwise, or where the
+/// player puts it there.
+fn walking_keys_win() -> Result<String, String> {
+    use session::mod_hooks::{ModInputs, ResolvedModInput, ResolvedModInputKind};
+    let inputs = ModInputs {
+        entries: ["ArrowUp", "ArrowDown"]
+            .map(|key| ResolvedModInput {
+                mod_id: "wing".into(),
+                mod_name: "wing".into(),
+                mod_index: 0,
+                input_id: key.into(),
+                setting_key: format!("modkey.wing.{key}"),
+                name: key.into(),
+                default_key: Some(key.into()),
+                default_gamepad: None,
+                default_gamepad_guns: None,
+                kind: ResolvedModInputKind::Held { bit: 0 },
+            })
+            .to_vec(),
+        ..Default::default()
+    };
+    let set = ui::vm::PadSet {
+        id: "wing".into(),
+        binds: true,
+        mods: vec!["wing".into()],
+        ..Default::default()
+    };
+    let keys = |settings: &Settings| -> Vec<(bool, bool)> {
+        (settings.mod_keys(&inputs).entries.iter())
+            .map(|(entry, binding)| {
+                let listed = (settings.rows_with_mods(&inputs).iter())
+                    .any(|row| row.action == entry.setting_key && !row.key.is_empty());
+                (binding.is_some(), listed)
+            })
+            .collect()
+    };
+    let (has, none) = ((true, true), (false, false));
+    let mut settings = Settings::defaults();
+    settings.note_pad_sets(&[set]);
+    settings.apply("key.forward", "ArrowUp");
+    let elsewhere = keys(&settings);
+    settings.apply(PAD_LIVE, "wing");
+    let usual = keys(&settings);
+    settings.apply("key.forward", "ArrowUp");
+    let walking = keys(&settings);
+    settings.apply("modkey.wing.ArrowUp", "ArrowUp");
+    let chosen = keys(&settings);
+    check(
+        elsewhere == [has, has]
+            && usual == [has, has]
+            && walking == [none, has]
+            && chosen == [has, has],
+        format!(
+            "in another mode {elsewhere:?}, by default {usual:?}, walking on the up arrow {walking:?}, chosen {chosen:?}"
+        ),
+    )
+}
+
+/// A minigame has every one of the game's own controls and the left stick,
+/// though the mode in use leaves them out, and after it the mode does again.
+fn minigame_has_all() -> Result<String, String> {
+    let mut settings = Settings::defaults();
+    settings.note_pad_sets(&[ui::vm::PadSet {
+        id: "wing".into(),
+        binds: true,
+        stops: (ACTIONS.iter())
+            .map(|(_, name, ..)| name.to_string())
+            .collect(),
+        still: true,
+        ..Default::default()
+    }]);
+    settings.apply(PAD_LIVE, "wing");
+    let plays = |settings: &Settings| {
+        let (keys, pads) = (settings.played_keys(), settings.played_pads());
+        (
+            [Action::Forward, Action::Attack, Action::Jump]
+                .iter()
+                .all(|action| keys.binding(*action).is_some()),
+            [Action::Attack, Action::Jump]
+                .iter()
+                .all(|action| pads.chord(*action).is_some()),
+            pads.still,
+        )
+    };
+    let before = plays(&settings);
+    settings.minigame = true;
+    let during = plays(&settings);
+    settings.minigame = false;
+    let after = plays(&settings);
+    let out = (false, false, true);
+    check(
+        before == out && during == (true, true, false) && after == out,
+        format!("keys, buttons, stick still: {before:?}, in a minigame {during:?}, then {after:?}"),
+    )
+}
+
+/// The camera zoomed, or Alt+Enter, brings the settings' values up to date
+/// (`Settings::shown`) and leaves a mod's controls in the lists of bindings.
+fn mods_rows_stay() -> Result<String, String> {
+    use session::mod_hooks::{ModInputs, ResolvedModInput, ResolvedModInputKind};
+    let inputs = ModInputs {
+        entries: vec![ResolvedModInput {
+            mod_id: "horn".into(),
+            mod_name: "Horn".into(),
+            mod_index: u16::MAX,
+            input_id: "go".into(),
+            setting_key: "modkey.horn.go".into(),
+            name: "Go".into(),
+            default_key: Some("KeyO".into()),
+            default_gamepad: Some("LB+Y".into()),
+            default_gamepad_guns: None,
+            kind: ResolvedModInputKind::Held { bit: 0 },
+        }],
+        ..Default::default()
+    };
+    let mut settings = Settings::defaults();
+    let stack = ui::screen::Stack::new(ui::screens::open);
+    let mut ui = Ui::new(stack, None, ui::vm::ViewModel::default(), true);
+    settings.shown_with_mods(&mut ui, &inputs);
+    let rows = |ui: &Ui| {
+        let has = |rows: &[KeyRow], key: &str| rows.iter().any(|row| row.action == key);
+        (
+            has(&ui.vm.keys, "modkey.horn.go"),
+            has(&ui.vm.pad_keys, "modpad.horn.go"),
+        )
+    };
+    let before = rows(&ui);
+    settings.apply("display.mode", "borderless");
+    settings.shown(&mut ui);
+    let after = rows(&ui);
+    let mode = ui.vm.settings.get("display.mode").map(String::as_str);
+    check(
+        before == (true, true) && after == before && mode == Some("borderless"),
+        format!("rows before {before:?}, after {after:?}, the window's mode shown {mode:?}"),
     )
 }
 

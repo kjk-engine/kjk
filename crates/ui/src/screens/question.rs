@@ -447,9 +447,14 @@ impl Screen for Question {
         }
     }
 
-    /// The result line follows the focus once it moves.
+    /// The result line follows the focus once it moves. A hold of the dimmed
+    /// answer ends as the focus leaves it.
     fn focused(&mut self, tag: &str, _: &ViewModel) {
         if let Some(result) = self.result_mut() {
+            if tag != OTHER {
+                result.held = None;
+                result.pressed = false;
+            }
             result.focus = Some(tag.to_string());
             result.hover = None;
         }

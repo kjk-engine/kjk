@@ -7,19 +7,19 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use image::GenericImageView as _;
-use kjk::mod_making::{Found, NewWish, new_mod};
+use kjk::mod_making::{Found, NewWish, init_mod, new_mod};
 use kjk::mod_pictures;
 use kjk::mod_preview::PreviewAnswer;
 use kjk::mod_scene::{Picture, Shown};
 use kjk::mod_templates::{ModTemplate, TemplateKind};
 use kjk::mod_tools::Tools;
 use mod_manager::making::{Call, Image, Made, Maker, Making, PICTURE_BYTES};
-use mod_manager::{Caller, Error, Service, mcp, pictures, projects, serve, trials};
+use mod_manager::{Caller, Error, Service, mcp, pictures, projects, serve, store, trials};
 use record::ModManifest;
 use serde_json::{Value, json};
 use vfs::Game;
 
-use crate::mod_manager_m1::{Kjk, Temp, kjk, write_files};
+use crate::mod_manager_m1::{Kjk, Temp, add, kjk, write_files};
 use crate::mod_manager_m2::{Mcp, serve_with, set_access};
 use crate::mod_manager_m5_models::{mod_toml, png};
 use crate::mod_manager_m5_templates::who;
@@ -507,6 +507,34 @@ fn the_pictures_of_an_answer_are_small() {
     let many = pictures("many.png", &png(10, 10, 255), pictures::MOST + 5);
     let many = mod_pictures::for_answer(&many).expect("small pictures");
     assert_eq!(many.len(), pictures::MOST);
+}
+
+/// A mod of controller presets for KOTOR and KOTOR II (`game = "both"`) that
+/// is in My mods goes into the profile of either game. The list of My mods and
+/// the README that kjk writes say that it is for both.
+#[test]
+fn a_mod_for_both_games_in_my_mods_goes_into_either_profile() {
+    let kjk = kjk("tools-both");
+    store::ensure_defaults(kjk.paths(), &[Game::Kotor1]).expect("makes the KOTOR profile");
+    let text = "[mod]\nid = \"zeds-controls\"\nname = \"Zed's controls\"\nversion = \"1.0.0\"\ngame = \"both\"\nengine_api = \"0.5\"\n\n[[controls.presets]]\nname = \"Zed\"\nabout = \"Jump on LS.\"\nmode = \"jedi_academy\"\ngamepad = { jump = \"LS\" }\n";
+    let folder = kjk.paths().projects.join("zeds-controls");
+    write_files(&folder, &[("mod.toml", text.as_bytes())]);
+    for (game, slug) in [("k1", "default-k1"), ("tsl", "default-tsl")] {
+        let mut request = kjk.request(vec![add(&folder)]);
+        request.target.game = Some(game.into());
+        kjk.apply(request)
+            .unwrap_or_else(|error| panic!("{game}: {error:?}"));
+        let profile = store::read_profile(kjk.paths(), slug).expect("reads the profile");
+        let has = (profile.layers.iter()).any(|layer| layer.name == "zeds-controls");
+        assert!(has, "{game}");
+    }
+    assert_eq!(my_mods(&kjk)[0]["game"], "both");
+    init_mod(&kjk.service, &folder, false, &who("You", Caller::Person)).expect("adds the files");
+    let readme = fs::read_to_string(folder.join("README.md")).expect("reads the README");
+    assert!(
+        readme.contains("This is a mod for KOTOR and KOTOR II."),
+        "{readme}"
+    );
 }
 
 fn my_mods(kjk: &Kjk) -> Vec<Value> {

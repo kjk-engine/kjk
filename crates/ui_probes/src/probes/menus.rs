@@ -53,7 +53,7 @@ pub(super) fn keys(keys: &[Key]) -> UiInput {
     }
 }
 
-fn main_menu() -> Gui {
+pub(super) fn main_menu() -> Gui {
     root(
         800,
         600,
@@ -9338,8 +9338,8 @@ pub(super) fn key_modifier_unbound() -> Vec<Check> {
 /// on leaving:
 /// - With nothing changed, or with a change, Back (a pad's B, Escape) or
 ///   the Back button closes the page at once and sets nothing.
-/// - Discard changes puts every binding back at once, the chord modifier
-///   first, with no question, and the page stays.
+/// - Discard changes puts the keyboard's bindings back at once, with no
+///   question, and the page stays. It sends none of the controller's.
 pub(super) fn key_discard() -> Vec<Check> {
     use crate::vm::KeyRow;
     let mut assets = Fake::new();
@@ -9370,11 +9370,7 @@ pub(super) fn key_discard() -> Vec<Check> {
         ..ViewModel::default()
     };
     let top = |page: &Stack| page.top().map(|id| id.0);
-    let put_back = vec![
-        Intent::Setting("pad.modifier".into(), "LeftTrigger".into()),
-        Intent::Setting("key.jump".into(), "Space".into()),
-        Intent::Setting("pad.jump".into(), "South".into()),
-    ];
+    let put_back = vec![Intent::Setting("key.jump".into(), "Space".into())];
     // Nothing changed: Back closes at once.
     let mut page = opened("options_keymap", &mut assets, &vm);
     let unchanged = page.step(&mut assets, &vm, &keys(&[Key::Back])).intents;

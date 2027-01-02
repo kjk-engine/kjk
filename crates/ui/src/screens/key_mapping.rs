@@ -447,48 +447,38 @@ pub const GUN_SWITCH: &str = "LST_GUN_SWITCH";
 /// top.
 const FRAME: &str = "LBL_LIST_FRAME";
 
-/// Each binding's setting in `vm`, on both devices, in the rows' order:
-/// the bindings in use, not edits that wait for Save.
-fn bindings(vm: &ViewModel) -> Vec<(String, String)> {
-    [Device::Keys, Device::Pad]
-        .into_iter()
-        .flat_map(|device| {
-            let rows = match device {
-                Device::Keys => &vm.keys,
-                Device::Pad => &vm.pad_keys,
+/// Each of `device`'s bindings' settings in `vm`, in the rows' order: the
+/// bindings in use, not edits that wait for Save.
+fn bindings(device: Device, vm: &ViewModel) -> Vec<(String, String)> {
+    let rows = match device {
+        Device::Keys => &vm.keys,
+        Device::Pad => &vm.pad_keys,
+    };
+    rows.iter()
+        .filter(|row| !row.action.is_empty())
+        .flat_map(|row| {
+            // A controller binding's "Guns" binding beside it, where it has
+            // one apart.
+            let apart = row.gun.is_some() || row.gun_key.is_some();
+            let gun = (device == Device::Pad && gunned(row) && apart).then(|| {
+                let (key, _) = layer_setting(device, true, &row.action, "");
+                (key, gun_value(row))
+            });
+            // Every button the controller's action is on, joined
+            // (`keys_value`); the chord modifier's as it is kept.
+            let key = if device == Device::Pad && row.action != PAD_MODIFIER {
+                keys_value(&row_keys(row))
+            } else {
+                row.key.clone()
             };
-            rows.iter()
-                .filter(|row| !row.action.is_empty())
-                .flat_map(move |row| {
-                    // A controller binding's "Guns" binding beside it,
-                    // where it has one apart, so that Cancel and Discard put
-                    // those back too.
-                    let apart = row.gun.is_some() || row.gun_key.is_some();
-                    let gun = (device == Device::Pad && gunned(row) && apart).then(|| {
-                        let (key, _) = layer_setting(device, true, &row.action, "");
-                        (key, gun_value(row))
-                    });
-                    // Every button the controller's action is on, joined
-                    // (`keys_value`); the chord modifier's as it is kept.
-                    let key = if device == Device::Pad && row.action != PAD_MODIFIER {
-                        keys_value(&row_keys(row))
-                    } else {
-                        row.key.clone()
-                    };
-                    std::iter::once(setting(device, &row.action, &key)).chain(gun)
-                })
+            std::iter::once(setting(device, &row.action, &key)).chain(gun)
         })
         .collect()
 }
 
-/// The settings that put the bindings back to `before`, the pad's chord
-/// modifier first so that the chords waiting on it land where they were.
-pub(super) fn restored(before: &[(String, String)]) -> Vec<Intent> {
-    let modifier = format!("{}.{}", Device::Pad.prefix(), PAD_MODIFIER);
-    before
-        .iter()
-        .filter(|(key, _)| key == &modifier)
-        .chain(before.iter().filter(|(key, _)| key != &modifier))
+/// The settings that put the bindings back to `before`.
+fn restored(before: &[(String, String)]) -> Vec<Intent> {
+    (before.iter())
         .map(|(key, value)| Intent::Setting(key.clone(), value.clone()))
         .collect()
 }
@@ -853,6 +843,9 @@ impl KeyMapping {
     fn open_tab(&mut self, tab: Tab, out: &mut Vec<Intent>) {
         if self.tab != tab {
             self.tab = tab;
+            // The Settings tab has no mode switch: its dropdown left open
+            // there would keep the focus from every control.
+            self.sets.drop.close();
             self.sent = Some(tab.first());
             let screen = if tab == Tab::Mouse { MOUSE } else { NAME };
             out.push(Intent::Setting(TAB_SETTING.into(), screen.into()));
@@ -1337,10 +1330,17 @@ pub const TAB_SETTINGS: &str = "BTN_TAB_SETTINGS";
 /// KOTOR 2's words on the mouse's sensitivity (its talk table's line).
 const MOUSE_SENSITIVITY_HELP: u32 = 48721;
 
-/// What Cancel puts back on `tab`'s screen: every binding, and on Mouse
-/// and Keyboard the mouse's settings that are set.
+/// What Discard changes puts back on `tab`'s screen: the bindings of its
+/// device alone, and on Mouse and Keyboard the mouse's settings that are
+/// set. The controller's bindings are never sent from Mouse and Keyboard:
+/// the game takes each as an edit, which could replace the Custom bindings
+/// kept aside.
 fn kept(tab: Tab, vm: &ViewModel) -> Vec<(String, String)> {
-    let mut kept = bindings(vm);
+    let device = match tab {
+        Tab::Pad => Device::Pad,
+        Tab::Keys | Tab::Mouse => Device::Keys,
+    };
+    let mut kept = bindings(device, vm);
     if tab != Tab::Pad {
         kept.extend(
             [MOUSE_SENSITIVITY, MOUSE_INVERT]
@@ -1349,6 +1349,18 @@ fn kept(tab: Tab, vm: &ViewModel) -> Vec<(String, String)> {
         );
     }
     kept
+}
+
+/// Whether the setting `key` is the same in every set of controls: one of the
+/// mouse's settings, or a control of a mod that no set has.
+fn in_every_set(key: &str, vm: &ViewModel) -> bool {
+    if [MOUSE_SENSITIVITY, MOUSE_INVERT].contains(&key) {
+        return true;
+    }
+    let of =
+        |id: &str, rest: &str| (rest.strip_prefix(id)).is_some_and(|rest| rest.starts_with('.'));
+    (key.strip_prefix("modkey.").or(key.strip_prefix("modpad.")))
+        .is_some_and(|rest| !(vm.pad_sets.iter().flat_map(|set| &set.mods)).any(|id| of(id, rest)))
 }
 
 /// The set of controls whose bindings are in use (`PAD_SET_LIVE`).
@@ -2368,7 +2380,15 @@ impl Screen for KeyMapping {
             .then(|| crate::icons::pad_texture(&vm.pad_kind, SWITCH_BUTTON));
         let live = live_set(vm);
         if live != self.before_of {
-            let opened = (self.before_others.remove(&live)).unwrap_or_else(|| kept(self.tab, vm));
+            let mut opened =
+                (self.before_others.remove(&live)).unwrap_or_else(|| kept(self.tab, vm));
+            // What every set shares is as it was when the page opened, not
+            // as it is now that this set is first looked at.
+            for (key, value) in (opened.iter_mut()).filter(|(key, _)| in_every_set(key, vm)) {
+                if let Some((_, was)) = self.before.iter().find(|(own, _)| own == key) {
+                    value.clone_from(was);
+                }
+            }
             let left = std::mem::replace(&mut self.before, opened);
             let of = std::mem::replace(&mut self.before_of, live);
             self.before_others.insert(of, left);
@@ -2888,6 +2908,8 @@ impl Screen for KeyMapping {
         if !self.of_pad() {
             return key == Key::Second;
         }
+        // The list waits while a dropdown is open over it.
+        let dropped = self.filter.drop.open || self.presets.open || self.sets.drop.open;
         match key {
             // Left and Right step along a row's buttons: at the ends they
             // stop. Neither dropdown's box takes the focus from them: Y
@@ -2912,23 +2934,23 @@ impl Screen for KeyMapping {
             // X switches the list between the bindings with any weapon and
             // those with a gun (`GunSwitch`).
             Key::Primary => {
-                if !self.filter.drop.open && !self.presets.open {
+                if !dropped {
                     GunSwitch::toggle(vm, out);
                 }
                 true
             }
             Key::PrevPage | Key::NextPage => {
-                if !self.filter.drop.open && !self.presets.open {
+                if !dropped {
                     self.filter.step(key == Key::NextPage, &self.sections(vm));
                 }
                 true
             }
             // View opens the presets' dropdown, or closes it, as on the
             // Layout tab (`pad_menu::PRESETS_BUTTON`): the dropdown opens
-            // at the next cursor (`cursor_to`), which has the bindings.
+            // at the next cursor (`cursor_to`), which has the bindings. The
+            // mode switch's dropdown it only closes, as there.
             Key::Third => {
-                if self.presets.open {
-                    self.presets.close();
+                if self.sets.drop.close() || self.presets.close() {
                     self.sent = Some(Tab::Pad.first());
                 } else if !self.filter.drop.open {
                     self.presets_due = true;
@@ -2951,7 +2973,7 @@ impl Screen for KeyMapping {
             self.work_sets(None, vm, out);
             return true;
         }
-        if !self.of_pad() || self.presets.open {
+        if !self.of_pad() || self.presets.open || self.sets.drop.open {
             return false;
         }
         if key == super::pad_menu::Y_DOWN {
@@ -3205,7 +3227,11 @@ pub fn with_bindings(text: &str, vm: &ViewModel) -> String {
             Device::Pad => &vm.pad_keys,
         };
         rows.iter().fold(text, |text, row| {
-            text.replace(&format!("{{{}}}", row.action), &device.shown(&row.key, vm))
+            let key = match device {
+                Device::Keys => row.key.clone(),
+                Device::Pad => set_expanded_in(&row.key, rows),
+            };
+            text.replace(&format!("{{{}}}", row.action), &device.shown(&key, vm))
         })
     };
     let text = substitute(
@@ -3408,25 +3434,35 @@ pub fn chord_name(chord: &str, vm: &ViewModel) -> String {
 }
 
 /// Second set's chord (`SECOND_SET`) in `rows`, by its buttons' settings
-/// names without its hold (`LB+RightTrigger`): its own binding. None while
-/// it is unbound.
+/// names without its hold (`LB+RightTrigger`): its own binding, the first
+/// where it has more (`second_sets_in`). None while it is unbound.
 pub fn second_set_in(rows: &[KeyRow]) -> Option<&str> {
+    second_sets_in(rows).into_iter().next()
+}
+
+/// Every chord Second set is on in `rows`, as `second_set_in` names its
+/// first: each of them starts the second set.
+pub fn second_sets_in(rows: &[KeyRow]) -> Vec<&str> {
     (rows.iter())
         .find(|row| row.action == SECOND_SET && !row.also)
-        .map(|row| row.key.as_str())
-        .filter(|key| !key.is_empty() && *key != "none")
+        .map_or_else(Vec::new, row_keys)
+        .into_iter()
+        .filter(|key| *key != "none")
         .map(|key| key.strip_suffix(HOLD_SUFFIX).unwrap_or(key))
+        .collect()
 }
 
 /// `chord` with the second set's stand-in (`SECOND_SET_NAME`) as Second
-/// set's buttons in use: `SecondSet+South` as
-/// `LB+RightTrigger+South`, and `SecondSet` alone as `LB+RightTrigger`.
-/// Any other, or with Second set unbound, as it is.
+/// set's buttons in the bindings the controller menu shows (`pad_rows`):
+/// `SecondSet+South` as `LB+RightTrigger+South`, and `SecondSet` alone as
+/// `LB+RightTrigger`. Any other, or with Second set unbound, as it is.
 pub fn set_expanded(chord: &str, vm: &ViewModel) -> String {
-    match (
-        chord.strip_prefix(SECOND_SET_NAME),
-        second_set_in(&vm.pad_keys),
-    ) {
+    set_expanded_in(chord, pad_rows(vm))
+}
+
+/// `set_expanded` by the bindings `rows`.
+fn set_expanded_in(chord: &str, rows: &[KeyRow]) -> String {
+    match (chord.strip_prefix(SECOND_SET_NAME), second_set_in(rows)) {
         (Some(rest), Some(set)) => format!("{set}{rest}"),
         _ => chord.to_string(),
     }
@@ -3663,10 +3699,10 @@ pub struct KeyEntry {
     /// Whether a box opened it (`at` named): unbinding clears that box
     /// alone.
     boxed: bool,
-    /// Second set's chord in use (`second_set_in`): a face button pressed
-    /// while it is down binds the second set's chord of it
+    /// Second set's chords in the bindings shown (`second_sets_in`): a face
+    /// button pressed while one is down binds the second set's chord of it
     /// (`SecondSet+South`).
-    set: Option<String>,
+    sets: Vec<String>,
     /// The rows the entry binds among where the menu shows one set of
     /// controls (`control_sets::shows`), as it opened: an action the set
     /// leaves out is never asked about.
@@ -3879,7 +3915,9 @@ impl KeyEntry {
             gun_rows: None,
             at: At::Box(0),
             boxed: false,
-            set: second_set_in(&vm.pad_keys).map(str::to_string),
+            sets: (second_sets_in(pad_rows(vm)).into_iter())
+                .map(str::to_string)
+                .collect(),
             shown_rows: (!vm.pad_sets.is_empty()).then(|| {
                 let shows = match device {
                     Device::Pad => super::control_sets::shows,
@@ -3955,15 +3993,16 @@ impl KeyEntry {
         }
         // Second set's chord down (its button waiting, its modifier held
         // before or after it): a face button is the second set's.
-        if let Some(set) = self.set.as_deref()
-            && self.action != SECOND_SET
+        if self.action != SECOND_SET
             && SET_BUTTONS.contains(&pressed)
             && let Some(pending) = self.pending.as_ref()
-            && (pending.chord == set
-                || (self.modifier_held
-                    && set
-                        .strip_suffix(pending.button.as_str())
-                        .is_some_and(|with| with.ends_with('+'))))
+            && self.sets.iter().any(|set| {
+                pending.chord == *set
+                    || (self.modifier_held
+                        && set
+                            .strip_suffix(pending.button.as_str())
+                            .is_some_and(|with| with.ends_with('+')))
+            })
         {
             self.pad_waits = false;
             self.pending = Some(Pending {
@@ -5545,6 +5584,9 @@ pub fn gun_vm(vm: &ViewModel) -> ViewModel {
     for rows in &mut gun.pad_customs {
         *rows = gun_rows(rows);
     }
+    if let Some((_, rows)) = &mut gun.pad_yours {
+        *rows = gun_rows(rows);
+    }
     gun
 }
 
@@ -5862,8 +5904,7 @@ impl KeyMapping {
                     // Where the mode of the set of controls shown has its
                     // button, that it does nothing there.
                     if device == Device::Pad
-                        && (acts.as_ref())
-                            .is_some_and(|acts| acts.idle(&row.action, bound_key(row)))
+                        && (acts.as_ref()).is_some_and(|acts| acts.idle_row(row))
                     {
                         shown_row.tint = tint;
                         shown_row.look.faded = true;

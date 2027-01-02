@@ -200,8 +200,9 @@ fn claimed(vm: &ViewModel, rows: &[KeyRow]) -> Vec<Bound> {
         return Vec::new();
     }
     (rows.iter())
-        .filter(|row| row.action.starts_with(MOD_PAD) && !row.key.is_empty() && shows(vm, row))
-        .map(|row| bound_of(&row.key))
+        .filter(|row| row.action.starts_with(MOD_PAD) && shows(vm, row))
+        .flat_map(super::key_mapping::row_keys)
+        .map(bound_of)
         .collect()
 }
 
@@ -226,11 +227,12 @@ pub struct Acts {
     claimed: Vec<Bound>,
 }
 
-/// What the set shown has the bindings in use do (`Acts::idle`): None in Jedi
+/// What the set shown has the bindings the Bindings tab shows do
+/// (`key_mapping::pad_rows`, a preset's that is looked at too): None in Jedi
 /// Academy's, where each acts.
 pub fn acts(vm: &ViewModel) -> Option<Acts> {
     apart(vm).then(|| Acts {
-        claimed: claimed(vm, &vm.pad_keys),
+        claimed: claimed(vm, super::key_mapping::pad_rows(vm)),
     })
 }
 
@@ -243,6 +245,13 @@ impl Acts {
             && action != super::key_mapping::PAD_MODIFIER
             && !APART.contains(&action)
             && (on_claimed(&self.claimed, key))
+    }
+
+    /// Whether the mode has every button of `row`'s action, so that the
+    /// action does nothing on any.
+    pub fn idle_row(&self, row: &KeyRow) -> bool {
+        let keys = super::key_mapping::row_keys(row);
+        !keys.is_empty() && keys.iter().all(|key| self.idle(&row.action, key))
     }
 }
 

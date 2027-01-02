@@ -4,6 +4,7 @@ use super::*;
 use sim::probe::check;
 
 mod round_eight;
+mod round_nine;
 mod round_seven;
 mod round_six;
 mod second_set;
@@ -267,6 +268,32 @@ pub(super) fn checks() -> sim::probe::Checks {
             "a mod's action on several buttons, and with a gun",
             mod_action_buttons(),
         ),
+        (
+            "a mod's input with a modifier of its own",
+            round_nine::mod_own_modifier(),
+        ),
+        (
+            "a mod's input beside the second set and the wheel",
+            round_nine::mod_beside_set_and_wheel(),
+        ),
+        (
+            "an answer on LB with RT leaves the attack",
+            round_nine::answers_leave_attack(),
+        ),
+        (
+            "a join request answered on any of its buttons",
+            round_nine::answers_any_button(),
+        ),
+        (
+            "a mod's input on X or Security in Classic",
+            round_nine::classic_security_or_mod(),
+        ),
+        (
+            "Classic leaves a minigame its buttons",
+            round_nine::classic_leaves_minigame(),
+        ),
+        ("the equipment's tokens", round_nine::page_tokens()),
+        ("menu hold on two pads", round_nine::menu_hold_two_pads()),
     ]
 }
 
@@ -1792,7 +1819,7 @@ fn chords_apart() -> Result<String, String> {
     }
     if let Some(attack) = map.chord(UNDER_BLOCK).filter(|attack| {
         map.modifier()
-            .is_some_and(|modifier| map.on_modifier(modifier, attack.button))
+            .is_some_and(|modifier| map.on_modifier(Asked::default(), modifier, attack.button))
     }) {
         clashes.push(format!("an LB chord on the attack's {}", attack.name()));
     }

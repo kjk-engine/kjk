@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `6f734d64345ada3b`.
+Edition `e34750080eaf038f`.
 
 ## Contents
 
@@ -732,14 +732,16 @@ it. A right click on a power on the action bar setup screen hides it from
 the wheel or shows it again.
 
 The ring shows up to 28 entries at once, and it grows larger as the number
-of entries grows. When the character has more than 28 entries, each notch of
-the mouse wheel turns the ring by one entry. On a controller, hold RB to keep the wheel open.
-Next power (D-pad down or B) and Previous power (D-pad up or X) turn the
-ring. D-pad left and right still choose the target's action or switch the
-lock-on. While the wheel is open, these buttons do nothing else. The
-button that blocks still blocks. View closes the wheel and uses nothing. The ring turns only
-while the wheel points at no item kind with an outer arc, because the same
-controls step through that arc.
+of entries grows. On a controller, hold RB to keep the wheel open.
+A notch of the mouse wheel, Next power (D-pad down or B) and Previous power
+(D-pad up or X) each make one step. When the character has 28 entries or
+fewer, a step highlights the next or the previous entry. When the character
+has more than 28 entries, a step turns the ring by one entry. While the
+wheel points at an item kind with an outer arc, the same controls step
+through that arc instead. D-pad left and right still choose the target's
+action or switch the lock-on. While the wheel is open, these buttons do
+nothing else. The button that blocks still blocks. View closes the wheel and
+uses nothing.
 
 When the character carries two or more different items of one kind, the
 wheel opens an outer arc beside that kind's entry. The arc lists every item

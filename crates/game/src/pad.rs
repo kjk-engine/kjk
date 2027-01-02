@@ -1034,11 +1034,11 @@ impl PadMap {
     }
 
     /// Whether a join request's answer (`ANSWERS`) is bound to `modifier`
-    /// with `button`.
+    /// with `button`, by any of its buttons.
     fn answers_on(&self, modifier: GamepadButton, button: GamepadButton) -> bool {
         ANSWERS.iter().any(|action| {
-            self.chord(*action)
-                .is_some_and(|chord| chord.modifier == Some(modifier) && chord.button == button)
+            (self.chords(*action).iter())
+                .any(|chord| chord.modifier == Some(modifier) && chord.button == button)
         })
     }
 
@@ -1337,10 +1337,17 @@ impl PadMap {
     /// Whether an action is bound to `button` with `modifier` held. Such a
     /// button does not fall through to `UNDER_BLOCK` while `modifier` is
     /// held. The chord of `HELD_UNDER_BLOCK` does not count while it is on
-    /// the attack's button (`under_block_too`).
-    fn on_modifier(&self, modifier: GamepadButton, button: GamepadButton) -> bool {
+    /// the attack's button (`under_block_too`). Nor does an action that does
+    /// nothing there now: a join request's answer while none asks, Leave, and
+    /// Ready where it gives way to another action on its chord (`asking`).
+    fn on_modifier(&self, asking: Asked, modifier: GamepadButton, button: GamepadButton) -> bool {
         self.played().any(|(action, chord)| {
-            !self.under_block_too(*action, *chord)
+            let acts = if MOMENT_ONLY.contains(action) {
+                asking.request && ANSWERS.contains(action)
+            } else {
+                *action != Action::Ready || asking.ready || !self.shared(*action, *chord)
+            };
+            acts && !self.under_block_too(*action, *chord)
                 && !self.kata_too(*action, *chord)
                 && chord.modifier == Some(modifier)
                 && chord.button == button
@@ -1401,20 +1408,26 @@ impl PadMap {
     /// `button` (starting with the configured `self.modifier`), then falls
     /// back to `self.modifier` if it is held so `self.modifier` stays a
     /// dedicated second layer (suppressing the `Alone` bindings, except
-    /// `UNDER_BLOCK`).
-    fn chord_modifier_for(&self, pad: &Gamepad, button: GamepadButton) -> Option<GamepadButton> {
+    /// `UNDER_BLOCK`). The chords of the mods' inputs that act now (`mods`)
+    /// count as the map's own do, so that one may have a modifier that none of
+    /// the game's has.
+    fn chord_modifier_for(
+        &self,
+        pad: &Gamepad,
+        button: GamepadButton,
+        mods: &[Chord],
+    ) -> Option<GamepadButton> {
+        let chords = || (self.played().map(|(_, chord)| chord)).chain(mods);
         // The configured modifier, held, and not the button itself.
         let held = self
             .modifier
             .filter(|&modifier| pad.pressed(modifier) && button != modifier);
         if let Some(modifier) = held
-            && self
-                .played()
-                .any(|(_, chord)| chord.modifier == Some(modifier) && chord.button == button)
+            && chords().any(|chord| chord.modifier == Some(modifier) && chord.button == button)
         {
             return Some(modifier);
         }
-        if let Some(modifier) = self.played().find_map(|(_, chord)| {
+        if let Some(modifier) = chords().find_map(|chord| {
             chord
                 .modifier
                 .filter(|&m| m != button && pad.pressed(m) && chord.button == button)
@@ -2295,6 +2308,17 @@ impl Prompts<'_> {
         shown.map_or_else(|| keys.shown(action), String::into_bytes)
     }
 
+    /// Whether `action` has a binding on the device in play.
+    fn bound(&self, action: Action) -> bool {
+        let keys = self.keys.as_deref().unwrap_or(KeyMap::defaults());
+        let pads = self.pads.as_deref().unwrap_or(PadMap::defaults());
+        if self.pad() {
+            pads.chord(action).is_some_and(|chord| pads.acts(chord))
+        } else {
+            keys.input(action).is_some()
+        }
+    }
+
     /// A control's token in the games' text (`<abutton>`, `<ActionUp>`;
     /// `stringtokens.2da`, action codes 24 and 25) as this player's
     /// binding of what it asks for: the executable writes
@@ -2303,9 +2327,20 @@ impl Prompts<'_> {
     /// binding of the action the button does there (A uses, Y switches
     /// weapons, Black changes the leader). The medical and mines buttons
     /// are the key of the bar slot that holds medpacs or mines on `bar`,
-    /// the player's own (`token_action`). The rest stay as written.
+    /// the player's own (`token_action`). The equipment's and the
+    /// inventory's buttons each name the other page's where their own has no
+    /// binding on the device in play, as the two pages lead to each other.
+    /// The rest stay as written.
     pub(crate) fn token(&self, token: &str, bar: Option<&Bar>) -> Option<String> {
-        let action = token_action(token, bar)?;
+        let action = match token_action(token, bar)? {
+            Action::Equipment if !self.bound(Action::Equipment) => Action::Inventory,
+            Action::Inventory
+                if !self.bound(Action::Inventory) && self.bound(Action::Equipment) =>
+            {
+                Action::Equipment
+            }
+            action => action,
+        };
         Some(self.shown(action).into_iter().map(char::from).collect())
     }
 
@@ -2433,7 +2468,7 @@ const CONTROL_TOKENS: [(&str, Action); 20] = [
     ("MGActionRight", Action::Right),
     ("ChangeChar", Action::Leader),
     ("PartyActive", Action::Solo),
-    ("Equip", Action::Inventory),
+    ("Equip", Action::Equipment),
     ("Inventory", Action::Inventory),
     ("Map", Action::Map),
     ("Quests", Action::Journal),
@@ -2938,12 +2973,14 @@ impl Down {
 /// LB blocks there where it steps nothing, and a button that steps the wheel (`wheel_layer`) is no
 /// layer: it only steps the wheel until it is let go (`Pressed::wheel`). Nor is
 /// one that would throw the lightsaber there (`PadMap::throws_on`): it does
-/// nothing until it is let go.
+/// nothing until it is let go. `mods` are the chords of the mods' inputs that
+/// act now.
 fn layer_now(
     pad: &Gamepad,
     button: GamepadButton,
     wheeling: bool,
     pad_map: &PadMap,
+    mods: &[Chord],
 ) -> Option<Option<GamepadButton>> {
     if wheeling {
         if wheel_layer(pad, button, pad_map).is_some() || pad_map.throws_on(button) {
@@ -2952,7 +2989,7 @@ fn layer_now(
             Some(None)
         }
     } else {
-        Some(pad_map.chord_modifier_for(pad, button))
+        Some(pad_map.chord_modifier_for(pad, button, mods))
     }
 }
 
@@ -2983,14 +3020,16 @@ fn wheel_layer(
 
 impl Pressed {
     /// Records the modifier of the buttons `pad` pressed this frame
-    /// (`layer_now`). It also times the buttons held at `now` (ms of
-    /// `Time`, `Down`).
+    /// (`layer_now`), with the chords of the mods' inputs that act now
+    /// (`mods`). It also times the buttons held at `now` (ms of `Time`,
+    /// `Down`).
     fn press(
         &mut self,
         entity: Entity,
         pad: &Gamepad,
         (wheeling, now): (bool, f64),
         pad_map: &PadMap,
+        mods: &[Chord],
     ) {
         for (_, down) in self
             .down
@@ -3026,7 +3065,7 @@ impl Pressed {
                 let key = (entity, block.button);
                 if block.modifier.is_none() && self.wheel.remove(&key).is_some() {
                     self.layers
-                        .insert(key, layer_now(pad, block.button, false, pad_map));
+                        .insert(key, layer_now(pad, block.button, false, pad_map, mods));
                 }
             }
         }
@@ -3042,7 +3081,7 @@ impl Pressed {
                     ..Down::default()
                 },
             );
-            let layer = layer_now(pad, *button, wheeling, pad_map);
+            let layer = layer_now(pad, *button, wheeling, pad_map, mods);
             self.layers.insert((entity, *button), layer);
             match wheel_layer(pad, *button, pad_map).filter(|_| wheeling) {
                 Some(wheel) => self.wheel.insert((entity, *button), wheel),
@@ -3056,9 +3095,9 @@ impl Pressed {
                 // A face button is the set's even where its slot is
                 // unbound: it then does nothing, rather than LB's slot.
                 let on_set = SET_FACES.contains(button)
-                    || pad_map.played().any(|(_, chord)| {
-                        chord.modifier == Some(SECOND_SET) && chord.button == *button
-                    });
+                    || (pad_map.played().map(|(_, chord)| chord))
+                        .chain(mods)
+                        .any(|chord| chord.modifier == Some(SECOND_SET) && chord.button == *button);
                 if on_set {
                     self.layers
                         .insert((entity, *button), Some(Some(SECOND_SET)));
@@ -3128,7 +3167,35 @@ impl Pressed {
         self.layers
             .get(&(entity, button))
             .copied()
-            .unwrap_or_else(|| layer_now(pad, button, wheeling, pad_map))
+            .unwrap_or_else(|| layer_now(pad, button, wheeling, pad_map, &[]))
+    }
+
+    /// Whether `button` of `entity` went down with `modifier`, while it is
+    /// held or on the frame it is let go.
+    fn went_with(
+        &self,
+        entity: Entity,
+        button: GamepadButton,
+        modifier: Option<GamepadButton>,
+    ) -> bool {
+        self.layers.get(&(entity, button)) == Some(&Some(modifier))
+    }
+
+    /// Whether the press of `button` of `entity` only steps the open power
+    /// wheel, or uses a slot of the action bar's second set: it does nothing
+    /// else until the button is let go.
+    fn apart(&self, entity: Entity, button: GamepadButton) -> bool {
+        matches!(
+            self.layers.get(&(entity, button)),
+            Some(None | Some(Some(SECOND_SET)))
+        )
+    }
+
+    /// How long ago `button` of `entity` went down (seconds), for an echo of
+    /// that press (`Echoes::fresh_after`).
+    fn ago(&self, entity: Entity, button: GamepadButton) -> f32 {
+        self.down(entity, button)
+            .map_or(0.0, |down| (down.held / 1000.0) as f32)
     }
 
     /// How long `button` of `entity` has been down (`Down`), while it is
@@ -3379,8 +3446,17 @@ pub(crate) fn sample(
     mod_actions.held.clear();
     mod_actions.pressed.clear();
     mod_actions.pick = None;
+    // A minigame has buttons of its own (fire, jump, steering), and the
+    // combat mode does nothing there: none of a mode's inputs is read, nor
+    // takes a button from the minigame.
     let active = |mod_id: &str| {
-        crate::combat_modes::mod_input_active(mod_id, mode_ids.as_deref(), active_modes.as_deref())
+        let of_mode = (mode_ids.as_deref()).is_some_and(|ids| ids.index_of(mod_id).is_some());
+        !(in_minigame && of_mode)
+            && crate::combat_modes::mod_input_active(
+                mod_id,
+                mode_ids.as_deref(),
+                active_modes.as_deref(),
+            )
     };
     if !menus && classic_active {
         // The mode's own key pauses in place of the game's.
@@ -3395,6 +3471,55 @@ pub(crate) fn sample(
         next.pressed &= !mask;
     }
     next.pressed = fresh_actions(&mut echoes, next.pressed, Source::Keys);
+    let now = time.elapsed_secs_f64() * 1000.0;
+    // The mode each button went down in, with a gun or not (`Pressed::gun_of`).
+    for (entity, gp, _) in &gamepads {
+        pressed.gun_press(entity, gp, gun_now);
+    }
+    // The buttons of the mods' controls that act now, in the mode played, each
+    // with a gun or not as it went down.
+    let own: Vec<(usize, &str, Chord)> = {
+        let entries = (mod_key_map.as_deref()).map_or(&[][..], |map| map.entries.as_slice());
+        let gunned = |button: GamepadButton| {
+            (gamepads.iter())
+                .find(|(_, gp, _)| gp.pressed(button) || gp.just_released(button))
+                .map_or(gun_now, |(entity, ..)| {
+                    pressed.gun_of(entity, button, gun_now)
+                })
+        };
+        let acts = |idx: usize| (entries.get(idx)).is_some_and(|(entry, _)| active(&entry.mod_id));
+        // None with no button down, nor let go this frame: they do nothing.
+        let any = gamepads.iter().any(|(_, gp, _)| {
+            gp.digital().get_pressed().next().is_some()
+                || gp.digital().get_just_released().next().is_some()
+        });
+        (entries.iter().enumerate())
+            .filter(|(idx, _)| any && acts(*idx))
+            .flat_map(|(idx, (entry, _))| {
+                let chords = match mod_pad_map.as_deref() {
+                    Some(pad_map) => pad_map.acting(idx, gunned, acts),
+                    None => (entry.default_gamepad.as_deref())
+                        .and_then(crate::settings::mod_pad_chords)
+                        .unwrap_or_else(Vec::new),
+                };
+                (chords.into_iter()).map(move |chord| (idx, &*entry.input_id, chord))
+            })
+            .collect()
+    };
+    // A button goes down on the layer of the map it acts by: with a gun,
+    // a "Guns" chord of another modifier (LT + A) is that modifier's layer as
+    // the map without guns has none of it. The mods' inputs read these layers
+    // and times too, below.
+    let layered = match &gun_pad {
+        Some(gunned) if gun_now => gunned,
+        _ => pad_map,
+    };
+    let own_chords: Vec<Chord> = (own.iter().filter(|_| !menus))
+        .map(|(.., chord)| *chord)
+        .collect();
+    for (entity, pad, _) in &gamepads {
+        pressed.press(entity, pad, (wheeling, now), layered, &own_chords);
+    }
     let mut active_mod_pad_chords: Vec<Chord> = Vec::new();
     let mut raw_held = Vec::new();
     if let Some(mod_keys) = mod_key_map.as_deref()
@@ -3423,38 +3548,6 @@ pub(crate) fn sample(
                 }
             }
         }
-        // The buttons of the mods' controls that act now, in the mode played, each
-        // with a gun or not as it went down (`Pressed::gun_of`).
-        for (entity, gp, _) in &gamepads {
-            pressed.gun_press(entity, gp, gun_now);
-        }
-        let gunned = |button: GamepadButton| {
-            (gamepads.iter())
-                .find(|(_, gp, _)| gp.pressed(button) || gp.just_released(button))
-                .map_or(gun_now, |(entity, ..)| {
-                    pressed.gun_of(entity, button, gun_now)
-                })
-        };
-        let acts = |idx: usize| {
-            (mod_keys.entries.get(idx)).is_some_and(|(entry, _)| active(&entry.mod_id))
-        };
-        // None with no button down, nor let go this frame: they do nothing.
-        let any = gamepads.iter().any(|(_, gp, _)| {
-            gp.digital().get_pressed().next().is_some()
-                || gp.digital().get_just_released().next().is_some()
-        });
-        let own: Vec<(usize, &str, Chord)> = (mod_keys.entries.iter().enumerate())
-            .filter(|(idx, _)| any && acts(*idx))
-            .flat_map(|(idx, (entry, _))| {
-                let chords = match mod_pad_map.as_deref() {
-                    Some(pad_map) => pad_map.acting(idx, gunned, acts),
-                    None => (entry.default_gamepad.as_deref())
-                        .and_then(crate::settings::mod_pad_chords)
-                        .unwrap_or_else(Vec::new),
-                };
-                (chords.into_iter()).map(move |chord| (idx, &*entry.input_id, chord))
-            })
-            .collect();
         for (entity, gp, _) in &gamepads {
             pressed.picked.retain(|(owner, button)| {
                 *owner != entity || gp.pressed(*button) || gp.just_released(*button)
@@ -3522,8 +3615,8 @@ pub(crate) fn sample(
             }
             let pad_modifier = pad_map.modifier();
             // A click beside a hold, and a hold, wait as the game's own do: the
-            // click acts as its button is let go before the hold's time, by the
-            // frame before's timing (`Down`). The game's holds are beside it in
+            // click acts as its button is let go before the hold's time. The game's
+            // holds are beside it in
             // KOTOR's controls alone: elsewhere a mod's click has its button
             // whole, and they do nothing.
             let beside = !chord.held
@@ -3537,15 +3630,19 @@ pub(crate) fn sample(
                 !(own.iter()).any(|(.., own)| own.held && own.clicked() == chord.clicked())
             });
             let slot = kotor && !chord.held && picks_with(&entry.input_id);
+            let layer = |entity: Entity| pressed.went_with(entity, chord.button, chord.modifier);
             let waited = |entity: Entity, gp: &Gamepad| {
-                pressed.layers.get(&(entity, chord.button)) == Some(&Some(chord.modifier))
+                layer(entity)
                     && pressed.down(entity, chord.button).is_some_and(|down| {
                         if chord.held {
-                            // Let go on this very frame too: its time was up.
-                            down.crossed
+                            gp.pressed(chord.button) && down.crossed
                         } else {
+                            // Let go on the very frame the hold's time is
+                            // reached, the hold never acted: a click.
                             gp.just_released(chord.button)
-                                && long_beside.map_or(!down.long, |ms| !down.longer(ms).0)
+                                && (!down.long
+                                    || down.crossed
+                                    || long_beside.is_some_and(|ms| !down.longer(ms).0))
                         }
                     })
             };
@@ -3553,28 +3650,39 @@ pub(crate) fn sample(
             // slot has meanwhile (`Pressed::pick`).
             let let_go = |entity: Entity, gp: &Gamepad| {
                 gp.just_released(chord.button)
-                    && pressed.layers.get(&(entity, chord.button)) == Some(&Some(chord.modifier))
+                    && layer(entity)
                     && !pressed.picked.contains(&(entity, chord.button))
                     && (!beside || waited(entity, gp))
             };
-            let on = gamepads.iter().any(|(entity, gp, _)| {
+            // Any other acts as it goes down, but for a press that steps the
+            // open power wheel or uses a slot of the second set: it does that
+            // alone.
+            let plain = |entity: Entity, gp: &Gamepad, down: bool| {
+                if chord.modifier == Some(SECOND_SET) {
+                    down && layer(entity)
+                } else {
+                    down && !pressed.apart(entity, chord.button)
+                        && crate::settings::ModPadMap::chord_held_with_modifier(
+                            chord,
+                            gp,
+                            pad_modifier,
+                        )
+                }
+            };
+            let mut on = gamepads.iter().any(|(entity, gp, _)| {
                 if pressed.picked.contains(&(entity, chord.button)) {
                     false
                 } else if slot {
                     let_go(entity, gp)
                 } else if chord.held {
                     // On from the hold's time until its button is let go.
-                    waited(entity, gp)
-                        || gp.pressed(chord.button)
-                            && pressed.layers.get(&(entity, chord.button))
-                                == Some(&Some(chord.modifier))
-                            && pressed
-                                .down(entity, chord.button)
-                                .is_some_and(|down| down.long)
+                    gp.pressed(chord.button)
+                        && layer(entity)
+                        && (pressed.down(entity, chord.button)).is_some_and(|down| down.long)
                 } else if waits {
                     waited(entity, gp)
                 } else {
-                    crate::settings::ModPadMap::chord_held_with_modifier(chord, gp, pad_modifier)
+                    plain(entity, gp, gp.pressed(chord.button))
                 }
             });
             // The pad that pressed the chord this frame, if one did.
@@ -3590,17 +3698,21 @@ pub(crate) fn sample(
                     if waits {
                         return waited(*entity, gp);
                     }
-                    crate::settings::ModPadMap::chord_just_pressed_with_modifier(
-                        chord,
-                        gp,
-                        pad_modifier,
-                    )
+                    plain(*entity, gp, gp.just_pressed(chord.button))
                 })
                 .map(|(entity, ..)| entity);
             if on && !raw_held.contains(&idx) {
                 raw_held.push(idx);
             }
             if open.is_none() && !kept_mods.contains(&idx) {
+                // One that acts as its button is let go, or held, was pressed
+                // when the button went down: another device's press then is the
+                // same one.
+                let fresh = went.is_some_and(|pad| {
+                    let ago = pressed.ago(pad, chord.button);
+                    echoes.fresh_after(Press::Mod(idx), Source::Pad(pad), ago)
+                });
+                on &= fresh || !(slot || beside);
                 if on {
                     if let session::mod_hooks::ResolvedModInputKind::Held { bit } = entry.kind {
                         next.mod_extra |= 1u64 << bit;
@@ -3609,10 +3721,7 @@ pub(crate) fn sample(
                         mod_actions.held.push(idx);
                     }
                 }
-                if let Some(pad) = went
-                    && echoes.fresh(Press::Mod(idx), Source::Pad(pad))
-                    && !mod_actions.pressed.contains(&idx)
-                {
+                if fresh && !mod_actions.pressed.contains(&idx) {
                     mod_actions.pressed.push(idx);
                 }
             }
@@ -3660,7 +3769,6 @@ pub(crate) fn sample(
     presses.modifier_held = false;
     let mut pushed = IVec2::ZERO;
     let mut look = Vec2::ZERO;
-    let now = time.elapsed_secs_f64() * 1000.0;
     // The action sharing the orbit's chord, if one does (`TAP_ON_ORBIT`).
     let tap = pad_map
         .chord(Action::Orbit)
@@ -3727,14 +3835,6 @@ pub(crate) fn sample(
                 }
             }
         }
-        // A button goes down on the layer of the map it acts by: with a gun,
-        // a "Guns" chord of another modifier (LT + A) is that
-        // modifier's layer as the map without guns has none of it.
-        let layered = match &gun_pad {
-            Some(gunned) if gun_now => gunned,
-            _ => pad_map,
-        };
-        pressed.press(entity, pad, (wheeling, now), layered);
         // The chord modifier held lights the main set only where its
         // buttons fire slots 1 to 4: not in the open wheel (every press
         // there is on the first layer), nor in a menu, nor while Second
@@ -3742,7 +3842,6 @@ pub(crate) fn sample(
         let set_down = (layered.chords(Action::SecondSet).iter())
             .any(|set| pressed.second_set_down(entity, pad, *set));
         next.modifier_held |= !first_layer && !wheeling && !menus && !set_down;
-        pressed.gun_press(entity, pad, gun_now);
         pressed.lock_press(entity, pad, lock_offered);
         // Only while the wheel is open: a press made in it that is held, or
         // let go, after it closes does nothing.
@@ -3762,6 +3861,12 @@ pub(crate) fn sample(
                 claimed.clicked() == chord.clicked()
                     && (claimed.held == chord.held || !kotor && !claimed.held)
             })
+        };
+        // Whether a mod's input has `button` with `modifier` held.
+        let mod_on = |modifier: GamepadButton, button: GamepadButton| {
+            !menus
+                && (active_mod_pad_chords.iter())
+                    .any(|claimed| claimed.modifier == Some(modifier) && claimed.button == button)
         };
         for (map, gunned) in maps.iter().take(if gun_pad.is_some() { 2 } else { 1 }) {
             for (action, chord) in map.played() {
@@ -3817,12 +3922,14 @@ pub(crate) fn sample(
                 }
                 let on = layer(chord.button);
                 // The attack's first-layer chord also attacks while the block/modifier
-                // button is held, unless another chord uses its button there.
+                // button is held, unless another chord uses its button there, a
+                // mod's too.
                 let under_block = *action == UNDER_BLOCK
                     && chord.modifier.is_none()
                     && matches!(
                         on,
-                        Some(Some(modifier)) if !map.on_modifier(modifier, chord.button)
+                        Some(Some(modifier)) if !map.on_modifier(asking, modifier, chord.button)
+                            && !mod_on(modifier, chord.button)
                     );
                 // The chords of `THROUGH_BLOCK` (the power wheel's hold, Lock-On,
                 // the interaction swaps and the rest) also act with the modifier
@@ -3834,10 +3941,7 @@ pub(crate) fn sample(
                     on,
                     Some(Some(modifier)) if map.through(*action, *chord) == Some(modifier)
                         && !(asked && map.answers_on(modifier, chord.button))
-                        && (menus
-                            || !active_mod_pad_chords.iter().any(|claimed| {
-                                claimed.modifier == Some(modifier) && claimed.button == chord.button
-                            }))
+                        && !mod_on(modifier, chord.button)
                 );
                 let live = on == Some(chord.modifier)
                     || under_block
@@ -3899,6 +4003,12 @@ pub(crate) fn sample(
                         }));
                 let down = pressed.down(entity, chord.button);
                 let long = down.is_some_and(|down| down.long);
+                // One that acts later than its button goes down is an echo of
+                // another device's press made as the button went down.
+                let mut fresh = || {
+                    let what = Press::Action(bit(action).trailing_zeros());
+                    echoes.fresh_after(what, source, pressed.ago(entity, chord.button))
+                };
                 let (on, went) = if chord.held
                     && let Some(ms) = long_hold_ms(action)
                 {
@@ -3924,7 +4034,7 @@ pub(crate) fn sample(
                     let on = pad.pressed(chord.button) && long;
                     (
                         on,
-                        on && !on_release && down.is_some_and(|down| down.crossed),
+                        on && !on_release && down.is_some_and(|down| down.crossed) && fresh(),
                     )
                 } else if beside {
                     // Let go on the very frame the hold time is reached, the
@@ -3936,7 +4046,8 @@ pub(crate) fn sample(
                             !down.long
                                 || down.crossed
                                 || long_beside.is_some_and(|ms| !down.longer(ms).0)
-                        });
+                        })
+                        && fresh();
                     next.tapped |= Bits::from(click) * bit(action);
                     (click, click)
                 } else {
@@ -3960,6 +4071,7 @@ pub(crate) fn sample(
                 && let Some(chord) = map.security_hold()
                 && (gun_pad.is_none() || pressed.gun_of(entity, chord.button, gun_now) == *gunned)
                 && pressed.lock_of(entity, chord.button, lock_offered)
+                && !mod_claims(chord)
                 && !mod_claims(Chord {
                     held: true,
                     ..chord
@@ -3970,7 +4082,13 @@ pub(crate) fn sample(
                 && let Some(down) = pressed.down(entity, chord.button).filter(|down| down.long)
             {
                 next.held |= bit(SECURITY_HOLD.1);
-                pad_pressed |= Bits::from(down.crossed) * bit(SECURITY_HOLD.1);
+                let went = down.crossed
+                    && echoes.fresh_after(
+                        Press::Action(bit(SECURITY_HOLD.1).trailing_zeros()),
+                        source,
+                        pressed.ago(entity, chord.button),
+                    );
+                pad_pressed |= Bits::from(went) * bit(SECURITY_HOLD.1);
             }
         }
         next.pressed |= fresh_actions(&mut echoes, pad_pressed, source);
@@ -3989,6 +4107,11 @@ pub(crate) fn sample(
                 // A hold that turns the camera: a tap there is another's.
                 && (!orbit.held || pressed.down(entity, orbit.button).is_some_and(|down| down.long))
                 && !*turned
+                && echoes.fresh_after(
+                    Press::Action(bit(TAP_ON_ORBIT).trailing_zeros()),
+                    source,
+                    pressed.ago(entity, orbit.button),
+                )
             {
                 next.pressed |= fresh_actions(&mut echoes, bit(TAP_ON_ORBIT), source);
             }

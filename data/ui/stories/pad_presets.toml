@@ -14,7 +14,7 @@ steps = ["key NextPage"]
 [[story]]
 name = "An empty slot"
 screen = "pad_presets"
-steps = ["key PrevPage", "presets own"]
+steps = ["key PrevPage"]
 
 [[story]]
 name = "A saved custom preset"
@@ -59,12 +59,12 @@ steps = ["press BTN_PAD_RightTrigger", "row LST_EDIT 1", "row LST_PICK 2"]
 [[story]]
 name = "A built-in preset edited with every slot in use"
 screen = "pad_presets"
-steps = ["presets saved 4", "press BTN_PAD_South"]
+steps = ["presets saved 10", "press BTN_PAD_South", "row LST_EDIT 0", "row LST_PICK 0", "presets own"]
 
 [[story]]
-name = "Four saved, and no empty slot"
+name = "Ten saved, and no empty slot"
 screen = "pad_presets"
-steps = ["presets saved 4", "key PrevPage"]
+steps = ["presets saved 10", "key PrevPage"]
 
 [[story]]
 name = "A callout reached by the keys"

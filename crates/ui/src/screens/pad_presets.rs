@@ -63,12 +63,11 @@
 use fmt_odyssey::gui::{Control, Gui, Rect};
 
 use super::key_mapping::{
-    Asking, At, Device, EMPTY_MARK, GUN_SAME, HOLD_SUFFIX, Line, PAD_CUSTOM_MAX, PAD_GUN_PREFIX,
-    PAD_MODIFIER, PAD_PAGE, PAD_PRESET, PAD_PRESET_DELETE, PAD_PRESET_RENAME, PAD_PRESET_SAVE,
-    PAD_PRESETS, PAD_YOURS, PAD_YOURS_DROP, PRESET_NAME_LONGEST, SECOND_SET, SECOND_SET_NAME,
-    WHEEL_ONLY, bound_key, button_paragraphs, button_words, custom_free, custom_name,
-    custom_number, custom_saved, custom_title, pad_token, preset_title, rename_word, sectioned,
-    sentences, slot_name,
+    Asking, At, Device, EMPTY_MARK, HOLD_SUFFIX, Line, PAD_CUSTOM_MAX, PAD_MODIFIER, PAD_PAGE,
+    PAD_PRESET, PAD_PRESET_DELETE, PAD_PRESET_RENAME, PAD_PRESET_SAVE, PAD_PRESETS, PAD_YOURS,
+    PAD_YOURS_DROP, PRESET_NAME_LONGEST, SECOND_SET, SECOND_SET_NAME, WHEEL_ONLY, bound_key,
+    button_paragraphs, button_words, custom_free, custom_name, custom_number, custom_saved,
+    custom_title, pad_token, preset_title, rename_word, sectioned, sentences, slot_name,
 };
 use crate::components::pad_diagram::{
     Callout, IN_WHEEL, IN_WHEEL_SHORT, LIT_REACH, Segment, Shown, Side, WHEEL_COLOUR, plan_of,
@@ -2760,14 +2759,17 @@ impl PadPresets {
         };
         let gun = self.gun_picking(vm);
         let changes = match self.picks_of(rows, slot, vm).get(index) {
-            Some(Pick::Same) => same_as_all(rows, &binding, slot),
+            Some(Pick::Same) => same_as_all(rows, &binding, slot, vm),
             // Each action on the button loses it alone, keeping its others
             // (`KeyRow::more`). One that acts in a moment of its own, on a
             // line of its own (`aside`: following while watching, an item
             // step), keeps it where the slot shows another (`bound`).
+            // An action the set of controls shown leaves out keeps it too: the
+            // player does not see it there.
             Some(Pick::None) => {
                 let on: Vec<&KeyRow> = (rows.iter())
                     .filter(|row| !row.action.is_empty() && bound_key(row) == binding)
+                    .filter(|row| row.action == PAD_MODIFIER || super::control_sets::shows(vm, row))
                     .filter(|row| in_wheel(row) == slot.wheel)
                     .collect();
                 // The chord modifier cannot be unbound, and its button's others
@@ -3098,13 +3100,9 @@ impl PadPresets {
         let rows = self.picking_rows(vm);
         let rows = rows.as_slice();
         let binding = binding(rows, button, *slot).unwrap_or_else(String::new);
-        // On the slot, by its row or (with a gun) a row more for it
-        // (`KeyRow::also`).
-        let has = |row: &KeyRow| {
-            (rows.iter()).any(|other| other.action == row.action && bound_key(other) == binding)
-        };
+        let has = |row: &KeyRow| on_binding(rows, row, &binding);
         let current = |has: bool| (has && marked).then(|| strings::bytes(CURRENT));
-        let same = same_as_all(rows, &binding, *slot).is_empty();
+        let same = same_as_all(rows, &binding, *slot, vm).is_empty();
         let list = self
             .picks_of(rows, *slot, vm)
             .into_iter()
@@ -3119,7 +3117,10 @@ impl PadPresets {
                 Pick::None => Row {
                     text: strings::bytes(NONE),
                     value: current(!rows.iter().any(|row| {
-                        !row.action.is_empty() && in_wheel(row) == slot.wheel && has(row)
+                        !row.action.is_empty()
+                            && in_wheel(row) == slot.wheel
+                            && super::control_sets::shows(vm, row)
+                            && has(row)
                     })),
                     // It does nothing on the chord modifier's button (`pick`).
                     look: crate::paint::Look {
@@ -3824,9 +3825,9 @@ impl Screen for PadPresets {
                 let rows = self.picking_rows(vm);
                 let rows = rows.as_slice();
                 let binding = binding(rows, &button, slot).unwrap_or_else(String::new);
-                let at = self.picks_of(rows, slot, vm).iter().position(
-                    |pick| matches!(pick, Pick::Action(at) if bound_key(&rows[*at]) == binding),
-                );
+                let at = self.picks_of(rows, slot, vm).iter().position(|pick| {
+                    matches!(pick, Pick::Action(at) if on_binding(rows, &rows[*at], &binding))
+                });
                 self.cursor = Some(at.unwrap_or(0));
                 self.picked = at.unwrap_or(0);
                 self.clash = None;
@@ -6457,22 +6458,36 @@ pub fn foot_gap(back: i32) -> i32 {
     ((back + 6) / 12).max(1)
 }
 
+/// Whether `row`'s action is on `binding` among `rows`, by its own row or
+/// by a row more for another of its buttons (`KeyRow::also`).
+fn on_binding(rows: &[KeyRow], row: &KeyRow, binding: &str) -> bool {
+    (rows.iter()).any(|other| other.action == row.action && bound_key(other) == binding)
+}
+
 /// The settings that make `binding` (a way of pressing a button, `slot`)
 /// do with a gun what it does with any weapon (`Pick::Same`), among `rows`
 /// as their "Guns" bindings (`key_mapping::gun_rows`): each action
-/// with a "Guns" binding of its own, there or away from there, has it
-/// cleared (`GUN_SAME`). None where it already does.
-fn same_as_all(rows: &[KeyRow], binding: &str, slot: Slot) -> Vec<(String, String)> {
+/// with a "Guns" binding of its own there has that one cleared, and keeps
+/// its others on other buttons. None where it already does, and none for an
+/// action that the set of controls shown leaves out.
+fn same_as_all(
+    rows: &[KeyRow],
+    binding: &str,
+    slot: Slot,
+    vm: &ViewModel,
+) -> Vec<(String, String)> {
     rows.iter()
+        .filter(|row| !row.also && super::control_sets::shows(vm, row))
         .filter(|row| super::key_mapping::gunned(row) && in_wheel(row) == slot.wheel)
-        .filter(|row| {
-            row.gun.is_some() && (row.key == binding || row.gun_key.as_deref() == Some(binding))
-        })
-        .map(|row| {
-            (
-                format!("{PAD_GUN_PREFIX}{}", row.action),
-                GUN_SAME.to_string(),
-            )
+        .filter_map(|row| {
+            let own = super::key_mapping::gun_list(row.gun.as_deref()?);
+            let kept: Vec<&str> = (own.iter().copied())
+                .filter(|chord| *chord != binding)
+                .collect();
+            (kept.len() < own.len()).then(|| {
+                let kept = super::key_mapping::keys_value(&kept);
+                super::key_mapping::layer_setting(Device::Pad, true, &row.action, &kept)
+            })
         })
         .collect()
 }

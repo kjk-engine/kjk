@@ -2375,14 +2375,14 @@ impl Stack {
             entry.clock = self.clock;
             entry.regrow();
             let moving = entry.screen.motion();
-            let before = intents.len();
             entry
                 .screen
                 .advance(input.dt.min(MOTION_STEP), &mut intents);
             // A screen that opens another by itself (the box that names a preset
-            // just saved) takes none of the frame's input: it was not meant for
-            // the one opening, and must not open a second beside it.
-            let opens = intents[before..].iter().any(Intent::moves);
+            // just saved), or under the main menu's box after an update, takes
+            // none of the frame's input: it was not meant for the one opening,
+            // and must not open a second beside it.
+            let opens = intents.iter().any(Intent::moves);
             // A screen that its move closes this frame takes none of its
             // input. Keys kept during the move back to the screen under it
             // are then that screen's.

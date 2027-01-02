@@ -81,7 +81,7 @@ pub(crate) struct Held {
     /// Each bindable pad button held down, and the seconds since it went
     /// down, so that a hold of the hold time (`PadMap::hold_ms`) is sent
     /// once (`HELD_RAW`).
-    pad_down: std::collections::HashMap<GamepadButton, f32>,
+    pad_down: std::collections::HashMap<(Entity, GamepadButton), f32>,
     /// Whether each of `HOLDABLE` was down on a pad, the window focused, at the
     /// last frame.
     holdable: [bool; HOLDABLE.len()],
@@ -343,14 +343,14 @@ pub(crate) fn gather(
         // more, as held
         // (`Held:Pad:RightTrigger`), so that `KeyEntry` can bind its hold.
         for button in gamepad.digital().get_just_released() {
-            held.pad_down.remove(button);
+            held.pad_down.remove(&(entity, *button));
         }
         for button in gamepad
             .digital()
             .get_pressed()
             .filter(|button| crate::pad::is_bindable(**button))
         {
-            let since = held.pad_down.entry(*button).or_insert(0.0);
+            let since = held.pad_down.entry((entity, *button)).or_insert(0.0);
             if gamepad.just_pressed(*button) {
                 *since = 0.0;
             }

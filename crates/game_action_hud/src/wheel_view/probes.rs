@@ -41,6 +41,7 @@ pub fn probes() -> Checks {
             lightning_held_for_channel_run(),
         ),
         ("steps back and on, round the ends", steps_both_ways()),
+        ("a step holds under a held stick", step_under_stick()),
         (
             "Cancel shuts the wheel, nothing used",
             cancel_uses_nothing(),
@@ -98,6 +99,48 @@ fn steps_both_ways() -> Result<String, String> {
         format!(
             "(entry, arc item) highlighted {highlighted:?}; arc items after -1, -1, -1, 1, 1: {arc:?}; ring's first entry after -1, 1, 1: {turned:?}"
         ),
+    )
+}
+
+/// With the right stick held straight up on entry 0 of eight, a step on
+/// highlights entry 1, which keeps the highlight while the stick stays, a
+/// small drift of it too. Another step goes on to entry 2. The stick moved to
+/// the left takes the highlight to entry 6. Switch leader with the stick held
+/// keeps the entry it starts on likewise.
+fn step_under_stick() -> Result<String, String> {
+    let arcs = [(0, 0); 8];
+    let up = Vec2::new(0.0, 0.8);
+    let at = |wheel: &mut Wheel, stick: Vec2, steps: i32| {
+        wheel.frame(&Frame {
+            stick,
+            steps,
+            ..frame(true, &arcs)
+        });
+        wheel.at
+    };
+    let mut wheel = Wheel::default();
+    at(&mut wheel, Vec2::ZERO, 0);
+    let seen = [
+        at(&mut wheel, up, 0),
+        at(&mut wheel, up, 1),
+        at(&mut wheel, up, 0),
+        at(&mut wheel, up + Vec2::new(0.05, 0.0), 0),
+        at(&mut wheel, up, 1),
+        at(&mut wheel, up, 0),
+        at(&mut wheel, Vec2::new(-0.8, 0.0), 0),
+    ];
+    let ticks = wheel.landed;
+    let mut led = Wheel::default();
+    at(&mut led, up, 0);
+    led.land_on(&Frame {
+        stick: up,
+        start: Some(3),
+        ..frame(true, &arcs)
+    });
+    let leads = [at(&mut led, up, 0), at(&mut led, up, 0)];
+    check(
+        seen == [0, 1, 1, 1, 2, 2, 6].map(Some) && ticks == 2 && leads == [Some(3); 2],
+        format!("entries {seen:?}, {ticks} ticks; after Switch leader {leads:?}"),
     )
 }
 

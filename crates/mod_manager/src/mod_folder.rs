@@ -13,7 +13,7 @@ use serde::Serialize;
 use vfs::Game;
 
 use crate::fsio::{self, WriteFolder};
-use crate::issues::game_name;
+use crate::issues::{BOTH_GAMES_NAME, game_name};
 use crate::projects::template_of;
 use crate::{Error, ErrorCode, Result};
 
@@ -84,6 +84,8 @@ pub struct About {
     /// did not say it.
     pub description: String,
     pub game: Game,
+    /// The mod is for KOTOR and KOTOR II alike (`ModManifest::any_game`).
+    pub any_game: bool,
     pub version: String,
     /// How the maker made the mod, in one or two sentences.
     pub made: String,
@@ -120,6 +122,7 @@ impl About {
             name: manifest.name.clone(),
             description: manifest.description.clone().unwrap_or_else(String::new),
             game: manifest.game,
+            any_game: manifest.any_game,
             version: manifest.version.clone(),
             made,
             files: folders.chain(modules).collect(),
@@ -164,6 +167,7 @@ impl About {
                 "" => String::new(),
                 text => format!("{text}\n\n"),
             },
+            "GAME_NAME" if self.any_game => BOTH_GAMES_NAME.to_string(),
             "GAME_NAME" => game_name(self.game).to_string(),
             "VERSION" => self.version.clone(),
             "MADE" => self.made.clone(),

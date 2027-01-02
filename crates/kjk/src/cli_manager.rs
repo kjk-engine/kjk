@@ -810,8 +810,12 @@ fn used_by(profiles: &[String]) -> String {
     }
 }
 
-/// The name of the game with the key `key`.
+/// The name of the game with the key `key`, or of both games for a mod for
+/// KOTOR and KOTOR II alike.
 fn game_named(key: &'static str) -> &'static str {
+    if key == record::BOTH_GAMES {
+        return issues::BOTH_GAMES_NAME;
+    }
     vfs::Game::from_key(key).map_or(key, issues::game_name)
 }
 

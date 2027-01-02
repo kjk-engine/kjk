@@ -1146,6 +1146,36 @@ gamepad = { jump = "LS" }
     }
 }
 
+/// `game = "both"` is for a mod with nothing but controller presets for other
+/// modes. Any section that does something else is refused. The sections that
+/// say what the mod needs and where it loads are not.
+#[test]
+fn a_mod_for_both_games_has_presets_alone() {
+    let manifest = |game: &str, in_mod: &str, more: &str| {
+        record::ModManifest::from_toml(&format!(
+            "[mod]\nid = \"me.pre\"\nname = \"Pre\"\nversion = \"1.0.0\"\ngame = \"{game}\"\nengine_api = \"0.5\"\n{in_mod}\n[[controls.presets]]\nname = \"Pre\"\nabout = \"Jump on LS.\"\nmode = \"jedi_academy\"\ngamepad = {{ jump = \"LS\" }}\n{more}"
+        ))
+    };
+    for (in_mod, more) in [
+        ("", "[presentation]\nanim_driver = \"odyssey_native\"\n"),
+        ("", "[[provides]]\ninterface = \"a.b@1\"\n"),
+        ("", "[streaming]\nmulti_cell = true\n"),
+        ("overrides = [\"a.b@1\"]\n", ""),
+    ] {
+        manifest("k1", in_mod, more).expect("a mod for one game may have it");
+        let error = manifest("both", in_mod, more).expect_err("more than presets");
+        assert!(error.contains("nothing but"), "{in_mod}{more}: {error}");
+    }
+    for more in [
+        "",
+        "[requires]\nmods = [\"me.mode\"]\n",
+        "[order]\nafter = [\"me.mode\"]\n",
+    ] {
+        let both = manifest("both", "", more).expect("presets alone");
+        assert_eq!((both.any_game, both.game_key()), (true, "both"), "{more}");
+    }
+}
+
 /// A combat mode's input has buttons for guns only where the mode has
 /// `guns = true`.
 #[test]
