@@ -1,0 +1,26 @@
+# The stories of the screens in crates/ui/src/screens/pad_menu.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The controller menu's three tabs. The Layout tab's stories are in pad_presets.toml. The Bindings tab is the key mapping's screen on the controller's bindings, and the Settings tab is the options' controller page."
+
+[[story]]
+name = "The Bindings tab"
+screen = "pad_bindings"
+
+[[story]]
+name = "A binding focused"
+screen = "pad_bindings"
+steps = ["key Down", "key Down"]
+
+[[story]]
+name = "The Bindings tab with two slots saved"
+screen = "pad_bindings"
+steps = ["presets own", "presets saved 2"]
+
+[[story]]
+name = "Saving over a slot from the Bindings tab asked about"
+screen = "pad_bindings"
+steps = ["presets own", "presets saved 2", "key Activate"]
+
+[[story]]
+name = "The Settings tab"
+screen = "options_controller"

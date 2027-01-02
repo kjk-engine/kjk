@@ -77,6 +77,18 @@ pub struct UiInput {
     pub dt: f32,
 }
 
+impl UiInput {
+    /// Whether the player does anything this frame.
+    pub fn acts(&self) -> bool {
+        !(self.keys.is_empty() && self.raw.is_empty() && self.text.is_empty())
+            || self.moved
+            || self.click
+            || self.held
+            || self.wheel != 0.0
+            || self.turn != 0.0
+    }
+}
+
 impl Default for UiInput {
     fn default() -> UiInput {
         UiInput {

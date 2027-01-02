@@ -29,7 +29,7 @@
 
 use fmt_odyssey::gui::{Control, Gui, align};
 
-use crate::draw::DrawList;
+use crate::draw::{DrawList, Quad};
 use crate::paint::{ControlState, Look, Painter, intersect, rect_of};
 use crate::screens::hud::{BADGE_TALL, dot_at, label, ringed};
 use crate::vm::{WheelEntry, WheelView};
@@ -184,6 +184,18 @@ const EMPTY: &[u8] = b"Nothing to use";
 const POINTER_RADIUS: f32 = 5.0;
 /// The gap between an arrow and the label it stands by (layout pixels).
 const ARROW_GAP: f32 = 2.0;
+/// Beyond each end of an arc of two or more items, the steps (`Ring::arc_step`)
+/// from the end item to the middle of the small arrow along the arc, and
+/// to the middle of the buttons that step that way (`arc_ends`).
+const END_ARROW_AT: f32 = 0.7;
+const END_BADGE_AT: f32 = 1.5;
+/// The end arrow's length and width, and the end buttons' height, as
+/// shares of an arc item's side. The arrow is narrow, so its point reads.
+const END_ARROW: f32 = 0.5;
+const END_ARROW_WIDE: f32 = 0.3;
+const END_BADGE: f32 = 0.6;
+/// What the wheel says under an end's buttons when its chord is held.
+const HOLD: &[u8] = b"Hold";
 
 /// The ring slot that shows list entry `at`, when the ring shows the list
 /// of `entries` from `first` on. None when the entry is not on the ring.
@@ -391,9 +403,9 @@ impl Slot<'_> {
 /// Draws KOTOR 2's action arrows that say the ring turns: the arrow that
 /// turns it back with its bottom at `above`, and the arrow that turns it on
 /// with its top at `below`, both centred on `x`. While a controller plays,
-/// its bumper that turns the ring on (LB) stands left of the lower arrow.
-/// The upper arrow has no bumper, because no bumper turns the ring back.
-/// RB is the wheel's own key on a controller.
+/// the buttons of Previous power stand left of the upper arrow and those of
+/// Next power left of the lower one (the D-pad's down and up by
+/// default). An arrow whose action has no buttons has none beside it.
 fn arrows(
     gui: &Gui,
     wheel: &WheelView,
@@ -430,8 +442,10 @@ fn arrows(
                 quad.rect[1] = 2.0 * top + h - quad.rect[1] - quad.rect[3];
             }
         }
-        let badge = wheel.bumpers.as_ref().filter(|_| nth == 1);
-        if let Some(badge) = badge.map(|bumpers| &bumpers[nth]) {
+        let badge = (wheel.bumpers.as_ref())
+            .map(|bumpers| &bumpers[nth])
+            .filter(|badge| !badge.is_empty());
+        if let Some(badge) = badge {
             // Measured at its own shape first, then moved flush to the arrow.
             let tall = [top + (h - BADGE_TALL) / 2.0, BADGE_TALL];
             let wide = painter.badge_left(
@@ -442,6 +456,78 @@ fn arrows(
             let area = [left - ARROW_GAP - wide, tall[0], wide, tall[1]];
             painter.badge_left(badge, area, out);
         }
+    }
+}
+
+/// While a controller plays, the buttons that step the arc beyond each of
+/// its ends, `ends` (degrees): Next power's beyond the clockwise end, the
+/// way it steps, and Previous power's beyond the other, each upright with
+/// a small arrow (KOTOR 2's action arrow) between it and the end item,
+/// pointing along the arc the way the buttons step. A chord shows all its
+/// buttons; a held one says "Hold" under them. An end whose action is
+/// unbound shows nothing. `arc` is the arc's centre, radius (pixels) and
+/// step (degrees); `side` an arc item's side (pixels).
+fn arc_ends(
+    gui: &Gui,
+    wheel: &WheelView,
+    (centre, radius, step): ([f32; 2], f32, f32),
+    ends: [f32; 2],
+    side: f32,
+    painter: &mut Painter,
+    out: &mut DrawList,
+) {
+    let Some(bumpers) = wheel.bumpers.as_ref() else {
+        return;
+    };
+    for (nth, end) in ends.into_iter().enumerate() {
+        let badge = &bumpers[nth];
+        if badge.is_empty() {
+            continue;
+        }
+        // Previous power steps anticlockwise, Next power clockwise.
+        let way = if nth == 0 { -1.0 } else { 1.0 };
+        if let Some(arrow) = gui.find("BTN_ACTIONUP0") {
+            let angle = end + way * step * END_ARROW_AT;
+            let middle = point(centre, radius, angle);
+            let (long, wide) = (side * END_ARROW, side * END_ARROW_WIDE);
+            let rect = [middle[0] - wide / 2.0, middle[1] - long / 2.0, wide, long];
+            let from = out.quads.len();
+            painter.control(&placed(arrow, rect), &ControlState::default(), out);
+            // The picture points up: turned to the arc's way there.
+            turn(
+                &mut out.quads[from..],
+                middle,
+                (angle + way * 90.0).to_radians(),
+            );
+        }
+        let [x, y] = point(centre, radius, end + way * step * END_BADGE_AT);
+        let tall = side * END_BADGE;
+        let wide = painter.badge_left(
+            badge,
+            [0.0, 0.0, tall * 6.0, tall],
+            &mut DrawList::default(),
+        );
+        let held = wheel.bumpers_held[nth];
+        let words = if held { tall * 0.8 } else { 0.0 };
+        let top = y - (tall + words) / 2.0;
+        painter.badge_left(badge, [x - wide / 2.0, top, wide, tall], out);
+        if held {
+            let base = painter.palette.base;
+            let rect = [x - side, top + tall, side * 2.0, words];
+            ringed(painter, HOLD, rect, align::CENTRE | align::TOP, base, out);
+        }
+    }
+}
+
+/// `quads` turned `spin` radians clockwise about `middle`, as one picture.
+fn turn(quads: &mut [Quad], middle: [f32; 2], spin: f32) {
+    let (sin, cos) = spin.sin_cos();
+    for quad in quads {
+        let [x, y, w, h] = quad.rect;
+        let (dx, dy) = (x + w / 2.0 - middle[0], y + h / 2.0 - middle[1]);
+        let (tx, ty) = (dx * cos - dy * sin, dx * sin + dy * cos);
+        quad.rect = [middle[0] + tx - w / 2.0, middle[1] + ty - h / 2.0, w, h];
+        quad.spin += spin;
     }
 }
 
@@ -503,6 +589,12 @@ pub fn draw(gui: &Gui, wheel: &WheelView, pixel: f32, painter: &mut Painter) -> 
                     painter,
                     &mut out,
                 );
+            }
+            if arc_shown >= 2 {
+                let end = |place| arc_angle(ring.angles[at], place, arc_shown, ring.arc_step());
+                let arc = (centre, ring.arc() * tall, ring.arc_step());
+                let ends = [end(0), end(arc_shown - 1)];
+                arc_ends(gui, wheel, arc, ends, ARC_ENTRY * tall, painter, &mut out);
             }
         }
     }

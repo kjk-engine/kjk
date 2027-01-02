@@ -2427,7 +2427,7 @@ fn hide(commands: &mut Commands, model: Entity) {
 
 /// KOTOR's Heavy Repeating Blaster (its `baseitems.2da` row in KOTOR and
 /// KOTOR 2). In first person it is never raised to the eye, unlike the
-/// other repeating blasters (`Wielded::heavy_repeater`).
+/// other repeating guns (`Wielded::heavy_repeater`).
 pub const HEAVY_REPEATER: u16 = 24;
 
 /// A character's weapons as drawn (see the module documentation).

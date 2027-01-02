@@ -190,7 +190,7 @@ impl WeaponSounds {
         self.ammo.get(row)
     }
 
-    /// Every model the blasters' rows name: bolts and muzzle flashes.
+    /// Every model the guns' rows name: bolts and muzzle flashes.
     pub fn blaster_models(&self) -> Vec<String> {
         let models: BTreeSet<&String> = self
             .ammo

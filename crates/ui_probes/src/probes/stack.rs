@@ -353,6 +353,84 @@ fn wheeled_description() -> Vec<Option<(f32, f32)>> {
         .collect()
 }
 
+/// A screen over `scroll` that keeps its states (`Screen::keeps_states`): it
+/// counts how often its list is asked for, and its row says how often it was pressed.
+struct Keeps {
+    asked: Arc<AtomicUsize>,
+    presses: usize,
+}
+
+impl Screen for Keeps {
+    fn id(&self) -> ScreenId {
+        ScreenId("keeps")
+    }
+    fn layout(&self) -> &str {
+        "scroll"
+    }
+    fn keeps_states(&self) -> bool {
+        true
+    }
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        if control.tag != "LIST" {
+            return ControlState::default();
+        }
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        ControlState {
+            list: Some(ListView {
+                rows: vec![Row {
+                    text: format!("{} {}", self.presses, vm.pad_kind).into_bytes(),
+                    ..Row::default()
+                }],
+                ..ListView::default()
+            }),
+            ..ControlState::default()
+        }
+    }
+    fn press(&mut self, _: &str, _: &ViewModel, _: &mut Vec<Intent>) {}
+    fn row(&mut self, _: &str, _: usize, _: &ViewModel, _: &mut Vec<Intent>) {
+        self.presses += 1;
+    }
+}
+
+/// A screen that keeps its states makes its list's rows a few times a frame at
+/// most while nothing happens, and never shows an old one: not after a press,
+/// nor with another view model, in a step or asked for outside one.
+pub(super) fn states_kept() -> Vec<Check> {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut stack = Stack::new(no_screens);
+    stack.push(Box::new(Keeps {
+        asked: asked.clone(),
+        presses: 0,
+    }));
+    let mut assets = Fake::new();
+    assets.layouts = BTreeMap::from([("scroll", scroll_layout_of(4))]);
+    let named = |kind: &str| ViewModel {
+        pad_kind: kind.into(),
+        ..ViewModel::default()
+    };
+    let (one, two) = (named("one"), named("two"));
+    let row = |stack: &Stack, vm: &ViewModel| {
+        (stack.state_of("LIST", vm))
+            .and_then(|state| state.list)
+            .map(|list| String::from_utf8_lossy(&list.rows[0].text).into_owned())
+            .unwrap_or_else(String::new)
+    };
+    for _ in 0..3 {
+        stack.step(&mut assets, &one, &keys(&[]));
+    }
+    asked.store(0, Ordering::Relaxed);
+    stack.step(&mut assets, &one, &keys(&[]));
+    let idle = asked.load(Ordering::Relaxed);
+    let mut seen = vec![row(&stack, &one), row(&stack, &two)];
+    stack.click_row("LIST", 0);
+    stack.step(&mut assets, &two, &keys(&[]));
+    seen.push(row(&stack, &two));
+    vec![check("stack_states_kept", {
+        let said = format!("asked for {idle} times in an idle frame; {seen:?}");
+        expect(&said, idle <= 3 && seen == ["0 one", "0 two", "1 two"]).map(|()| said.clone())
+    })]
+}
+
 fn grid_layout() -> Gui {
     root(vec![
         button("BTN_A", [0, 0, 50, 20], b"a"),

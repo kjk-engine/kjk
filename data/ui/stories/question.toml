@@ -1,0 +1,77 @@
+# The stories of the screens in crates/ui/src/screens/question.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The one box the controller menu asks every question in: Yes and No, Swap and Replace with a line that says what the focused answer does, or a list of choices and Cancel. Each story opens the box with the words the menu gives it."
+
+[[story]]
+name = "Default asked about"
+screen = "pad_preset_confirm:default:"
+
+[[story]]
+name = "Yes focused"
+screen = "pad_preset_confirm:default:"
+steps = ["pad xbox", "key Up"]
+
+[[story]]
+name = "Custom bindings let go"
+screen = "pad_preset_confirm:discard:"
+steps = ["pad playstation"]
+
+[[story]]
+name = "A preset restored"
+screen = "pad_preset_confirm:revert:default"
+steps = ["pad xbox"]
+
+[[story]]
+name = "Custom bindings kept aside replaced"
+screen = "pad_replace_yours:\u001epad.jump\u001dNorth"
+steps = ["pad xbox"]
+
+[[story]]
+name = "Custom bindings kept aside, the first choice focused"
+screen = "pad_replace_yours:\u001epad.jump\u001dNorth"
+steps = ["pad xbox", "key Up", "key Up"]
+
+[[story]]
+name = "Replace had by a hold"
+screen = "pad_bind_ask:Crouch is already on {East}.\nCrouch will have no button. Hold {South} to replace anyway.\nH\nlive\nW\t\tJump moves to {East}. Crouch moves to {South}.\nS\tpad.crouch\tSouth\nS\tpad.jump\tEast\nA\tpad.crouch\tnone\nA\tpad.jump\tEast"
+steps = ["pad xbox", "key Down"]
+
+[[story]]
+name = "Replace held half its time"
+screen = "pad_bind_ask:Crouch is already on {East}.\nCrouch will have no button. Hold {South} to replace anyway.\nHN\nlive\nA\tpad.crouch\tnone\nA\tpad.jump\tEast"
+steps = ["pad xbox", "raw Pad:South", "wait 0.5"]
+
+[[story]]
+name = "Replace tapped, its line lit"
+screen = "pad_bind_ask:Crouch is already on {East}.\nCrouch will have no button. Hold {South} to replace anyway.\nHN\nlive\nA\tpad.crouch\tnone\nA\tpad.jump\tEast"
+steps = ["pad xbox", "press BTN_CANCEL"]
+
+[[story]]
+name = "Replace greyed beside Swap, under the mouse"
+screen = "pad_bind_ask:Crouch is already on {East}.\nJump already has 3 buttons.\n0\nlive\nW\t\tJump moves from {South} to {East}. Crouch moves to {South}.\nS\tpad.jump\tEast"
+steps = ["hover BTN_CANCEL"]
+
+[[story]]
+name = "Replace greyed alone"
+screen = "pad_bind_ask:Crouch is already on {East}.\nJump already has 3 buttons.\n0N\n"
+steps = ["pad xbox"]
+
+[[story]]
+name = "A long question and long lines"
+screen = "pad_bind_ask:Switch to the previous interaction, Low ready or holster weapon and Saber style or pistol grip are already on {LB+DPadDown} (hold).\nSaber throw/kata/ranged feat moves from {LB+DPadUp} (hold) to {LB+DPadDown} (hold). Low ready or holster weapon and Saber style or pistol grip lose {LB+DPadDown} (hold). Switch to the previous interaction will have no button.\n1\nlive\nW\t\tSaber throw/kata/ranged feat moves to {LB+DPadDown} (hold)."
+steps = ["pad xbox"]
+
+[[story]]
+name = "Which button gives way"
+screen = "pad_bind_choose:replacing\nJump\nLB+East\nlive\nSouth\tM\tpad.jump\u001eEast\nLB+DPadUp:Hold\tM\tpad.jump\u001eEast\nDPadLeft\tM\tpad.jump\u001eEast"
+steps = ["pad xbox", "key Down"]
+
+[[story]]
+name = "Cancel focused under the buttons"
+screen = "pad_bind_choose:replacing\nJump\nLB+East\nlive\nSouth\tM\tpad.jump\u001eEast\nDPadLeft\tM\tpad.jump\u001eEast"
+steps = ["pad deck", "key Down", "key Down", "key Down"]
+
+[[story]]
+name = "The update's message"
+screen = "pad_original"
+steps = ["pad xbox"]

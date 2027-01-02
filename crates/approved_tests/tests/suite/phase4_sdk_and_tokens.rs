@@ -370,6 +370,7 @@ fn key_entry_handles_modpad_bindings_on_pad_device() {
         key: "RightThumb".to_string(),
         movement: false,
         shares: Vec::new(),
+        ..Default::default()
     });
     let mut entry = KeyEntry::new("modpad.target-lock-on.lock", &vm);
     let mut intents = Vec::new();

@@ -253,6 +253,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 name: "Purge Bleed".into(),
                 default_key: None,
                 default_gamepad: None,
+                default_gamepad_guns: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 7,
                     pause_policy: ActionPausePolicy::BufferUntilResume,
@@ -267,6 +268,7 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
                 name: "Inspect".into(),
                 default_key: None,
                 default_gamepad: None,
+                default_gamepad_guns: None,
                 kind: ResolvedModInputKind::Action {
                     tag: 9,
                     pause_policy: ActionPausePolicy::RunZeroDt,
@@ -277,6 +279,8 @@ fn on_press_resolves_declared_mod_input_and_enforces_pause_and_replaces_hud() {
         pause_actions: vec![(0, 9)],
         sim_modes: Vec::new(),
         component_lifetimes: Default::default(),
+        control_sets: Vec::new(),
+        mode_presets: Vec::new(),
         component_places: Default::default(),
     };
 

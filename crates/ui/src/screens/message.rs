@@ -7,6 +7,8 @@
 
 use fmt_odyssey::gui::{Control, Gui, Rect, align};
 
+use asset_odyssey::font::Font;
+
 use crate::draw::{Sizing, Textures};
 use crate::intent::Intent;
 use crate::paint::{ControlState, ListView, Row, fill_tokens, rows_that_fit, wrap};
@@ -19,8 +21,116 @@ use crate::vm::ViewModel;
 /// What a talk-table entry's tokens (`<CUSTOM0>`, by name) are filled with.
 pub type Tokens = Vec<(&'static str, Vec<u8>)>;
 
+/// Words with pictures of a pad's buttons in them, one of `buttons` at each
+/// `paint::BUTTON_MARK` (`key_mapping::button_words`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pictured {
+    pub words: Vec<u8>,
+    pub buttons: Vec<String>,
+}
+
+impl Pictured {
+    /// `label` with a picture for each button it names in braces ("{LB+South}").
+    pub fn of(label: &str, vm: &ViewModel) -> Pictured {
+        let (words, buttons) = super::key_mapping::button_words(label, vm);
+        Pictured { words, buttons }
+    }
+
+    pub fn row(&self) -> Row {
+        Row {
+            text: self.words.clone(),
+            buttons: self.buttons.clone(),
+            ..Row::default()
+        }
+    }
+
+    /// How tall a row of these words is, in `font`: a line, and with pictures,
+    /// which are as tall as their row, a little more, so that a chord's are
+    /// easy to read.
+    fn row_tall(&self, font: &Font) -> i32 {
+        const PICTURED: f32 = 1.3;
+        let line = font.line_height();
+        let tall = if self.buttons.is_empty() {
+            line
+        } else {
+            line * PICTURED
+        };
+        tall.ceil().max(1.0) as i32
+    }
+
+    /// The words as `font` measures them, each picture as wide as it is drawn
+    /// in a row of `proto`: letters in its place, as many as are as wide. The
+    /// words are drawn `scale` times the font's size.
+    fn measured(
+        &self,
+        (textures, source): (&mut dyn Textures, Source),
+        proto: &Control,
+        (font, scale): (&Font, f32),
+    ) -> Vec<u8> {
+        const LETTER: u8 = b'0';
+        let mark = crate::paint::BUTTON_MARK;
+        let mut proto = proto.clone();
+        proto.extent.height = self.row_tall(font);
+        let letter = font.measure(&[LETTER]).max(1.0);
+        let mut words = Vec::with_capacity(self.words.len());
+        let mut buttons = self.buttons.iter();
+        for &byte in &self.words {
+            match (byte == mark).then(|| buttons.next()).flatten() {
+                Some(button) => {
+                    let picture = std::slice::from_ref(button);
+                    let wide = crate::paint::row_wide(textures, source, &proto, &[mark], picture);
+                    let letters = (wide.unwrap_or(0.0) / scale / letter).ceil().max(1.0);
+                    words.extend(std::iter::repeat_n(LETTER, letters as usize));
+                }
+                None => words.push(byte),
+            }
+        }
+        words
+    }
+
+    /// The words on `lines`, `measured`'s wrapped, each with its own pictures.
+    fn on_lines(&self, lines: Vec<Vec<u8>>) -> Vec<Pictured> {
+        if self.buttons.is_empty() {
+            return (lines.into_iter())
+                .map(|words| Pictured {
+                    words,
+                    buttons: Vec::new(),
+                })
+                .collect();
+        }
+        let mut words = self.words.split(|byte| matches!(byte, b' ' | b'\n'));
+        let mut buttons = self.buttons.iter().cloned();
+        (lines.iter())
+            .map(|line| {
+                let count = line.split(|byte| *byte == b' ').count();
+                let words = (words.by_ref().take(count).collect::<Vec<_>>()).join(&b' ');
+                let marks = words
+                    .iter()
+                    .filter(|byte| **byte == crate::paint::BUTTON_MARK);
+                let buttons = buttons.by_ref().take(marks.count()).collect();
+                Pictured { words, buttons }
+            })
+            .collect()
+    }
+
+    /// The words wrapped to `width` on lines as even as they can be
+    /// (`evenly`), drawn `scale` times the font's size.
+    pub(super) fn evenly(
+        &self,
+        drawn: (&mut dyn Textures, Source),
+        proto: &Control,
+        (font, scale): (&Font, f32),
+        width: f32,
+    ) -> Vec<Pictured> {
+        let words = self.measured(drawn, proto, (font, scale));
+        self.on_lines(evenly(font, &words, width / scale))
+    }
+}
+
 enum Words {
     Text(String),
+    /// A question's: on lines as even as they can be (`evenly`).
+    Question(Pictured),
     Strref(u32, Tokens),
     /// In the game's code page.
     Said(Vec<u8>),
@@ -30,7 +140,7 @@ pub struct Message {
     words: Words,
     /// The words wrapped to the grown box, a row each, once its layout is
     /// in (`fit`).
-    lines: Option<Vec<Vec<u8>>>,
+    lines: Option<Vec<Pictured>>,
     /// The box is KOTOR 2's datapad box (`datapad_box`), not its message
     /// box.
     datapad: bool,
@@ -47,6 +157,12 @@ impl Message {
 
     pub fn new(text: &str) -> Message {
         Message::of(Words::Text(text.to_string()))
+    }
+
+    /// A question's words, on lines as even as they can be, with the pictures of
+    /// the buttons they name.
+    pub fn question(words: Pictured) -> Message {
+        Message::of(Words::Question(words))
     }
 
     /// `words` in the game's code page.
@@ -187,6 +303,10 @@ impl Screen for Restore {
 }
 
 impl Screen for Message {
+    fn still(&self) -> bool {
+        true
+    }
+
     fn id(&self) -> ScreenId {
         ScreenId("message")
     }
@@ -200,19 +320,14 @@ impl Screen for Message {
             "LB_MESSAGE" => match (&self.lines, &self.words) {
                 (Some(lines), _) => ControlState {
                     list: Some(ListView {
-                        rows: lines
-                            .iter()
-                            .map(|line| Row {
-                                text: line.clone(),
-                                ..Row::default()
-                            })
-                            .collect(),
+                        rows: lines.iter().map(Pictured::row).collect(),
                         fit: true,
                         ..ListView::default()
                     }),
                     ..ControlState::default()
                 },
                 (None, Words::Text(text)) => description(&strings::bytes(text)),
+                (None, Words::Question(words)) => description(&words.words),
                 (None, Words::Strref(strref, tokens)) => ControlState {
                     strref: Some(*strref),
                     tokens: tokens.clone(),
@@ -243,18 +358,27 @@ impl Screen for Message {
     }
 
     fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+        let mut even = false;
+        let plain = |words| Pictured {
+            words,
+            buttons: Vec::new(),
+        };
         let words = match &self.words {
-            Words::Text(text) => strings::bytes(text),
+            Words::Text(text) => plain(strings::bytes(text)),
+            Words::Question(words) => {
+                even = true;
+                words.clone()
+            }
             Words::Strref(strref, tokens) => match textures.text(Source::Campaign, *strref) {
-                Some(words) => fill_tokens(words, tokens),
+                Some(words) => plain(fill_tokens(words, tokens)),
                 None => return,
             },
-            Words::Said(words) => words.clone(),
+            Words::Said(words) => plain(words.clone()),
         };
         if self.datapad {
             datapad_box(gui, textures);
         }
-        self.lines = fit(gui, textures, source, &words);
+        self.lines = fit(gui, textures, source, (&words, even));
     }
 }
 
@@ -281,7 +405,7 @@ impl Message {
             proto.extent.top - list.extent.top,
         );
         let rows: i32 = (lines.iter())
-            .map(|line| crate::paint::row_height(textures, source, proto, true, line))
+            .map(|line| crate::paint::row_height(textures, source, proto, true, &line.words))
             .sum::<i32>()
             + list.padding * (lines.len() as i32 - 1).max(0);
         let room = list.extent.top;
@@ -485,8 +609,8 @@ fn fit(
     gui: &mut Gui,
     textures: &mut dyn Textures,
     source: Source,
-    words: &[u8],
-) -> Option<Vec<Vec<u8>>> {
+    (pictured, even): (&Pictured, bool),
+) -> Option<Vec<Pictured>> {
     let growth = Growth::of(textures);
     let at = gui
         .controls
@@ -494,9 +618,11 @@ fn fit(
         .position(|control| control.tag == "LB_MESSAGE")?;
     let font = gui.controls[at].proto.as_ref()?.text.as_ref()?.font.clone();
     let (_, font) = textures.font(source, &font)?;
-    let pitch = font.line_height().ceil().max(1.0) as i32;
+    let pitch = pictured.row_tall(&font);
     let proto = gui.controls[at].proto.as_deref_mut()?;
     proto.extent.height = pitch;
+    let words = pictured.measured((textures, source), proto, (&font, 1.0));
+    let words = words.as_slice();
     let lines = |gui: &Gui| {
         let list = &gui.controls[at];
         let width = list.proto.as_ref().map_or(0, |proto| proto.extent.width);
@@ -519,12 +645,45 @@ fn fit(
             taller(gui, pitch);
         }
     }
-    Some(lines(gui).0)
+    if even {
+        let width = (gui.controls[at].proto.as_ref()).map_or(0, |proto| proto.extent.width);
+        return Some(pictured.on_lines(evenly(&font, words, width as f32)));
+    }
+    Some(pictured.on_lines(lines(gui).0))
+}
+
+/// `words` wrapped to `width` on as few lines as `wrap` takes, but each
+/// paragraph's as even as they can be, so that none ends on a line of one word,
+/// and with no line broken at the "+" of a chord ("LB + RB") where that can be
+/// helped.
+fn evenly(font: &Font, words: &[u8], width: f32) -> Vec<Vec<u8>> {
+    const STEP: f32 = 4.0;
+    let breaks_chord = |lines: &[Vec<u8>]| {
+        (lines.windows(2)).any(|pair| pair[0].ends_with(b"+") || pair[1].starts_with(b"+"))
+    };
+    (words.split(|&byte| byte == b'\n'))
+        .flat_map(|paragraph| {
+            let mut best = wrap(font, paragraph, width);
+            let count = best.len();
+            let mut narrower = width - STEP;
+            while count > 1 && narrower > 0.0 {
+                let lines = wrap(font, paragraph, narrower);
+                if lines.len() > count || lines.iter().any(|line| font.measure(line) > narrower) {
+                    break;
+                }
+                if !breaks_chord(&lines) || breaks_chord(&best) {
+                    best = lines;
+                }
+                narrower -= STEP;
+            }
+            best
+        })
+        .collect()
 }
 
 /// `confirm` `by` wider about its middle, the list and its rows as much
 /// wider, the other controls kept in the middle.
-fn wider(gui: &mut Gui, list: usize, by: i32) {
+pub(super) fn wider(gui: &mut Gui, list: usize, by: i32) {
     gui.extent.width += by;
     gui.extent.left -= by / 2;
     for (at, control) in gui.controls.iter_mut().enumerate() {
@@ -540,4 +699,58 @@ fn wider(gui: &mut Gui, list: usize, by: i32) {
             bar.extent.left += by;
         }
     }
+}
+
+impl Message {
+    /// The box widened before its words wrap to more than `lines` lines
+    /// (`widen_first`). The controller menu's questions name a preset, whose
+    /// name the player may make long: in a small window they took four lines or
+    /// five in a box a third of the screen wide. Then the box grows as any
+    /// message box does (`fit`).
+    pub fn widen_first(
+        &self,
+        gui: &mut Gui,
+        textures: &mut dyn Textures,
+        source: Source,
+        lines: usize,
+        widest: f32,
+    ) {
+        if let Words::Question(words) = &self.words {
+            let words = std::slice::from_ref(words);
+            widen_first(gui, (textures, source), words, lines, widest);
+        }
+    }
+}
+
+/// `confirm` widened about its middle while any of `words` wraps to more than
+/// `lines` lines, up to `widest` of the screen's width (the box is centred, so
+/// the screen is as wide as twice its middle), and the font it measured them
+/// in; none when the list or its font is not there to measure with.
+pub(super) fn widen_first(
+    gui: &mut Gui,
+    (textures, source): (&mut dyn Textures, Source),
+    words: &[Pictured],
+    lines: usize,
+    widest: f32,
+) -> Option<std::sync::Arc<Font>> {
+    let at = (gui.controls.iter()).position(|control| control.tag == "LB_MESSAGE")?;
+    let font = gui.controls[at].proto.as_ref()?.text.as_ref()?.font.clone();
+    let (_, font) = textures.font(source, &font)?;
+    let proto = gui.controls[at].proto.as_deref()?;
+    let words: Vec<Vec<u8>> = (words.iter())
+        .map(|words| words.measured((&mut *textures, source), proto, (&font, 1.0)))
+        .collect();
+    let screen = 2 * gui.extent.left + gui.extent.width;
+    let widest = (screen as f32 * widest) as i32;
+    // An even step, as half of it goes on each side (`wider`): an odd one would
+    // lose half a pixel each time, and move the box off the middle.
+    let step = 2 * (4.0 * textures.sizing().pixel).round().max(1.0) as i32;
+    let too_many = |gui: &Gui| {
+        let room = (gui.controls[at].proto.as_deref()).map_or(0, |proto| proto.extent.width);
+        (words.iter()).any(|words| wrap(&font, words, room as f32).len() > lines)
+    };
+    while too_many(gui) && gui.extent.width + step <= widest {
+        wider(gui, at, step);
+    }
+    Some(font)
 }

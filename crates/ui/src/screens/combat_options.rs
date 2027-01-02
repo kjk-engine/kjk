@@ -570,6 +570,10 @@ fn list_rows(vm: &ViewModel) -> ListView {
 }
 
 impl Screen for CombatOptions {
+    fn still(&self) -> bool {
+        true
+    }
+
     fn accept(&self) -> Option<&str> {
         Some("BTN_BACK")
     }

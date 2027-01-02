@@ -1,6 +1,6 @@
 //! Where blaster shots end, and the disruptor's shot, from the presented
 //! snapshots, drawn with KOTOR's effects (`context/artifacts/
-//! kotor-blasters/SURVEY.md`); the fire, muzzle flashes and deflections
+//! kotor-guns/SURVEY.md`); the fire, muzzle flashes and deflections
 //! are `combat_fx`'s:
 //!
 //! - The disruptor, a hitscan, has nothing in flight: its shot shows as its

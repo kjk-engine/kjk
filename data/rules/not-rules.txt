@@ -1371,6 +1371,32 @@ crates/combat_rtwp_types/src/actions.rs USE_FEAT  # wire action tag for use_feat
 crates/combat_rtwp_types/src/actions.rs USE_FEAT_LEN  # byte length of the base use_feat action payload
 crates/combat_rtwp_types/src/actions.rs USE_POWER  # wire action tag for use_power
 crates/combat_rtwp_types/src/actions.rs USE_POWER_LEN  # byte length of the base use_power action payload
+crates/combat_rtwp_types/src/actions.rs BAR_DOWN  # view input tag for bar_down
+crates/combat_rtwp_types/src/actions.rs BAR_LEFT  # view input tag for bar_left
+crates/combat_rtwp_types/src/actions.rs BAR_RIGHT  # view input tag for bar_right
+crates/combat_rtwp_types/src/actions.rs BAR_UP  # view input tag for bar_up
+crates/combat_rtwp_types/src/actions.rs BAR_USE  # view input tag for bar_use
+crates/combat_rtwp_types/src/actions.rs KEY_BAR_1  # view input tag for key_bar_1
+crates/combat_rtwp_types/src/actions.rs KEY_BAR_2  # view input tag for key_bar_2
+crates/combat_rtwp_types/src/actions.rs KEY_BAR_3  # view input tag for key_bar_3
+crates/combat_rtwp_types/src/actions.rs KEY_BAR_4  # view input tag for key_bar_4
+crates/combat_rtwp_types/src/actions.rs KEY_BAR_5  # view input tag for key_bar_5
+crates/combat_rtwp_types/src/actions.rs KEY_BAR_6  # view input tag for key_bar_6
+crates/combat_rtwp_types/src/actions.rs KEY_PAUSE  # view input tag for key_pause
+crates/combat_rtwp_types/src/actions.rs KEY_STRAFE_LEFT  # view input tag for key_strafe_left
+crates/combat_rtwp_types/src/actions.rs KEY_STRAFE_RIGHT  # view input tag for key_strafe_right
+crates/combat_rtwp_types/src/actions.rs KEY_TARGET_1  # view input tag for key_target_1
+crates/combat_rtwp_types/src/actions.rs KEY_TARGET_2  # view input tag for key_target_2
+crates/combat_rtwp_types/src/actions.rs KEY_TARGET_3  # view input tag for key_target_3
+crates/combat_rtwp_types/src/actions.rs KEY_TARGET_NEXT  # view input tag for key_target_next
+crates/combat_rtwp_types/src/actions.rs KEY_TARGET_PREV  # view input tag for key_target_prev
+crates/combat_rtwp_types/src/actions.rs KEY_TARGET_USE  # view input tag for key_target_use
+crates/combat_rtwp_types/src/actions.rs TARGET_DOWN  # view input tag for target_down
+crates/combat_rtwp_types/src/actions.rs TARGET_LEFT  # view input tag for target_left
+crates/combat_rtwp_types/src/actions.rs TARGET_RIGHT  # view input tag for target_right
+crates/combat_rtwp_types/src/actions.rs TARGET_UP  # view input tag for target_up
+crates/combat_rtwp_types/src/actions.rs TARGET_USE  # view input tag for target_use
+crates/combat_rtwp_types/src/actions.rs USE_MEDPAC  # view input tag for use_medpac
 crates/combat_rtwp_types/src/lib.rs BUILTIN_INDEX_BASE  # first reserved built-in combat mode index at the top of u16
 crates/combat_rtwp_types/src/rows.rs ACTOR_BYTES  # byte length of a version 2 rtwp_actor component row
 crates/combat_rtwp_types/src/rows.rs ACTOR_BYTES_V1  # byte length of a version 1 rtwp_actor component row

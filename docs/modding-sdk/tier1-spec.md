@@ -37,9 +37,9 @@ Some files in a mod folder are never part of the mod. Section 13 lists them.
 id = "author.my_mod"         # Required: ASCII [a-z0-9._-] (normalized to lowercase; cannot start/end with `.` or `-`)
 name = "My Mod"              # Required display name
 version = "0.1.0"            # Required version string
-game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only)
+game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only) | "both" (only for a mod with nothing but `[[controls.presets]]` that each name a `mode`)
 tier = 1                     # Optional (defaults to 1, must be 1)
-engine_api = "0.4"           # Required: "0.1", "0.2", "0.3" or "0.4"
+engine_api = "0.5"           # Required: "0.1", "0.2", "0.3", "0.4" or "0.5"
 authors = ["Author"]         # Optional string array with the names of the makers as other players see them
 description = "..."          # Optional description
 license = "CC-BY-4.0"        # Optional short name of the licence (letters, digits, `.`, `-` and `+`, at most 64)
@@ -92,16 +92,17 @@ A kjk build older than the key `games` refuses a `mod.toml` that has it. Write `
 
 ### Engine API versions
 
-The game accepts four values of `engine_api`. Version `"0.4"` is the newest. Later versions of kjk keep everything that versions `"0.3"` and `"0.4"` define.
+The game accepts five values of `engine_api`. Version `"0.5"` is the newest. Later versions of kjk keep everything that versions `"0.3"`, `"0.4"` and `"0.5"` define.
 
 - `"0.1"` covers everything in this file except the level files of section 12.
 - `"0.2"` marks a mod written for Phase 4. The game reads it the same way as a `"0.1"` mod.
 - `"0.3"` adds two sections, one key and two ABIs. A mod may replace parts of the simulation in a `[sim]` section. A mod may choose the character animation driver in a `[presentation]` section. A mod key may say what happens while the game is paused with `pause_policy`. A mod's modules may use Sim ABI v7 and View ABI v3.
 - `"0.4"` adds the level files of section 12 and the four capabilities `areas`, `lighting`, `maps` and `ja_assets`.
+- `"0.5"` adds the `[controls]` section: a mod's keys (`[inputs.<id>]`) as a set of controls of their own on the controller menu, with the game's own controls it does not use left out, lines of the mod's own on its buttons, sections of its own in the lists, and, for a switchable `[sim]` mode, its own default buttons, keys and built-in presets. A mod may have presets for the game's own modes alone. `docs/MODS.md` describes it.
 
 The game compares versions as two numbers, the major and the minor version, never as text. Version `0.10` would be newer than `0.4`.
 
-A `[sim]` section, a `[presentation]` section or a `pause_policy` in a mod that declares an older version fails validation. A mod below `"0.4"` fails validation when it declares one of the four level capabilities or has one of the level folders. A mod of any version may declare settings for the Options screen in `[settings.<key>]` tables. `docs/MODS.md` describes each section, and `docs/WASM.md` describes the ABIs.
+A `[sim]` section, a `[presentation]` section or a `pause_policy` in a mod that declares an older version fails validation. A mod below `"0.4"` fails validation when it declares one of the four level capabilities or has one of the level folders. A `[controls]` section in a mod below `"0.5"` fails validation. A mod of any version may declare settings for the Options screen in `[settings.<key>]` tables. `docs/MODS.md` describes each section, and `docs/WASM.md` describes the ABIs.
 
 `[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It warns about `styles = true` and `styles/*.toml` files in the same way. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
 

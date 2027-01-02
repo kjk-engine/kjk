@@ -25,11 +25,37 @@ pub mod tag {
     pub const USE_CONSUMABLE: u16 = super::use_consumable_action::TAG;
 }
 
-/// Client-side view input tags for Classic KOTOR gamepad target/cancel bindings.
+/// Client-side view input tags for Classic KOTOR's own controls.
 pub mod view_tag {
     pub const TARGET_PREV: u8 = 0;
     pub const TARGET_NEXT: u8 = 1;
     pub const CANCEL: u8 = 7;
+    pub const TARGET_USE: u8 = 8;
+    pub const TARGET_UP: u8 = 9;
+    pub const TARGET_DOWN: u8 = 10;
+    pub const TARGET_LEFT: u8 = 11;
+    pub const TARGET_RIGHT: u8 = 12;
+    pub const BAR_USE: u8 = 13;
+    pub const BAR_UP: u8 = 14;
+    pub const BAR_DOWN: u8 = 15;
+    pub const BAR_LEFT: u8 = 16;
+    pub const BAR_RIGHT: u8 = 17;
+    pub const KEY_PAUSE: u8 = 18;
+    pub const KEY_TARGET_USE: u8 = 19;
+    pub const KEY_TARGET_PREV: u8 = 20;
+    pub const KEY_TARGET_NEXT: u8 = 21;
+    pub const KEY_STRAFE_LEFT: u8 = 22;
+    pub const KEY_STRAFE_RIGHT: u8 = 23;
+    pub const KEY_TARGET_1: u8 = 24;
+    pub const KEY_TARGET_2: u8 = 25;
+    pub const KEY_TARGET_3: u8 = 26;
+    pub const KEY_BAR_1: u8 = 27;
+    pub const KEY_BAR_2: u8 = 28;
+    pub const KEY_BAR_3: u8 = 29;
+    pub const KEY_BAR_4: u8 = 30;
+    pub const KEY_BAR_5: u8 = 31;
+    pub const KEY_BAR_6: u8 = 32;
+    pub const USE_MEDPAC: u8 = 33;
 }
 
 /// Bit flags in [`UseConsumable::flags`].

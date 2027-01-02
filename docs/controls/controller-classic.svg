@@ -54,72 +54,72 @@
 <text x="715" y="136" class="glyph" text-anchor="middle">RB</text>
 </g>
 <text x="360" y="100" class="main" text-anchor="end"><tspan class="key">LT</tspan>  Previous target</text>
-<text x="360" y="118" class="sub" text-anchor="end">Hostiles in combat · LB+LT: solo mode</text>
+<text x="360" y="118" class="sub" text-anchor="end">Hostiles in combat</text>
 <polyline class="lead" points="368,96 525,146"/>
 <circle class="dot" cx="525" cy="146" r="3"/>
-<text x="360" y="160" class="main" text-anchor="end"><tspan class="key">LB</tspan>  Hold: Personal Action Bar layer (LB+…)</text>
+<text x="360" y="160" class="main" text-anchor="end"><tspan class="key">LB</tspan>  Hold: chord modifier (LB+…)</text>
 <text x="360" y="178" class="sub" text-anchor="end">Menus: previous tab</text>
 <polyline class="lead" points="368,156 512,176"/>
 <circle class="dot" cx="512" cy="176" r="3"/>
 <text x="360" y="285" class="main" text-anchor="end"><tspan class="key">Left stick</tspan>  Move leader (cancels action queue)</text>
-<text x="360" y="303" class="sub" text-anchor="end">Click (L3): toggle stealth</text>
+<text x="360" y="303" class="sub" text-anchor="end">Click: stealth · LB+click: solo mode</text>
 <polyline class="lead" points="368,281 520,305"/>
 <circle class="dot" cx="520" cy="305" r="3"/>
 <text x="335" y="340" class="glyph" style="font-size:15px">↑</text>
-<text x="316" y="345" class="main" text-anchor="end">Cycle target option up</text>
-<text x="316" y="363" class="sub" text-anchor="end">LB: cycle personal bar item up</text>
+<text x="316" y="345" class="main" text-anchor="end">Target action up</text>
+<text x="316" y="363" class="sub" text-anchor="end">LB: bar item up</text>
 <text x="335" y="380" class="glyph" style="font-size:15px">↓</text>
-<text x="316" y="385" class="main" text-anchor="end">Cycle target option down</text>
-<text x="316" y="403" class="sub" text-anchor="end">LB: cycle personal bar item down</text>
+<text x="316" y="385" class="main" text-anchor="end">Target action down</text>
+<text x="316" y="403" class="sub" text-anchor="end">LB: bar item down</text>
 <text x="335" y="420" class="glyph" style="font-size:15px">←</text>
-<text x="316" y="425" class="main" text-anchor="end">Target column / choice left</text>
-<text x="316" y="443" class="sub" text-anchor="end">LB: personal bar slot left</text>
+<text x="316" y="425" class="main" text-anchor="end">Target menu left</text>
+<text x="316" y="443" class="sub" text-anchor="end">LB: bar slot left</text>
 <text x="335" y="460" class="glyph" style="font-size:15px">→</text>
-<text x="316" y="465" class="main" text-anchor="end">Target column / choice right</text>
-<text x="316" y="483" class="sub" text-anchor="end">LB: personal bar slot right</text>
+<text x="316" y="465" class="main" text-anchor="end">Target menu right</text>
+<text x="316" y="483" class="sub" text-anchor="end">LB: bar slot right</text>
 <polyline class="lead" points="368,400 582,385"/>
 <circle class="dot" cx="582" cy="385" r="3"/>
 <text x="1000" y="100" class="main" text-anchor="start"><tspan class="key">RT</tspan>  Next target</text>
 <text x="1000" y="118" class="sub" text-anchor="start">Hostiles in combat · all objects out of combat</text>
 <polyline class="lead" points="992,96 835,146"/>
 <circle class="dot" cx="835" cy="146" r="3"/>
-<text x="1000" y="160" class="main" text-anchor="start"><tspan class="key">RB</tspan>  Tactical Pause / Unpause</text>
+<text x="1000" y="160" class="main" text-anchor="start"><tspan class="key">RB</tspan>  Pause</text>
 <text x="1000" y="178" class="sub" text-anchor="start">Menus: next tab</text>
 <polyline class="lead" points="992,156 848,176"/>
 <circle class="dot" cx="848" cy="176" r="3"/>
 <circle cx="1025" cy="215" r="10" fill="var(--a)" fill-opacity="0.22" stroke="var(--a)" stroke-width="1.6"/>
 <text x="1025" y="215" class="glyph">A</text>
-<text x="1044" y="220" class="main" text-anchor="start">Queue target action · Interact</text>
-<text x="1044" y="238" class="sub" text-anchor="start">LB+A: use highlighted personal bar slot</text>
+<text x="1044" y="220" class="main" text-anchor="start">Act on target</text>
+<text x="1044" y="238" class="sub" text-anchor="start">LB+A: use bar item</text>
 <circle cx="1025" cy="255" r="10" fill="var(--b)" fill-opacity="0.22" stroke="var(--b)" stroke-width="1.6"/>
 <text x="1025" y="255" class="glyph">B</text>
-<text x="1044" y="260" class="main" text-anchor="start">Cancel top queued action · leave a talk</text>
-<text x="1044" y="278" class="sub" text-anchor="start">LB+B: clear entire action queue</text>
+<text x="1044" y="260" class="main" text-anchor="start">Cancel action · leave a talk</text>
+<text x="1044" y="278" class="sub" text-anchor="start">LB+B: clear queue</text>
 <circle cx="1025" cy="295" r="10" fill="var(--x)" fill-opacity="0.22" stroke="var(--x)" stroke-width="1.6"/>
 <text x="1025" y="295" class="glyph">X</text>
-<text x="1044" y="300" class="main" text-anchor="start">Interact / Queue target action</text>
-<text x="1044" y="318" class="sub" text-anchor="start">LB+X: swap weapon set (KOTOR 2)</text>
+<text x="1044" y="300" class="main" text-anchor="start">Use · on an enemy: act on target</text>
+<text x="1044" y="318" class="sub" text-anchor="start">Hold: Security · LB+X: switch weapons (K2)</text>
 <circle cx="1025" cy="335" r="10" fill="var(--y)" fill-opacity="0.22" stroke="var(--y)" stroke-width="1.6"/>
 <text x="1025" y="335" class="glyph">Y</text>
 <text x="1044" y="340" class="main" text-anchor="start">Switch party leader</text>
-<text x="1044" y="358" class="sub" text-anchor="start">LB+Y: unholster / flourish / off (hold: holster)</text>
+<text x="1044" y="358" class="sub" text-anchor="start">Hold: party</text>
 <polyline class="lead" points="992,270 825,305"/>
 <circle class="dot" cx="825" cy="305" r="3"/>
 <text x="1000" y="410" class="main" text-anchor="start"><tspan class="key">Right stick</tspan>  Orbit camera · Look (1st person)</text>
-<text x="1000" y="428" class="sub" text-anchor="start">Click (R3): 1st person · LB+R3: follow / end join</text>
+<text x="1000" y="428" class="sub" text-anchor="start">Click: first person</text>
 <text x="1000" y="446" class="sub" text-anchor="start">LB + stick up/down: zoom 3rd-person camera</text>
 <polyline class="lead" points="992,406 776,395"/>
 <circle class="dot" cx="776" cy="395" r="3"/>
 <polyline class="lead" points="645,302 645,560"/>
 <circle class="dot" cx="645" cy="560" r="3"/>
-<text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Inventory (LB / RB: the other tabs)</text>
-<text x="635" y="598" class="sub" text-anchor="end">LB+View: ready / accept a join request</text>
+<text x="635" y="580" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment · hold: map</text>
+<text x="635" y="598" class="sub" text-anchor="end">LB+View: co-op ready / accept · LB, long hold: combat mode</text>
 <polyline class="lead" points="715,302 715,560"/>
 <circle class="dot" cx="715" cy="560" r="3"/>
 <text x="725" y="580" class="main" text-anchor="start"><tspan class="key">Menu</tspan>  Game menu</text>
-<text x="725" y="598" class="sub" text-anchor="start">LB+Menu: quick save</text>
+<text x="725" y="598" class="sub" text-anchor="start">LB+Menu: quick save / end a join · LB, long hold: quick load</text>
 <rect class="box" x="24" y="640" width="1312" height="96"/>
 <text x="44" y="668" class="main" text-anchor="start">Personal Action Bar &amp; Menus</text>
 <text x="44" y="692" class="note" text-anchor="start">KOTOR 1 bar: Self Powers, Medpacs, Stims/Shields, Mines · KOTOR 2 bar: Self Powers, Medpacs, Stims, Shields, Mines, Forms (grenades live on the enemy target menu).</text>
-<text x="44" y="714" class="note" text-anchor="start">Hold LB to light up the personal bar, pick a slot with D-pad, and confirm with A. Rebind any action (including Switch Combat Mode) under Options → Gameplay → Keymap → Controller.</text>
+<text x="44" y="714" class="note" text-anchor="start">Hold LB, pick a slot and an item with the D-pad, and use it with A. The Action Style preset puts attacks on RT, LT and RB instead: Options → Gameplay → Controller → Layout.</text>
 </svg>

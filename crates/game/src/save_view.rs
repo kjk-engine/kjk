@@ -565,6 +565,7 @@ fn act(
     world: Option<Res<WorldHere>>,
     mut shot: Option<ResMut<crate::save_shot::SaveShot>>,
     windows: Query<(), With<bevy::window::PrimaryWindow>>,
+    mut summary: Option<ResMut<crate::progress::Told>>,
 ) {
     let ui = &mut *ui;
     // A save with no name is called after its area.
@@ -709,18 +710,38 @@ fn act(
                         .ok()
                         .is_some_and(|(_, meta)| game_of(&root, quick, &meta) == active)
                 });
-            if exists {
+            if exists && actions.load_tapped {
+                let ask = ui::screens::options_in_game::LOAD_ASK;
+                ui.stack.open(&format!("{ask}:{quick}"), &ui.vm);
+            } else if exists {
                 rest.push(Intent::Session(SessionIntent::Solo {
                     save: Some(quick.into()),
                     character: None,
                     campaign: None,
                 }));
             } else {
-                ui.vm.feedback.push("There is no quick save yet.".into());
+                no_quick_save(&mut ui.vm.feedback, summary.as_deref_mut());
             }
         }
     }
     intents.0 = rest;
+}
+
+/// What a quick load with no quick save tells, on screen and in the
+/// feedback log.
+pub(crate) const NO_QUICK_SAVE: &str = "There is no quick save yet.";
+
+/// A quick load with no quick save, by a key or a pad's hold alike: told
+/// on screen where "Game saved" would be, as a quick save refused is
+/// (`told`), and in the feedback log.
+pub(crate) fn no_quick_save(
+    feedback: &mut Vec<String>,
+    summary: Option<&mut crate::progress::Told>,
+) {
+    if let Some(summary) = summary {
+        summary.notices.push(NO_QUICK_SAVE.into());
+    }
+    feedback.push(NO_QUICK_SAVE.into());
 }
 
 /// What a save made tells at the window's right edge (`progress::Told`).

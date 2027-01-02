@@ -63,6 +63,13 @@ impl Repeat {
     }
 }
 
+/// The buttons a screen times a hold of, by their names in the settings: Y (the
+/// controller menu's Discard changes) and A (Replace, `question`).
+const HOLDABLE: [(GamepadButton, &str); 2] = [
+    (GamepadButton::North, "North"),
+    (GamepadButton::South, "South"),
+];
+
 /// Both sticks' repeats, and the moves of the last moment, for telling a
 /// press from its echo (`input_devices::Echoes`).
 #[derive(Default)]
@@ -71,6 +78,13 @@ pub(crate) struct Held {
     scroll: Repeat,
     /// The direction last let go, and the seconds since.
     let_go: Option<(Key, f32)>,
+    /// Each bindable pad button held down, and the seconds since it went
+    /// down, so that a hold of the hold time (`PadMap::hold_ms`) is sent
+    /// once (`HELD_RAW`).
+    pad_down: std::collections::HashMap<(Entity, GamepadButton), f32>,
+    /// Whether each of `HOLDABLE` was down on a pad, the window focused, at the
+    /// last frame.
+    holdable: [bool; HOLDABLE.len()],
     echoes: Echoes<Key>,
 }
 
@@ -255,6 +269,7 @@ pub(crate) fn gather(
     for (entity, gamepad, sticks) in gamepads.into_iter().flatten() {
         let source = Source::Pad(entity);
         let start_chord = pad_map.is_start_chord_held(gamepad);
+        let view_chord = pad_map.is_chord_held(gamepad, GamepadButton::Select);
         dpad = dpad.or_else(|| {
             (DPAD.iter())
                 .find(|(button, _)| gamepad.pressed(*button))
@@ -292,12 +307,12 @@ pub(crate) fn gather(
         ] {
             // In play B crouches, and View is play's own. A Start chord
             // (LB+Menu for Quick save, or LT+Menu with LT as the modifier)
-            // never sends Menu, whether or not a menu is open. LB+View
-            // answers a join request (`pad::SHARED`), so it never sends
-            // View.
+            // never sends Menu, whether or not a menu is open. View with
+            // the chord modifier (LB+View for Ready, which answers a join
+            // request, `settings::SHARES`) never sends View.
             let play = !open && matches!(button, GamepadButton::East | GamepadButton::Select)
                 || start_chord && button == GamepadButton::Start
-                || button == GamepadButton::Select && gamepad.pressed(GamepadButton::LeftTrigger);
+                || view_chord && button == GamepadButton::Select;
             if gamepad.just_pressed(button) && !play {
                 moves.push((key, source));
             }
@@ -324,6 +339,34 @@ pub(crate) fn gather(
                 .filter(|button| crate::pad::is_bindable(**button))
                 .map(|button| format!("{RELEASED_RAW}{}", named(*button))),
         );
+        // A button held for the hold time (`PadMap::hold_ms`) is sent once
+        // more, as held
+        // (`Held:Pad:RightTrigger`), so that `KeyEntry` can bind its hold.
+        for button in gamepad.digital().get_just_released() {
+            held.pad_down.remove(&(entity, *button));
+        }
+        for button in gamepad
+            .digital()
+            .get_pressed()
+            .filter(|button| crate::pad::is_bindable(**button))
+        {
+            let since = held.pad_down.entry((entity, *button)).or_insert(0.0);
+            if gamepad.just_pressed(*button) {
+                *since = 0.0;
+            }
+            let before = *since;
+            if !gamepad.just_pressed(*button) {
+                *since += dt;
+            }
+            let hold = pad_map.hold_ms() / 1000.0;
+            if before < hold && *since >= hold {
+                input.raw.push(format!(
+                    "{}{}",
+                    ui::screens::key_mapping::HELD_RAW,
+                    named(*button)
+                ));
+            }
+        }
         let (left, right) = (sticks.left, sticks.right);
         if stick.length() < left.length() {
             stick = left;
@@ -347,6 +390,24 @@ pub(crate) fn gather(
         if input.turn.abs() < triggers.abs() && triggers.abs() > TURN_DEAD {
             input.turn = triggers;
         }
+    }
+    // Y or A held down ends without a press let go where its pad is unplugged
+    // or the window loses the focus: the screens are told it was let go,
+    // so that a hold of it (the controller menu's Discard changes, its
+    // rumble with it; Replace's) stops at once.
+    let focused = window.is_none_or(|window| window.focused);
+    for ((button, name), was) in HOLDABLE.iter().zip(&mut held.holdable) {
+        let press = format!("{}{name}", ui::screens::key_mapping::PAD_RAW);
+        let let_go = format!("{}{press}", ui::screens::key_mapping::RELEASED_RAW);
+        let down = focused
+            && (gamepads.into_iter().flatten()).any(|(_, gamepad, _)| gamepad.pressed(*button));
+        if *was && !down && !input.raw.contains(&let_go) {
+            input.raw.push(let_go);
+        }
+        if !focused {
+            input.raw.retain(|raw| *raw != press);
+        }
+        *was = down;
     }
     let (moving, mover) = match dpad {
         Some((key, pad)) => (Some(key), Some(pad)),

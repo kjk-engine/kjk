@@ -1,0 +1,77 @@
+# The stories of the screens in crates/ui/src/screens/pad_presets.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The controller presets, the Layout tab of the controller menu, with two built-in presets and up to ten custom ones. Its layout is data/ui/layouts/pad_presets.toml, and the controller is drawn by the component pad_diagram (docs/UI-COMPONENTS.md). The step `presets saved N` saves N custom presets, and `presets own` makes the bindings the player's own and unsaved. A callout's button is `BTN_PAD_` and the button's name in the settings, the panel's rows are `LST_EDIT` and the picker's `LST_PICK`."
+
+[[story]]
+name = "The preset in use"
+screen = "pad_presets"
+
+[[story]]
+name = "LT Block shown"
+screen = "pad_presets"
+steps = ["key NextPage"]
+
+[[story]]
+name = "An empty slot"
+screen = "pad_presets"
+steps = ["key PrevPage"]
+
+[[story]]
+name = "A saved custom preset"
+screen = "pad_presets"
+steps = ["presets saved 2", "key PrevPage", "key PrevPage", "key PrevPage"]
+
+[[story]]
+name = "Deleting a saved preset asked about"
+screen = "pad_presets"
+steps = ["presets saved 2", "key PrevPage", "key PrevPage", "key PrevPage", "press BTN_DELETE"]
+
+[[story]]
+name = "A callout focused"
+screen = "pad_presets"
+steps = ["hover BTN_PAD_RightTrigger"]
+
+[[story]]
+name = "A left callout focused"
+screen = "pad_presets"
+steps = ["hover BTN_PAD_DPadLeft"]
+
+[[story]]
+name = "A button's panel"
+screen = "pad_presets"
+steps = ["press BTN_PAD_RightTrigger"]
+
+[[story]]
+name = "A left button's panel"
+screen = "pad_presets"
+steps = ["press BTN_PAD_DPadLeft"]
+
+[[story]]
+name = "The picker"
+screen = "pad_presets"
+steps = ["press BTN_PAD_RightTrigger", "row LST_EDIT 1"]
+
+[[story]]
+name = "The picker asking about a clash"
+screen = "pad_presets"
+steps = ["press BTN_PAD_RightTrigger", "row LST_EDIT 1", "row LST_PICK 2"]
+
+[[story]]
+name = "A built-in preset edited with every slot in use"
+screen = "pad_presets"
+steps = ["presets saved 10", "press BTN_PAD_South", "row LST_EDIT 0", "row LST_PICK 0", "presets own"]
+
+[[story]]
+name = "Ten saved, and no empty slot"
+screen = "pad_presets"
+steps = ["presets saved 10", "key PrevPage"]
+
+[[story]]
+name = "A callout reached by the keys"
+screen = "pad_presets"
+steps = ["key Up", "key Up", "key Left"]
+
+[[story]]
+name = "An edit copied to a custom preset"
+screen = "pad_presets"
+steps = ["press BTN_PAD_South", "row LST_EDIT 0", "row LST_PICK 0", "presets saved 1"]

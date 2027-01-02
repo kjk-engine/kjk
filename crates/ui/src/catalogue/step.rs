@@ -92,7 +92,7 @@ const HITS: [(&str, crate::screens::hud::HitMark); 5] = {
 };
 
 /// The screen moves of the step `key`, by their names.
-pub const MOVES: [(&str, crate::input::Key); 15] = {
+pub const MOVES: [(&str, crate::input::Key); 16] = {
     use crate::input::Key::*;
     [
         ("Up", Up),
@@ -103,6 +103,7 @@ pub const MOVES: [(&str, crate::input::Key); 15] = {
         ("Back", Back),
         ("Primary", Primary),
         ("Second", Second),
+        ("Third", Third),
         ("Accept", Accept),
         ("NextTab", NextTab),
         ("PrevTab", PrevTab),
@@ -114,10 +115,10 @@ pub const MOVES: [(&str, crate::input::Key); 15] = {
 };
 
 /// The form of the step `key`, a screen move of `MOVES`.
-const KEY: &str = "key Up|Down|Left|Right|Activate|Back|Primary|Second|Accept|NextTab|PrevTab|NextPage|PrevPage|ScrollUp|ScrollDown";
+const KEY: &str = "key Up|Down|Left|Right|Activate|Back|Primary|Second|Third|Accept|NextTab|PrevTab|NextPage|PrevPage|ScrollUp|ScrollDown";
 
 /// The form of the step `pad`.
-const PAD: &str = "pad xbox|playstation|nintendo|deck";
+const PAD: &str = "pad xbox|playstation|ps4|nintendo|deck|steam";
 
 /// The quiet frame, fed on a frame of its own.
 fn quiet(stage: &Stage<'_>) -> Option<UiInput> {
@@ -150,6 +151,11 @@ pub const STEPS: &[Form] = &[
     Form::new("set KEY VALUE", |step, stage| {
         (stage.vm.settings).insert(step.word(0).to_string(), step.word(1).to_string());
         *stage.settings += 1;
+        // The controller type names the pad's buttons as the game does.
+        if step.word(0) == crate::screens::options::PAD_TYPE {
+            let detected = stage.vm.pad_detected.clone();
+            pad_as(stage, &detected)?;
+        }
         Ok(quiet(stage))
     }),
     // A session running under these rules, `ja` or `mda`.
@@ -169,6 +175,27 @@ pub const STEPS: &[Form] = &[
     }),
     Form::new("lobby checkpoint PATH", |step, stage| {
         lobby(stage, Lobby::Checkpoint(step.word(0).to_string()))
+    }),
+    // The line under a player who is down and watches another, its next side
+    // lit as N hundredths of a press (`FollowSide::pressed`).
+    Form::new("watching N", |step, stage| {
+        let lit = step.number::<u16>(0)? as f32 / 100.0;
+        let playing = stage.vm.pad_playing;
+        let side = |button: &str, key: &str, pressed: f32| crate::vm::FollowSide {
+            buttons: playing.then(|| button.to_string()).into_iter().collect(),
+            key: if playing {
+                Vec::new()
+            } else {
+                crate::strings::bytes(key)
+            },
+            pressed,
+            held: false,
+        };
+        stage.vm.follow_prompt = Some(crate::vm::FollowPromptView {
+            name: b"Carth Onasi".to_vec(),
+            sides: [side("DPadLeft", ",", 0.0), side("DPadRight", "N", lit)],
+        });
+        Ok(quiet(stage))
     }),
     // The party selection with every companion of KOTOR 2 available.
     Form::new("party all", |_, stage| {
@@ -214,6 +241,59 @@ pub const STEPS: &[Form] = &[
         wheel_to(stage.vm, at)?;
         Ok(None)
     }),
+    // The power wheel's entry on the ring nearest this bearing (degrees
+    // clockwise from straight up) highlighted.
+    Form::new("wheel toward DEGREES", |step, stage| {
+        use crate::screens::wheel::Ring;
+        let closed = "wheel: no wheel is open (a capture taken with it open has one)";
+        let wheel = stage.vm.wheel.as_ref().ok_or(closed)?;
+        let groups: Vec<u8> = wheel.entries.iter().map(|entry| entry.group).collect();
+        let ring = Ring::shown(&groups, wheel.first);
+        let slot = ring
+            .nearest(step.number(0)?)
+            .ok_or("wheel: the ring is empty")?;
+        let at = (wheel.first + slot) % wheel.entries.len();
+        wheel_to(stage.vm, at)?;
+        Ok(None)
+    }),
+    // An arc of this many items beyond the highlighted entry, copies of the
+    // wheel's entries in turn, the middle one focused.
+    Form::new("wheel arc N", |step, stage| {
+        let count: usize = step.number(0)?;
+        let wheel = (stage.vm.wheel.as_mut()).ok_or("wheel arc: no wheel is open")?;
+        if wheel.at.is_none() || wheel.entries.is_empty() {
+            return Err("wheel arc: no entry is highlighted".into());
+        }
+        let entries = wheel.entries.clone();
+        wheel.arc = (0..count)
+            .map(|n| entries[n % entries.len()].clone())
+            .collect();
+        wheel.arc_at = (count > 0).then_some(count / 2);
+        Ok(None)
+    }),
+    // The chords of Previous power and Next power, as the settings name
+    // them (`DPadDown`, `LB+DPadUp`, `RightTrigger2:Hold`, `none`), as the
+    // wheel shows them on the stage's pad.
+    Form::new("wheel ends PREVIOUS NEXT", |step, stage| {
+        let kind = stage.vm.pad_kind.clone();
+        let wheel = (stage.vm.wheel.as_mut()).ok_or("wheel ends: no wheel is open")?;
+        if kind.is_empty() {
+            return Err("wheel ends: the stage plays no pad".into());
+        }
+        let mut bumpers = [String::new(), String::new()];
+        for (nth, chord) in [step.word(0), step.word(1)].into_iter().enumerate() {
+            let (buttons, held) = match chord.strip_suffix(":Hold") {
+                Some(buttons) => (buttons, true),
+                None => (chord, false),
+            };
+            wheel.bumpers_held[nth] = held;
+            if buttons != "none" {
+                bumpers[nth] = crate::icons::pad_texture(&kind, buttons);
+            }
+        }
+        wheel.bumpers = Some(bumpers);
+        Ok(None)
+    }),
     Form::new("wheel close", |_, stage| {
         stage.vm.wheel = None;
         Ok(None)
@@ -232,6 +312,122 @@ pub const STEPS: &[Form] = &[
         stage
             .stack
             .open(crate::screens::keep_settings::KEEP_SETTINGS, stage.vm);
+        Ok(None)
+    }),
+    // This many custom controller presets saved, each with the bindings of
+    // one of the built-in presets after the default, in turn.
+    Form::new("presets saved N", |step, stage| {
+        let count: usize = step.number(0)?;
+        let most = crate::screens::key_mapping::PAD_CUSTOM_MAX;
+        if count > most {
+            return Err(format!("{step}: at most {most} presets are saved"));
+        }
+        let built_in: Vec<&Vec<crate::vm::KeyRow>> =
+            (stage.vm.pad_presets.iter().skip(1).map(|(_, rows)| rows)).collect();
+        if built_in.is_empty() {
+            return Err(format!("{step}: the stage has no presets to save"));
+        }
+        stage.vm.pad_customs = (0..count)
+            .map(|at| built_in[at % built_in.len()].clone())
+            .collect();
+        Ok(None)
+    }),
+    // The saved custom preset N (from 1) named NAME by the player, as the
+    // box that renames it names it.
+    Form::new("presets named N NAME", |step, stage| {
+        let number: usize = step.number(0)?;
+        if number == 0 || number > crate::screens::key_mapping::PAD_CUSTOM_MAX {
+            return Err(format!("{step}: no such custom preset"));
+        }
+        let names = &mut stage.vm.pad_custom_names;
+        if names.len() < number {
+            names.resize(number, String::new());
+        }
+        names[number - 1] = step.word(1).to_string();
+        Ok(None)
+    }),
+    // The controller's bindings the player's own, matching no preset: the
+    // default's with Jump and Crouch on each other's buttons.
+    Form::new("presets own", |_, stage| {
+        let key = |rows: &[crate::vm::KeyRow], action: &str| {
+            (rows.iter().find(|row| row.action == action)).map(|row| row.key.clone())
+        };
+        let (Some(jump), Some(crouch)) = (
+            key(&stage.vm.pad_keys, "jump"),
+            key(&stage.vm.pad_keys, "crouch"),
+        ) else {
+            return Err("presets own: the stage has no controller bindings".into());
+        };
+        for row in &mut stage.vm.pad_keys {
+            match row.action.as_str() {
+                "jump" => row.key.clone_from(&crouch),
+                "crouch" => row.key.clone_from(&jump),
+                _ => {}
+            }
+        }
+        stage.vm.pad_preset = String::new();
+        // From Default, which they change: "Based on Default (2 changes)".
+        stage.vm.pad_base = crate::screens::key_mapping::PAD_PRESETS[0].0.to_string();
+        stage.vm.pad_unsaved = true;
+        Ok(None)
+    }),
+    // Two sets of controls to pick between, Jedi Academy's and one of a
+    // mode named NAME, which leaves out Jump and zooms with the right stick:
+    // the Mode box shows with two or more (`control_sets`).
+    Form::new("sets with NAME", |step, stage| {
+        let set = |id: &str, name: &str| crate::vm::PadSet {
+            id: id.to_string(),
+            name: name.to_string(),
+            binds: true,
+            ..crate::vm::PadSet::default()
+        };
+        let mut other = set("other", step.word(0));
+        other.off = vec!["jump".to_string()];
+        other.notes = vec![crate::vm::PadNote {
+            on: "RightThumb".to_string(),
+            words: "With {with}, stick up/down: Zoom".to_string(),
+            chorded: true,
+        }];
+        stage.vm.pad_sets = vec![set("ja", crate::strings::SABER_RULES_JA), other];
+        Ok(None)
+    }),
+    // The preset the bindings come from (`ViewModel::pad_base`), by its
+    // settings name: `default`, `lt_block`, `custom_1`.
+    Form::new("presets base NAME", |step, stage| {
+        stage.vm.pad_base = step.word(0).to_string();
+        Ok(None)
+    }),
+    // The bindings in use the preset NAME's (`custom_1`), as applying it
+    // makes them: in use, and the base of later changes.
+    Form::new("presets active NAME", |step, stage| {
+        let name = step.word(0).to_string();
+        stage.vm.pad_preset.clone_from(&name);
+        stage.vm.pad_matched = vec![name.clone()];
+        stage.vm.pad_base = name;
+        Ok(None)
+    }),
+    // The chord modifier moved to this button (`LeftTrigger2`), as the
+    // settings move it: every chord of LB onto it, Block onto it alone,
+    // and what it had alone onto LB. The bindings then match no preset,
+    // from Default.
+    Form::new("presets modifier BUTTON", |step, stage| {
+        let button = step.word(0).to_string();
+        if stage.vm.pad_keys.is_empty() {
+            return Err("presets modifier: the stage has no controller bindings".into());
+        }
+        for row in &mut stage.vm.pad_keys {
+            if let Some(rest) = row.key.strip_prefix("LB+") {
+                row.key = format!("{button}+{rest}");
+            } else if row.key == "LeftTrigger" {
+                row.key.clone_from(&button);
+            } else if row.key == button {
+                row.key = "LeftTrigger".into();
+            }
+        }
+        stage.vm.pad_preset = String::new();
+        stage.vm.pad_matched = Vec::new();
+        stage.vm.pad_base = "default".into();
+        stage.vm.pad_unsaved = true;
         Ok(None)
     }),
     // Photo mode on, its corner lines as it first shows them.
@@ -350,11 +546,7 @@ pub const STEPS: &[Form] = &[
     // names are renamed for it (`repad`).
     Form::new(PAD, |step, stage| {
         let kind = crate::icons::Kind::named(step.word(0)).ok_or(format!("{step}: no such pad"))?;
-        let names = stage.source.pad_names(kind)?;
-        repad(stage.vm, kind.key())?;
-        stage.vm.pad_kind = kind.key().to_string();
-        stage.vm.pad_names = names;
-        *stage.pad = kind;
+        pad_as(stage, kind.key())?;
         stage.vm.pad_playing = true;
         Ok(None)
     }),
@@ -451,6 +643,23 @@ fn wheel_to(vm: &mut ViewModel, at: usize) -> Result<(), String> {
     wheel.pointer = [angle.sin() * ring.radius, angle.cos() * ring.radius];
     wheel.arc.clear();
     wheel.arc_at = None;
+    Ok(())
+}
+
+/// The pad of the kind `detected` played with (`xbox` where it is empty),
+/// named as the controller type setting chooses, as the game names it
+/// (`game::pad::pad_names`).
+fn pad_as(stage: &mut Stage<'_>, detected: &str) -> Result<(), String> {
+    use crate::screens::options::{PAD_TYPES, pad_type_at};
+    let detected = crate::icons::Kind::named(detected).unwrap_or(crate::icons::Kind::Xbox);
+    let chosen = PAD_TYPES[pad_type_at(&*stage.vm)].1;
+    let kind = crate::icons::Kind::named(chosen).unwrap_or(detected);
+    let names = stage.source.pad_names(kind)?;
+    repad(stage.vm, kind.key())?;
+    stage.vm.pad_kind = kind.key().to_string();
+    stage.vm.pad_detected = detected.key().to_string();
+    stage.vm.pad_names = names;
+    *stage.pad = kind;
     Ok(())
 }
 

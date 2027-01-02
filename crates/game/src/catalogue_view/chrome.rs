@@ -9,6 +9,7 @@ use ui::virtual_screen::WindowSize;
 
 use asset_odyssey::font::Font;
 use ui::catalogue::Size;
+use ui::components::pad_words;
 use ui::draw::{DrawList, Quad, TextureId};
 use ui::paint::{catalogue, opaque};
 use ui::screens::key_mapping::PAD_RAW;
@@ -478,10 +479,10 @@ fn pad_name(chord: &str) -> String {
             "West" => "X",
             "East" => "B",
             "South" => "A",
-            "DPadUp" => "D-pad up",
-            "DPadDown" => "D-pad down",
-            "DPadLeft" => "D-pad left",
-            "DPadRight" => "D-pad right",
+            "DPadUp" => pad_words::DPAD_UP.words,
+            "DPadDown" => pad_words::DPAD_DOWN.words,
+            "DPadLeft" => pad_words::DPAD_LEFT.words,
+            "DPadRight" => pad_words::DPAD_RIGHT.words,
             other => other,
         })
         .collect::<Vec<_>>()

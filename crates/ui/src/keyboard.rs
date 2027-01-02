@@ -204,12 +204,13 @@ pub fn shape(gui: &mut Gui, template: &str, area: Rect) {
         gui.controls
             .push(key(key_tag(at), first_id + at as i32, place));
     }
-    // The bottom row: Caps, Space, Delete and Done. Space takes the room
-    // of four letter keys, the others two each.
+    // The bottom row: Caps, Space, Delete and Done. Space and Delete take
+    // the room of three letter keys, the others two each, so that Delete's
+    // word fits in the smallest window too.
     let top = area.top + ROWS.len() as i32 * (tall + GAP);
     let span = |keys: i32| keys * wide + (keys - 1) * GAP;
     let mut x = left;
-    for (at, (tag, keys)) in [(CAPS, 2), (SPACE, 4), (ERASE, 2), (DONE, 2)]
+    for (at, (tag, keys)) in [(CAPS, 2), (SPACE, 3), (ERASE, 3), (DONE, 2)]
         .into_iter()
         .enumerate()
     {

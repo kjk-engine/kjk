@@ -178,6 +178,8 @@ pub struct ModeInputSpec {
     pub default_gamepad: Option<String>,
     /// When true, default key and gamepad bindings apply only in KOTOR 2 (TSL).
     pub tsl_only_defaults: bool,
+    /// The name in KOTOR 2 (TSL), where it is another there.
+    pub tsl_name: Option<String>,
 }
 
 impl ModeInputSpec {
@@ -193,6 +195,7 @@ impl ModeInputSpec {
             default_key: None,
             default_gamepad: None,
             tsl_only_defaults: false,
+            tsl_name: None,
         }
     }
 
@@ -205,6 +208,7 @@ impl ModeInputSpec {
             default_key: None,
             default_gamepad: None,
             tsl_only_defaults: false,
+            tsl_name: None,
         }
     }
 
@@ -217,6 +221,12 @@ impl ModeInputSpec {
     /// Sets the default gamepad chord string (for example `"X"` or `"LT"`).
     pub fn with_default_gamepad(mut self, pad: impl Into<String>) -> Self {
         self.default_gamepad = Some(pad.into());
+        self
+    }
+
+    /// Names the input `name` in KOTOR 2, whose bar has other things there.
+    pub fn named_in_tsl(mut self, name: impl Into<String>) -> Self {
+        self.tsl_name = Some(name.into());
         self
     }
 

@@ -410,51 +410,209 @@ impl ClassicMode {
     }
 }
 
-/// The 12 simulation actions and 3 client-side view inputs of Classic KOTOR
-/// combat, with their default keyboard and gamepad bindings.
+/// The 12 simulation actions of Classic KOTOR combat and its client-side view
+/// inputs, with their default keyboard and gamepad bindings: the original
+/// games' keys, which are the keyboard's alone (`key_`), and the target menu
+/// and the action bar, on both.
 fn classic_inputs() -> Vec<ModeInputSpec> {
     use combat_rtwp_types::{tag, view_tag};
+    let key = |id: &str, name: &str, tag, key: &str| {
+        ModeInputSpec::view(id, name, tag).with_default_key(key)
+    };
+    let both = |id: &str, name: &str, tag, button: &str, key: &str| {
+        ModeInputSpec::view(id, name, tag)
+            .with_default_gamepad(button)
+            .with_default_key(key)
+    };
     vec![
-        ModeInputSpec::action("queue_push", "Queue Action", tag::QUEUE_PUSH),
-        ModeInputSpec::action("queue_cancel", "Cancel Queued Action", tag::QUEUE_CANCEL)
+        ModeInputSpec::action("queue_push", "Queue action", tag::QUEUE_PUSH),
+        ModeInputSpec::action("queue_cancel", "Cancel action", tag::QUEUE_CANCEL)
             .with_default_key("Backspace"),
-        ModeInputSpec::action("queue_clear", "Clear Action Queue", tag::QUEUE_CLEAR)
+        ModeInputSpec::action("queue_clear", "Clear queue", tag::QUEUE_CLEAR)
             .with_default_key("Delete")
             .with_default_gamepad("LB+B"),
-        ModeInputSpec::action("click_move", "Move to Point", tag::CLICK_MOVE),
-        ModeInputSpec::action("set_target", "Select Target", tag::SET_TARGET),
-        ModeInputSpec::action("swap_weapons", "Swap Weapon Set", tag::SWAP_WEAPONS)
+        ModeInputSpec::action("click_move", "Move to point", tag::CLICK_MOVE),
+        ModeInputSpec::action("set_target", "Select target", tag::SET_TARGET),
+        ModeInputSpec::action("swap_weapons", "Switch weapons", tag::SWAP_WEAPONS)
             .with_default_key("KeyB")
             .with_default_gamepad("LB+X")
             .tsl_only_defaults(),
-        ModeInputSpec::action("use_consumable", "Use Item", tag::USE_CONSUMABLE),
-        ModeInputSpec::action("use_power", "Use Force Power", tag::USE_POWER),
-        ModeInputSpec::action("use_feat", "Use Combat Feat", tag::USE_FEAT),
+        ModeInputSpec::action("use_consumable", "Use item", tag::USE_CONSUMABLE),
+        ModeInputSpec::action("use_power", "Use Force power", tag::USE_POWER),
+        ModeInputSpec::action("use_feat", "Use combat feat", tag::USE_FEAT),
         ModeInputSpec::action(
             "mine_sighted",
-            "Mine Sighted Autopause Signal",
+            "Mine sighted autopause signal",
             tag::MINE_SIGHTED,
         ),
         ModeInputSpec::action(
             "target_changed",
-            "Target Changed Autopause Signal",
+            "Target changed autopause signal",
             tag::TARGET_CHANGED,
         ),
-        ModeInputSpec::action("menu_used", "Menu Used Autopause Signal", tag::MENU_USED),
-        ModeInputSpec::view(
-            "pad_target_prev",
-            "Previous Combat Target",
-            view_tag::TARGET_PREV,
-        )
-        .with_default_gamepad("LT"),
-        ModeInputSpec::view(
-            "pad_target_next",
-            "Next Combat Target",
-            view_tag::TARGET_NEXT,
-        )
-        .with_default_gamepad("RT"),
-        ModeInputSpec::view("pad_cancel", "Cancel Front Queued Action", view_tag::CANCEL)
+        ModeInputSpec::action("menu_used", "Menu used autopause signal", tag::MENU_USED),
+        ModeInputSpec::view("pad_target_prev", "Previous target", view_tag::TARGET_PREV)
+            .with_default_gamepad("LT"),
+        ModeInputSpec::view("pad_target_next", "Next target", view_tag::TARGET_NEXT)
+            .with_default_gamepad("RT"),
+        ModeInputSpec::view("pad_cancel", "Cancel action", view_tag::CANCEL)
             .with_default_gamepad("B"),
+        ModeInputSpec::view("use_medpac", "Use medpac", view_tag::USE_MEDPAC),
+        ModeInputSpec::view("target_use", "Act on target", view_tag::TARGET_USE)
+            .with_default_gamepad("A"),
+        both(
+            "target_up",
+            "Target action up",
+            view_tag::TARGET_UP,
+            "DPadUp",
+            "ArrowUp",
+        ),
+        both(
+            "target_down",
+            "Target action down",
+            view_tag::TARGET_DOWN,
+            "DPadDown",
+            "ArrowDown",
+        ),
+        both(
+            "target_left",
+            "Target menu left",
+            view_tag::TARGET_LEFT,
+            "DPadLeft",
+            "ArrowLeft",
+        ),
+        both(
+            "target_right",
+            "Target menu right",
+            view_tag::TARGET_RIGHT,
+            "DPadRight",
+            "ArrowRight",
+        ),
+        both(
+            "bar_use",
+            "Use bar item",
+            view_tag::BAR_USE,
+            "LB+A",
+            "Ctrl+KeyR",
+        ),
+        both(
+            "bar_up",
+            "Bar item up",
+            view_tag::BAR_UP,
+            "LB+DPadUp",
+            "Ctrl+ArrowUp",
+        ),
+        both(
+            "bar_down",
+            "Bar item down",
+            view_tag::BAR_DOWN,
+            "LB+DPadDown",
+            "Ctrl+ArrowDown",
+        ),
+        both(
+            "bar_left",
+            "Bar slot left",
+            view_tag::BAR_LEFT,
+            "LB+DPadLeft",
+            "Ctrl+ArrowLeft",
+        ),
+        both(
+            "bar_right",
+            "Bar slot right",
+            view_tag::BAR_RIGHT,
+            "LB+DPadRight",
+            "Ctrl+ArrowRight",
+        ),
+        key("key_pause", "Pause", view_tag::KEY_PAUSE, "Space"),
+        key(
+            "key_target_use",
+            "Act on target",
+            view_tag::KEY_TARGET_USE,
+            "KeyR",
+        ),
+        key(
+            "key_target_1",
+            "Left target action (Attack)",
+            view_tag::KEY_TARGET_1,
+            "Digit1",
+        ),
+        key(
+            "key_target_2",
+            "Middle target action (Force power)",
+            view_tag::KEY_TARGET_2,
+            "Digit2",
+        ),
+        key(
+            "key_target_3",
+            "Right target action (Grenade)",
+            view_tag::KEY_TARGET_3,
+            "Digit3",
+        ),
+        key(
+            "key_bar_1",
+            "Bar slot 1 (Self power)",
+            view_tag::KEY_BAR_1,
+            "Digit4",
+        ),
+        key(
+            "key_bar_2",
+            "Bar slot 2 (Medpac)",
+            view_tag::KEY_BAR_2,
+            "Digit5",
+        ),
+        key(
+            "key_bar_3",
+            "Bar slot 3 (Stim or shield)",
+            view_tag::KEY_BAR_3,
+            "Digit6",
+        )
+        .named_in_tsl("Bar slot 3 (Stim)"),
+        key(
+            "key_bar_4",
+            "Bar slot 4 (Mine)",
+            view_tag::KEY_BAR_4,
+            "Digit7",
+        )
+        .named_in_tsl("Bar slot 4 (Shield)"),
+        // KOTOR 2's bar has two slots more.
+        key(
+            "key_bar_5",
+            "Bar slot 5 (Mine)",
+            view_tag::KEY_BAR_5,
+            "Digit8",
+        )
+        .tsl_only_defaults(),
+        key(
+            "key_bar_6",
+            "Bar slot 6 (Form)",
+            view_tag::KEY_BAR_6,
+            "Digit9",
+        )
+        .tsl_only_defaults(),
+        key(
+            "key_target_prev",
+            "Previous target",
+            view_tag::KEY_TARGET_PREV,
+            "KeyQ",
+        ),
+        key(
+            "key_target_next",
+            "Next target",
+            view_tag::KEY_TARGET_NEXT,
+            "KeyE",
+        ),
+        key(
+            "key_strafe_left",
+            "Strafe left",
+            view_tag::KEY_STRAFE_LEFT,
+            "KeyZ",
+        ),
+        key(
+            "key_strafe_right",
+            "Strafe right",
+            view_tag::KEY_STRAFE_RIGHT,
+            "KeyC",
+        ),
     ]
 }
 

@@ -718,7 +718,24 @@ pub mod probes {
                 rulebook_in_descriptions(),
             ),
             ("readied grenades", readied_grenades()),
+            ("an empty second set is left out", second_set_left_out()),
         ]
+    }
+
+    /// A controller's second set (slots 5 to 8) is left out only while all four
+    /// hold nothing, whatever the main set and slots 9 and 10 hold.
+    fn second_set_left_out() -> Result<String, String> {
+        let bare = |filled: &[usize]| {
+            let slots: [Option<()>; sim::combat::bar::SLOTS] =
+                std::array::from_fn(|at| filled.contains(&at).then_some(()));
+            crate::bar_hud::second_bare(&slots)
+        };
+        let left_out = [&[][..], &[0, 1, 2, 3], &[3, 8, 9]].map(bare);
+        let shown = [&[4][..], &[7], &[0, 5], &[4, 5, 6, 7]].map(bare);
+        check(
+            left_out == [true; 3] && shown == [false; 4],
+            format!("left out {left_out:?}, shown {shown:?}"),
+        )
     }
 
     /// A step of a readied grenade's case: the buttons the player holds

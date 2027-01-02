@@ -70,3 +70,17 @@ screen = "play"
 capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
 pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
 steps = ["banner ready"]
+
+[[story]]
+name = "Watching another player"
+screen = "play"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["watching 0"]
+
+[[story]]
+name = "Watching another player, just switched"
+screen = "play"
+capture = { k1 = "taris-lower-city-target", tsl = "nar-shaddaa-target" }
+pad_capture = { k1 = "taris-lower-city-target-pad", tsl = "nar-shaddaa-target-pad" }
+steps = ["watching 100"]

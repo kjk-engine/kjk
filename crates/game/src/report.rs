@@ -1001,7 +1001,7 @@ pub fn issue_url(note: &str, version: &str, me: &Identity) -> String {
 
 /// The folder holding `file` opened as the system opens one, `file` selected
 /// where the system can (Windows' Explorer, macOS' Finder).
-fn show_file(file: &Path) {
+pub(crate) fn show_file(file: &Path) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

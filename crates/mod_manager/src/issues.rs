@@ -236,6 +236,19 @@ fn join<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
     parts.join(" ")
 }
 
+/// The name of the game of the mod `manifest`, or of both games when it is for
+/// KOTOR and KOTOR II alike.
+pub fn mod_game_name(manifest: &record::ModManifest) -> &'static str {
+    if manifest.any_game {
+        BOTH_GAMES_NAME
+    } else {
+        game_name(manifest.game)
+    }
+}
+
+/// The name of `record::BOTH_GAMES` that the player knows.
+pub const BOTH_GAMES_NAME: &str = "KOTOR and KOTOR II";
+
 /// The name of `game` that the player knows.
 pub fn game_name(game: Game) -> &'static str {
     match game {

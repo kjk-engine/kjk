@@ -2326,7 +2326,9 @@ pub fn sample_held_view_inputs(
             }
         }
     }
-    if allow_gamepad {
+    // `ModActions` has the pads' inputs already (`pad::sample`), a click beside
+    // a hold only once it is one.
+    if allow_gamepad && mod_actions.is_none() {
         if let Some(pad_map) = mod_pads {
             for (entry, chord) in &pad_map.entries {
                 if !crate::combat_modes::mod_input_active(

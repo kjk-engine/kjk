@@ -40,7 +40,108 @@ pub fn probes() -> Checks {
             "lightning_held_for_channel_run",
             lightning_held_for_channel_run(),
         ),
+        ("steps back and on, round the ends", steps_both_ways()),
+        ("a step holds under a held stick", step_under_stick()),
+        (
+            "Cancel shuts the wheel, nothing used",
+            cancel_uses_nothing(),
+        ),
+        (
+            "next character keeps the wheel open on their powers",
+            next_character_keeps_open(),
+        ),
     ]
+}
+
+/// The steps of Previous and Next power (-1 and 1, `pad::WHEEL_STEPS`) and
+/// of the mouse wheel move through an arc both ways and round its ends:
+/// with the stims (entry 2, 5 items, the third in use) highlighted, three
+/// steps back reach item 4 by way of items 1 and 0, and two on reach item 1
+/// by way of item 0. With 30 entries, more than the ring shows, and nothing
+/// highlighted, a step back turns the ring from its first entry to its last
+/// and a step on turns it back, and on again.
+fn steps_both_ways() -> Result<String, String> {
+    let mut wheel = Wheel::default();
+    opened_at(&mut wheel, 90.0, &STIMS);
+    let highlighted = (wheel.at, wheel.arc_at);
+    let step = |wheel: &mut Wheel, steps: i32, arcs: &[(usize, usize)], groups: &[u8]| {
+        let mut stepped = frame(true, arcs);
+        stepped.steps = steps;
+        stepped.groups = groups;
+        stepped.mouse = Vec2::ZERO;
+        wheel.frame(&stepped);
+    };
+    let arc: Vec<Option<usize>> = [-1, -1, -1, 1, 1]
+        .into_iter()
+        .map(|steps| {
+            step(&mut wheel, steps, &STIMS, &ONE_GROUP);
+            wheel.arc_at
+        })
+        .collect();
+    let many = [(0, 0); 30];
+    let groups = [0; 30];
+    let mut ring = Wheel::default();
+    ring.frame(&Frame {
+        groups: &groups,
+        ..frame(true, &many)
+    });
+    let turned: Vec<usize> = [-1, 1, 1]
+        .into_iter()
+        .map(|steps| {
+            step(&mut ring, steps, &many, &groups);
+            ring.first
+        })
+        .collect();
+    check(
+        highlighted == (Some(2), Some(2))
+            && arc == [Some(1), Some(0), Some(4), Some(0), Some(1)]
+            && turned == [29, 0, 1],
+        format!(
+            "(entry, arc item) highlighted {highlighted:?}; arc items after -1, -1, -1, 1, 1: {arc:?}; ring's first entry after -1, 1, 1: {turned:?}"
+        ),
+    )
+}
+
+/// With the right stick held straight up on entry 0 of eight, a step on
+/// highlights entry 1, which keeps the highlight while the stick stays, a
+/// small drift of it too. Another step goes on to entry 2. The stick moved to
+/// the left takes the highlight to entry 6. Switch leader with the stick held
+/// keeps the entry it starts on likewise.
+fn step_under_stick() -> Result<String, String> {
+    let arcs = [(0, 0); 8];
+    let up = Vec2::new(0.0, 0.8);
+    let at = |wheel: &mut Wheel, stick: Vec2, steps: i32| {
+        wheel.frame(&Frame {
+            stick,
+            steps,
+            ..frame(true, &arcs)
+        });
+        wheel.at
+    };
+    let mut wheel = Wheel::default();
+    at(&mut wheel, Vec2::ZERO, 0);
+    let seen = [
+        at(&mut wheel, up, 0),
+        at(&mut wheel, up, 1),
+        at(&mut wheel, up, 0),
+        at(&mut wheel, up + Vec2::new(0.05, 0.0), 0),
+        at(&mut wheel, up, 1),
+        at(&mut wheel, up, 0),
+        at(&mut wheel, Vec2::new(-0.8, 0.0), 0),
+    ];
+    let ticks = wheel.landed;
+    let mut led = Wheel::default();
+    at(&mut led, up, 0);
+    led.land_on(&Frame {
+        stick: up,
+        start: Some(3),
+        ..frame(true, &arcs)
+    });
+    let leads = [at(&mut led, up, 0), at(&mut led, up, 0)];
+    check(
+        seen == [0, 1, 1, 1, 2, 2, 6].map(Some) && ticks == 2 && leads == [Some(3); 2],
+        format!("entries {seen:?}, {ticks} ticks; after Switch leader {leads:?}"),
+    )
 }
 
 /// What a use sees while the character is free and the pick is not yet
@@ -257,6 +358,7 @@ fn frame(held: bool, arcs: &[(usize, usize)]) -> Frame<'_> {
         steps: 0,
         arcs,
         groups: &ONE_GROUP,
+        start: None,
         seconds: 0.016,
     }
 }
@@ -711,6 +813,7 @@ fn mine_stops_run() -> Result<String, String> {
         let hand = || kjk_game::hud_api::InHand {
             rules: sim::combat::saber::SaberRules::default(),
             blade: false,
+            saber: false,
             blaster: false,
             off_blaster: false,
             bare: true,
@@ -996,6 +1099,84 @@ fn lightning_held_for_channel_run() -> Result<String, String> {
             mid.buttons,
             end.buttons,
             queued.done()
+        ),
+    )
+}
+
+/// Y in the open wheel (Switch leader, `Wheel::led`) leads
+/// through the next party member, and the wheel stays open on their
+/// powers as the body played changes, on the entry they last used, with
+/// a tick (`Wheel::landed`) as a step makes. A change of body nothing in
+/// the wheel asked for (a click on a portrait) still closes it, and so
+/// does one after the wait (`LED_WAIT`) is over. Where the new body used
+/// nothing yet, nothing is highlighted.
+fn next_character_keeps_open() -> Result<String, String> {
+    const OTHER: SimId = SimId(4);
+    let switched = |led: f32, start: Option<usize>, waited: f32| {
+        let mut wheel = Wheel::default();
+        opened_at(&mut wheel, 90.0, &PLAIN);
+        wheel.led = led;
+        // The frames the game takes to make the change.
+        wheel.frame(&Frame {
+            seconds: waited,
+            ..frame(true, &PLAIN)
+        });
+        let landed = wheel.landed;
+        let seen = wheel.frame(&Frame {
+            body: Some((OTHER, true)),
+            start,
+            ..frame(true, &PLAIN)
+        });
+        (
+            wheel.open,
+            wheel.body == Some(OTHER),
+            wheel.at,
+            wheel.landed != landed,
+            seen.is_none(),
+        )
+    };
+    let led = switched(LED_WAIT, Some(2), 0.1);
+    let fresh = switched(LED_WAIT, None, 0.1);
+    let clicked = switched(0.0, Some(2), 0.1);
+    let late = switched(LED_WAIT, Some(2), LED_WAIT + 0.1);
+    check(
+        led == (true, true, Some(2), true, true)
+            && fresh == (true, true, None, true, true)
+            && !clicked.0
+            && !late.0,
+        format!(
+            "(open, on the new body, highlighted, ticked, nothing used): led {led:?}; used nothing yet {fresh:?}; clicked {clicked:?}; after the wait {late:?}"
+        ),
+    )
+}
+
+/// Cancel in the open wheel (`Wheel::cancel`), an entry highlighted: the wheel
+/// shuts, letting go of its key uses nothing, however long after, and it stays
+/// shut while the key is held on. The next press of the key opens it again,
+/// with nothing highlighted.
+fn cancel_uses_nothing() -> Result<String, String> {
+    let mut wheel = Wheel::default();
+    opened_at(&mut wheel, 90.0, &PLAIN);
+    let lit = wheel.at.is_some();
+    wheel.cancel();
+    let shut = !wheel.open;
+    let mut used = Vec::new();
+    for _ in 0..3 {
+        used.push(wheel.frame(&frame(true, &PLAIN)).is_some());
+    }
+    let stays = !wheel.open;
+    used.push(wheel.frame(&frame(false, &PLAIN)).is_some());
+    wheel.frame(&frame(true, &PLAIN));
+    let again = (wheel.open, wheel.at.is_none());
+    used.push(wheel.frame(&frame(false, &PLAIN)).is_some());
+    // On the very frame the key is let go.
+    opened_at(&mut wheel, 90.0, &PLAIN);
+    wheel.cancel();
+    used.push(wheel.frame(&frame(false, &PLAIN)).is_some());
+    check(
+        lit && shut && stays && again == (true, true) && !used.contains(&true),
+        format!(
+            "highlighted {lit}; shut {shut}, stays so {stays}; opened again (open, nothing highlighted) {again:?}; used {used:?}"
         ),
     )
 }

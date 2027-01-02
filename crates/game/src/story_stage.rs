@@ -331,6 +331,26 @@ impl Staged {
         &self.vm
     }
 
+    /// The view model, for a driver that keeps it up to date itself.
+    pub fn vm_mut(&mut self) -> &mut ui::vm::ViewModel {
+        &mut self.vm
+    }
+
+    /// The frame as it stands, drawn at the scene's size. Back is not
+    /// taken, so the stack is left as it is.
+    pub fn shot(&mut self) -> Render<'_> {
+        let layers = self.quiet_frame().shown;
+        let links = self.stack.focus_links(&self.vm);
+        let focus = self.stack.focused().map(str::to_string);
+        Render::unstacked(
+            &self.assets,
+            layers,
+            serde_json::json!({ "game": self.scene.game.key() }),
+            self.size.pixels,
+            (links, focus),
+        )
+    }
+
     pub fn assets(&self) -> &GuiAssets {
         &self.assets
     }
@@ -604,6 +624,11 @@ fn stand_ins(
     };
     vm.session.error = scene.error.clone();
     (vm.keys, vm.pad_keys) = crate::key_rows();
+    vm.pad_preset = crate::settings::Settings::defaults()
+        .pad_preset()
+        .unwrap_or("")
+        .to_string();
+    vm.pad_presets = crate::settings::pad_preset_rows();
     padded(&mut vm, crate::pad::PadKind::Xbox);
     let mut source = Known { discovery, assets };
     ui::screens::stand_in(&scene.screen, &mut source, &mut vm)?;
@@ -1088,7 +1113,7 @@ fn stand_in_level(
 /// What the bench draws (`workbench_view::of`): TSL's prologue's table
 /// (`tutitemcreate.2da`, what its garage workbench opens), or the lab
 /// station's (`lab`), 12 components (chemicals), a stand-in maker with 4
-/// ranks of each skill, carrying two blasters, a vibroblade and medpacs.
+/// ranks of each skill, carrying two guns, a vibroblade and medpacs.
 fn stand_in_bench(assets: &mut GuiAssets, lab: bool) -> ui::vm::WorkbenchView {
     let source = crate::viewer::ResolverSource(assets.resolver());
     let shop = session::workshop::workshop(&source);

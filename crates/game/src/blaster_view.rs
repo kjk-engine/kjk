@@ -1,5 +1,5 @@
 //! KOTOR's blaster fire as its executable draws it
-//! (`context/artifacts/kotor-blasters/SURVEY.md`), over what the other
+//! (`context/artifacts/kotor-guns/SURVEY.md`), over what the other
 //! views ask for each frame (`BlasterShots`):
 //!
 //! - A bolt: its `ammunitiontypes.2da` row's model (`model0`, a Power

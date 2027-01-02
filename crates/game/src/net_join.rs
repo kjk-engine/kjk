@@ -1244,14 +1244,25 @@ pub(crate) fn advance(
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
-    (time, waited, frozen, mut talk_again, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        time,
+        waited,
+        frozen,
+        mut talk_again,
+        mut mod_logs,
+        mut mod_floaties,
+        (mut stealth_latch, mut taps),
+    ): (
         Res<Time<Real>>,
         Option<ResMut<crate::sim_host::Waited>>,
         Option<ResMut<crate::sim_host::Frozen>>,
         Option<ResMut<crate::dialogue_view::SendTalkOptions>>,
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
-        Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        (
+            Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+            Option<ResMut<crate::pad::TapLatch>>,
+        ),
     ),
 ) {
     let joined = &mut *joined;
@@ -1675,6 +1686,12 @@ pub(crate) fn advance(
             command
         }
         (_, Some(actions), _) => {
+            // A pad's taps wait for a frame that steps (`pad::TapLatch`).
+            let tapped = taps.as_deref_mut().and_then(|taps| {
+                taps.note(actions);
+                taps.with(actions)
+            });
+            let actions = tapped.as_ref().unwrap_or(actions);
             let mut cmd = player_command(actions, joined.look, (&joined.controls, &bar), || {
                 let seat = joined.joining.seat;
                 crate::sim_host::InHand::of(own.presented.current(), &swap.level, seat)
@@ -1717,6 +1734,11 @@ pub(crate) fn advance(
     let frame_t = crate::perf::enabled().then(Instant::now);
     let frame = client.frame(now, command);
     let stepped = frame.as_ref().map_or(0, |f| f.stepped);
+    if stepped > 0
+        && let Some(taps) = taps.as_deref_mut()
+    {
+        taps.clear();
+    }
     drop(span);
     let home = frame.as_ref().and_then(|frame| frame.cell);
     let shows = joined.cells.shows(home, &joined.level);

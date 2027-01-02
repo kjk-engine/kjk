@@ -10,9 +10,10 @@ use crate::draw::{DrawList, TextureId};
 use crate::paint::{Painter, Palette, rect_of};
 use crate::screens::floaty::{OverheadArt, bars};
 use crate::screens::hud::{
-    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, banner, bar_extra, busy,
-    busy_marks, crosshair, cycle_badges, duel_bars, effect_icons, float_at, floated, known, place,
-    portrait_at, solo_at, solo_beside_portrait, state, to_top, watch_at,
+    BarArt, BusyMark, FEAT, FloatHold, SOLO, SWAP, action_keys, backed, banner, bar_cross,
+    bar_extra, busy, busy_marks, crosshair, cycle_badges, duel_bars, effect_icons, float_at,
+    floated, known, label_spot, place, portrait_at, solo_at, solo_beside_portrait, state, to_top,
+    watch_at,
 };
 use crate::vm::{
     Bar, BarSlot, Busy, CallsView, DuelBars, EffectIcon, HudView, KeyLabel, MemberView,
@@ -219,6 +220,41 @@ pub(super) fn one_top_banner() -> Vec<Check> {
     )]
 }
 
+/// The pad's buttons that use a target's actions at once (`direct_badges`):
+/// each at the top of its own slot, but for one with no button, an empty slot,
+/// and any while the player walks to the target.
+pub(super) fn target_direct() -> Vec<Check> {
+    let slots = (0..3)
+        .map(|n| button(&format!("BTN_TARGET{n}"), [100 + 40 * n, 50, 36, 60], b""))
+        .collect();
+    let gui = root(400, 200, slots);
+    let action = |icon: &str| TargetAction {
+        icon: icon.into(),
+        ..TargetAction::default()
+    };
+    let target = TargetView {
+        actions: vec![action("i_attack"), action("i_power"), action("")],
+        direct: vec![Some("rt".into()), None, Some("rb".into())],
+        ..TargetView::default()
+    };
+    let busy = TargetView {
+        busy: true,
+        ..target.clone()
+    };
+    let shown = crate::screens::hud::direct_badges(&gui, &target);
+    let good = shown.len() == 1
+        && shown[0].0 == "rt"
+        && shown[0].1[0] >= 100.0
+        && shown[0].1[1] >= 50.0
+        && shown[0].1[0] + shown[0].1[2] <= 136.0
+        && crate::screens::hud::direct_badges(&gui, &busy).is_empty();
+    vec![check(
+        "hud_target_direct",
+        expect(&format!("shown {shown:?}"), good)
+            .map(|()| "each action's own button at the top of its slot".into()),
+    )]
+}
+
 /// The pad's buttons that choose among a target's actions (`cycle_badges`):
 /// with three actions, the back chord stands left of the first slot and the
 /// on chord right of the third, both level with the slots' middle. With
@@ -237,6 +273,7 @@ pub(super) fn target_cycle() -> Vec<Check> {
         actions: vec![TargetAction::default(); actions],
         busy,
         cycle: cycle.then(|| badges.clone()),
+        direct: Vec::new(),
         ..TargetView::default()
     };
     let drawn = |target: &TargetView| {
@@ -648,6 +685,7 @@ pub(super) fn action_bar() -> Vec<Check> {
                     lit,
                     kinds: 0,
                     fire: None,
+                    unreached: false,
                 }
             })
             .collect()
@@ -823,6 +861,7 @@ pub(super) fn all() -> Vec<Check> {
         .is_some_and(|band| band.rect[2] < reach[0] + reach[2]);
     let vm = ViewModel {
         hud: Some(HudView {
+            row: false,
             hp: (30, 120),
             fp: (0, 0),
             portrait: Some("po_pmhc1".into()),
@@ -849,6 +888,8 @@ pub(super) fn all() -> Vec<Check> {
             poisoned: false,
             duel: None,
             classic_bar: Vec::new(),
+            set_swap: 0.0,
+            set_lit: [0.0; 2],
         }),
         party: vec![MemberView {
             may_level: true,
@@ -1033,6 +1074,7 @@ pub(super) fn all() -> Vec<Check> {
         ..TargetAction::default()
     };
     let target = TargetView {
+        by_keys: false,
         name: b"Metal Box".to_vec(),
         hostile: false,
         hp: None,
@@ -1048,6 +1090,7 @@ pub(super) fn all() -> Vec<Check> {
         reticle: None,
         arrow: None,
         cycle: None,
+        direct: Vec::new(),
         classic_columns: false,
     };
     let looking = |target: Option<TargetView>| ViewModel {
@@ -1097,6 +1140,7 @@ pub(super) fn all() -> Vec<Check> {
     // lit; revived half way, the bar half full and "Reviving" beneath. On
     // the downed player's own screen: its reviver and the bar, no actions.
     let downed = TargetView {
+        by_keys: false,
         name: b"Player 1".to_vec(),
         hostile: false,
         hp: Some((0, 40)),
@@ -1109,6 +1153,7 @@ pub(super) fn all() -> Vec<Check> {
         reticle: None,
         arrow: None,
         cycle: None,
+        direct: Vec::new(),
         classic_columns: false,
     };
     let revived_half = looking(Some(TargetView {
@@ -1517,5 +1562,300 @@ pub(super) fn floating_block() -> Vec<Check> {
                 && unknown == Some((3, 41)),
         )
         .map(|()| format!("centred over the point at {:?}", front[0])),
+    )]
+}
+
+/// The keyboard's action bar has its frame while a slot, a Form or a feat stands in
+/// it, and none where a combat mode leaves the bar out; a controller's never has.
+pub(super) fn bare_bar_has_no_frame() -> Vec<Check> {
+    let hidden = |bar: usize, feat: bool, pad: bool| {
+        let vm = ViewModel {
+            pad_playing: pad,
+            hud: Some(HudView {
+                bar: vec![BarSlot::default(); bar],
+                feat: feat.then(BarSlot::default),
+                ..HudView::default()
+            }),
+            ..ViewModel::default()
+        };
+        state(&button("LBL_MOULDING3", [0, 0, 1, 1], b""), &vm).hidden
+    };
+    let seen = [
+        hidden(6, false, false),
+        hidden(0, true, false),
+        hidden(0, false, false),
+        hidden(8, false, true),
+    ];
+    vec![check(
+        "hud_bare_bar_has_no_frame",
+        expect(
+            &format!("hidden {seen:?}"),
+            seen == [false, false, true, true],
+        )
+        .map(|()| "with no slot, and on a controller".into()),
+    )]
+}
+
+/// The Form and feat slots stand clear of the action bar's second set all
+/// through its swap with the main one (`two_sets`), at every size of slot, and
+/// beside the main set where the second is left out.
+pub(super) fn feat_clear_of_sets() -> Vec<Check> {
+    use crate::screens::hud::two_sets;
+    let mut least = f32::MAX;
+    let mut wrong = Vec::new();
+    for ([wide, tall], gap) in [([34, 58], 4), ([40, 60], 6), ([28, 48], 3), ([52, 90], 2)] {
+        for (slots, second) in [(8, true), (4, false), (10, true)] {
+            for step in 0..=100 {
+                // Left out, the second set never swaps.
+                let swap = if second { step as f32 / 100.0 } else { 0.0 };
+                let (rects, right) = two_sets([wide, tall], gap, swap, (slots, second));
+                // Where the first of them starts (`bar_cross`).
+                let starts = right + gap as f32;
+                // The buttons lit are a little larger than their slots.
+                let reach = (rects.iter())
+                    .map(|[left, _, wide, _]| left + wide)
+                    .fold(0.0, f32::max);
+                least = least.min(starts - reach);
+                if starts - reach < 1.0 {
+                    wrong.push(format!(
+                        "{wide} by {tall}, {slots} slots, {swap}: {:.1}",
+                        starts - reach
+                    ));
+                }
+            }
+        }
+    }
+    let count = wrong.len();
+    wrong.dedup();
+    wrong.truncate(12);
+    let said = format!("the least room {least:.1}; too close {count}: {wrong:?}");
+    vec![check(
+        "hud_feat_clear_of_sets",
+        expect(&said, count == 0).map(|()| said.clone()),
+    )]
+}
+
+/// On a controller an action slot's frame and picture are faint together at
+/// rest and whole together while its set's chord is held, as its button is; one
+/// in use is whole, a slot of the small set keeps its fainter frame, and the
+/// keys' slots and a remote droid's are never faded.
+pub(super) fn slots_light_whole() -> Vec<Check> {
+    use crate::screens::hud::slot_opacity;
+    use crate::vm::KeyLabel;
+    let view = |set_lit: [f32; 2], pad: bool, row: bool, lit: bool| {
+        let slot = |chord: &str| BarSlot {
+            lit,
+            key: KeyLabel {
+                badge: Some(format!("kjkpad_xbox_{chord}")),
+                ..KeyLabel::default()
+            },
+            ..BarSlot::default()
+        };
+        let bar = ["south", "east", "west", "north"];
+        let main = bar.map(|face| slot(&format!("lb+{face}")));
+        let second = bar.map(|face| slot(&format!("lb+rb+{face}")));
+        ViewModel {
+            pad_playing: pad,
+            hud: Some(HudView {
+                bar: main.into_iter().chain(second).collect(),
+                set_lit,
+                row,
+                ..HudView::default()
+            }),
+            ..ViewModel::default()
+        }
+    };
+    let of = |at: usize, vm: &ViewModel| -> [f32; 2] {
+        (vm.hud.as_ref())
+            .map_or([None; 2], |hud| slot_opacity(at, hud, vm))
+            .map(|share| (share.unwrap_or(1.0) * 100.0).round())
+    };
+    let rest = view([0.0; 2], true, false, false);
+    let main_held = view([1.0, 0.0], true, false, false);
+    let second_held = view([0.0, 1.0], true, false, false);
+    let used = view([0.0; 2], true, false, true);
+    let keys = view([0.0; 2], false, false, false);
+    let droid = view([0.0; 2], true, true, false);
+    let seen = [
+        [of(0, &rest), of(4, &rest)],
+        [of(0, &main_held), of(4, &main_held)],
+        [of(0, &second_held), of(4, &second_held)],
+        [of(0, &used), of(4, &used)],
+        [of(0, &keys), of(4, &keys)],
+        [of(0, &droid), of(4, &droid)],
+    ];
+    let whole = [100.0; 2];
+    let good = seen
+        == [
+            [[70.0; 2], [45.0, 70.0]],
+            [whole, [45.0, 70.0]],
+            [[70.0; 2], [45.0, 100.0]],
+            [whole, [45.0, 100.0]],
+            [whole; 2],
+            [whole; 2],
+        ];
+    let said = format!("frame and picture, slots 1 and 5: {seen:?}");
+    vec![check(
+        "hud_slots_light_whole",
+        expect(&said, good).map(|()| said.clone()),
+    )]
+}
+
+/// The frames of the controller HUD's small set of action slots are
+/// dimmer than the large set's (`SMALL_SET_RIM`), and through the swap
+/// each set's frames follow its progress: half way, both sets' frames are
+/// half way between. Slots 9 and 10, always small, are always as dim.
+/// The keys keep every frame as it is.
+pub(super) fn small_set_rims() -> Vec<Check> {
+    use crate::screens::hud::SMALL_SET_RIM;
+    let vm = |swap: f32, pad: bool| ViewModel {
+        pad_playing: pad,
+        hud: Some(HudView {
+            // In use, so that only the swap fades them (`hud::slot_opacity`).
+            bar: vec![
+                BarSlot {
+                    lit: true,
+                    ..BarSlot::default()
+                };
+                10
+            ],
+            set_swap: swap,
+            ..HudView::default()
+        }),
+        ..ViewModel::default()
+    };
+    let rim = |slot: usize, vm: &ViewModel| {
+        state(&button(&format!("BTN_ACTION{slot}"), [0, 0, 1, 1], b""), vm)
+            .look
+            .opacity
+    };
+    let rest = vm(0.0, true);
+    let swapped = vm(1.0, true);
+    let half = vm(0.5, true);
+    let keys = vm(0.0, false);
+    let middle = 1.0 - (1.0 - SMALL_SET_RIM) / 2.0;
+    let near = |got: Option<f32>, want: f32| got.is_some_and(|got| (got - want).abs() < 1e-4);
+    let seen = [0, 4, 8, 9].map(|slot| (rim(slot, &rest), rim(slot, &swapped), rim(slot, &half)));
+    let keys_seen = [0, 4].map(|slot| rim(slot, &keys));
+    vec![check(
+        "hud_small_set_rims",
+        expect(
+            &format!("slots 1, 5, 9 and 10 at rest, swapped and half way: {seen:?}; on the keys {keys_seen:?}"),
+            rim(0, &rest).is_none()
+                && near(rim(4, &rest), SMALL_SET_RIM)
+                && near(rim(0, &swapped), SMALL_SET_RIM)
+                && rim(4, &swapped).is_none()
+                && near(rim(0, &half), middle)
+                && near(rim(4, &half), middle)
+                && [&rest, &swapped, &half]
+                    .iter()
+                    .all(|vm| near(rim(8, vm), SMALL_SET_RIM) && near(rim(9, vm), SMALL_SET_RIM))
+                && keys_seen == [None, None]
+                && rim(8, &keys).is_none(),
+        )
+        .map(|()| "the small set's frames are dimmer and follow the swap, and slots 9 and 10 are as dim".into()),
+    )]
+}
+
+/// A small slot's picture fits inside its frame's edge (`fit_inside`):
+/// one reaching over the edge is scaled down about its middle, keeping its
+/// shape, and one already inside is kept as it is.
+pub(super) fn small_art_fits() -> Vec<Check> {
+    use crate::screens::hud::fit_inside;
+    let rect = |left, top, width, height| Rect {
+        left,
+        top,
+        width,
+        height,
+    };
+    let frame = rect(100, 100, 24, 40);
+    let over = fit_inside(rect(100, 110, 24, 24), frame, 3.0);
+    let inside = rect(104, 110, 16, 16);
+    let kept = fit_inside(inside, frame, 3.0);
+    let within = |r: Rect| {
+        r.left >= 103 && r.top >= 103 && r.left + r.width <= 121 && r.top + r.height <= 137
+    };
+    vec![check(
+        "hud_small_art_fits",
+        expect(
+            &format!("spilling {over:?}, inside {kept:?}"),
+            within(over) && over.width == over.height && kept == inside,
+        )
+        .map(|()| "a small slot's picture is scaled to stand inside its frame".into()),
+    )]
+}
+
+/// The label over an action slot (`label_spot`) on a controller's crosses
+/// (`bar_cross`): over the slot fired, in whichever set stands large, at
+/// rest and swapped, and over slots 9 and 10, it covers no slot, as just
+/// over the slot it would (the A slot's label lay over the X and B slots
+/// beside it); it stands over the slot's own column, under the layout's
+/// top. On the keyboard's row it stands just over its slot.
+pub(super) fn action_label_spot() -> Vec<Check> {
+    let controls = (0..6)
+        .flat_map(|n| {
+            let left = 100 + 40 * n;
+            [
+                button(&format!("BTN_ACTION{n}"), [left, 500, 36, 60], b""),
+                button(&format!("LBL_ACTION{n}"), [left + 3, 515, 30, 30], b""),
+            ]
+        })
+        .collect();
+    let mut row = root(800, 600, controls);
+    bar_extra(&mut row, 10, [false; 2]);
+    let hud = HudView {
+        bar: vec![BarSlot::default(); 10],
+        ..HudView::default()
+    };
+    let size = [150.0, 24.0];
+    let rect = |gui: &Gui, nth: usize| gui.find(&format!("BTN_ACTION{nth}")).map(rect_of);
+    let crosses = |[x, y, w, h]: [f32; 4], [l, t, wide, tall]: [f32; 4]| {
+        x < l + wide && l < x + w && y < t + tall && t < y + h
+    };
+    let mut wrong = Vec::new();
+    let mut covered_before = Vec::new();
+    for swap in [0.0, 1.0] {
+        let mut gui = row.clone();
+        bar_cross(&mut gui, swap, (10, true));
+        for nth in 0..10 {
+            let Some(slot) = rect(&gui, nth) else {
+                wrong.push(format!("slot {nth} missing"));
+                continue;
+            };
+            let [left, top] = label_spot(&gui, (&hud, true), nth, size);
+            let label = [left, top, size[0], size[1]];
+            let under: Vec<usize> = (0..10)
+                .filter(|at| rect(&gui, *at).is_some_and(|other| crosses(label, other)))
+                .collect();
+            let over_column = left < slot[0] + slot[2] && slot[0] < left + size[0];
+            if !under.is_empty() || !over_column || top < 0.0 || top + size[1] > slot[1] {
+                wrong.push(format!(
+                    "swap {swap} slot {nth}: {label:?} covers {under:?}"
+                ));
+            }
+            // The large set's A slot (slot 1 at rest, slot 5 swapped):
+            // just over it the label lay over its neighbours.
+            if nth == if swap == 0.0 { 0 } else { 4 } {
+                let [l, t] = label_spot(&gui, (&hud, false), nth, size);
+                let label = [l, t, size[0], size[1]];
+                covered_before.extend(
+                    (0..10).filter(|at| rect(&gui, *at).is_some_and(|o| crosses(label, o))),
+                );
+            }
+        }
+    }
+    let keyboard = rect(&row, 2).map(|[x, y, w, _]| {
+        let [left, top] = label_spot(&row, (&hud, false), 2, size);
+        (left + size[0] / 2.0 - (x + w / 2.0)).abs() < 1.0 && (top + size[1] - y + 4.0).abs() < 1.0
+    });
+    vec![check(
+        "hud_action_label_spot",
+        expect(
+            &format!("wrong {wrong:?}, before {covered_before:?}, keyboard {keyboard:?}"),
+            wrong.is_empty() && !covered_before.is_empty() && keyboard == Some(true),
+        )
+        .map(|()| {
+            "a controller's slot label stands over its slot and covers no slot, at rest and swapped; the keyboard's just over its slot".into()
+        }),
     )]
 }

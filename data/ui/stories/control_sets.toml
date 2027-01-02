@@ -1,0 +1,23 @@
+# The stories of the screens in crates/ui/src/screens/control_sets.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The Mode box in the title bar of the controller's Layout and Bindings tabs, a part of those screens and not one of its own: it picks which combat mode's (or mod's) controls they show. It shows with two sets or more, which the step `sets with NAME` makes."
+
+[[story]]
+name = "The Mode box on Layout"
+screen = "pad_presets"
+steps = ["pad xbox", "sets with Classic"]
+
+[[story]]
+name = "The modes dropped down on Layout"
+screen = "pad_presets"
+steps = ["pad xbox", "sets with Classic", "press LST_PAD_SET_BOX"]
+
+[[story]]
+name = "The Mode box on Bindings"
+screen = "pad_bindings"
+steps = ["pad xbox", "sets with Classic"]
+
+[[story]]
+name = "Another mode's controls on Bindings"
+screen = "pad_bindings"
+steps = ["pad xbox", "sets with Classic", "press LST_PAD_SET_BOX", "row LST_PAD_SETS 1"]

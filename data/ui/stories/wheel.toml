@@ -21,3 +21,24 @@ screen = "play"
 capture = { k1 = "taris-low-force", tsl = "nar-shaddaa-low-force" }
 pad_capture = { k1 = "taris-low-force-pad", tsl = "nar-shaddaa-low-force-pad" }
 steps = ["wheel pick Medpac"]
+
+[[story]]
+name = "An arc open, its step buttons at its ends"
+screen = "play"
+capture = { k1 = "taris-low-force", tsl = "nar-shaddaa-low-force" }
+pad_capture = { k1 = "taris-low-force-pad", tsl = "nar-shaddaa-low-force-pad" }
+steps = ["wheel toward 90", "wheel arc 5", "wheel ends DPadDown DPadUp"]
+
+[[story]]
+name = "The arc's step buttons rebound, one held"
+screen = "play"
+capture = { k1 = "taris-low-force", tsl = "nar-shaddaa-low-force" }
+pad_capture = { k1 = "taris-low-force-pad", tsl = "nar-shaddaa-low-force-pad" }
+steps = ["wheel toward 90", "wheel arc 5", "wheel ends RightTrigger2:Hold LB+DPadUp"]
+
+[[story]]
+name = "The arc's Previous power unbound"
+screen = "play"
+capture = { k1 = "taris-low-force", tsl = "nar-shaddaa-low-force" }
+pad_capture = { k1 = "taris-low-force-pad", tsl = "nar-shaddaa-low-force-pad" }
+steps = ["wheel toward 90", "wheel arc 5", "wheel ends none DPadUp"]

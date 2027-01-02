@@ -1,0 +1,13 @@
+# The stories of the screens in crates/ui/src/screens/bind_more.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The controller's question when a button pressed for an action is another action's: Swap or Replace, with a line that says what the focused answer does. Jump's key entry is given RB, which Kick has. The Layout tab's picker asks the same question, and at an action's cap of three buttons asks which of them the button picked replaces."
+
+[[story]]
+name = "A taken button asked about, Swap focused"
+screen = "pad_bindings"
+steps = ["pad xbox", "key Down", "key Activate", "raw Pad:RightTrigger", "raw Released:Pad:RightTrigger"]
+
+[[story]]
+name = "A taken button asked about, Replace focused"
+screen = "pad_bindings"
+steps = ["pad xbox", "key Down", "key Activate", "raw Pad:RightTrigger", "raw Released:Pad:RightTrigger", "key Down"]

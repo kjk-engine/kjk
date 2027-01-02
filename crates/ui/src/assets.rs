@@ -1801,6 +1801,14 @@ impl GuiAssets {
         Some((rgba.width(), rgba.height(), rgba.into_raw()))
     }
 
+    /// The controller menu's pictures let go, and those made ahead
+    /// (`pad_diagram::release`): about 12 MB for each kind of pad shown.
+    /// The game lets them go once the menu and the page it opens from close.
+    pub fn release_pad_art(&mut self) {
+        self.release_made(is_pad_art);
+        crate::components::pad_diagram::release();
+    }
+
     /// The datapad's bodies let go. Each is a few megabytes, made for one
     /// window height, and the game draws none once the options pages close.
     pub fn release_datapad(&mut self) {
@@ -1808,8 +1816,6 @@ impl GuiAssets {
         self.datapad.release();
     }
 
-    /// The datapad's bodies made so far let go, as `release_datapad` does,
-    /// with the render they are made from kept.
     /// Whether the texture `id` is drawn at its own size and never smaller,
     /// so it needs no mipmaps: the datapad's body, made for the window's
     /// height.
@@ -1817,6 +1823,8 @@ impl GuiAssets {
         (self.names.iter()).any(|((.., name), known)| *known == Some(id) && is_datapad_body(name))
     }
 
+    /// The datapad's bodies made so far let go, as `release_datapad` does,
+    /// with the render they are made from kept.
     fn release_datapad_bodies(&mut self) {
         self.release_made(is_datapad_body);
     }
@@ -2732,6 +2740,12 @@ pub const PICTURE_PREFIX: &str = "kjkshot/now/";
 /// A save's screenshot, in its folder.
 pub const SHOT_FILE: &str = "screen.png";
 
+/// Whether the texture `name` is a picture of the controller menu's
+/// drawing (`components::pad_diagram`).
+fn is_pad_art(name: &str) -> bool {
+    name.starts_with(crate::components::pad_diagram::PREFIX)
+}
+
 /// Whether the texture `name` is a save's screenshot, read from its folder.
 fn is_save_shot(name: &str) -> bool {
     name.starts_with(SHOT_PREFIX) && !name.starts_with(PICTURE_PREFIX)
@@ -2811,6 +2825,11 @@ pub trait Assets: Textures {
     fn set_overrides(&mut self, _on: bool) -> bool {
         false
     }
+    /// Changes each time layouts or tokens are read again, or textures let go:
+    /// nothing drawn before is shown again then (`rest`).
+    fn generation(&self) -> (u64, u32) {
+        (0, 0)
+    }
     /// Whether the layout `name` read from `source` (`layout`) is a mod's
     /// (`Resolved::is_mod`), which the stack stretches plainly as KOTOR 2
     /// does, its pictures not kept in shape (`screen::stretch`).
@@ -2840,6 +2859,10 @@ pub trait Assets: Textures {
 }
 
 impl Assets for GuiAssets {
+    fn generation(&self) -> (u64, u32) {
+        (self.layout_generation, self.released)
+    }
+
     fn layout(&mut self, name: &str) -> Result<(Gui, Source), String> {
         self.screen_layout(name)
     }

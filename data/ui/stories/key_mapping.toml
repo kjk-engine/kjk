@@ -1,5 +1,6 @@
 # The stories of the screens in crates/ui/src/screens/key_mapping.rs (docs/UI-CATALOGUE.md, "UI catalogue").
 status = "not started"
+notes = "Mouse and Keyboard's two tabs, Bindings and Settings (the mouse's settings). The controller's list of bindings, which has the same headings, is in pad_menu.toml."
 
 [[story]]
 name = "At rest"
@@ -11,6 +12,25 @@ screen = "options_keymap"
 steps = ["key Down"]
 
 [[story]]
+name = "The focus past a heading"
+screen = "options_keymap"
+steps = ["key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down", "key Down"]
+
+[[story]]
 name = "A new key asked"
 screen = "options_keymap"
 steps = ["key Down", "key Activate"]
+
+[[story]]
+name = "The Settings tab"
+screen = "options_mouse"
+
+[[story]]
+name = "The Settings tab, Invert look focused"
+screen = "options_mouse"
+steps = ["key Down"]
+
+[[story]]
+name = "The Settings tab from Bindings"
+screen = "options_keymap"
+steps = ["press BTN_TAB_SETTINGS"]

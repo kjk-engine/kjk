@@ -32,7 +32,7 @@ use ui::draw::Textures;
 use ui::skin::Source;
 use ui::vm::{BarSlot, TargetAction};
 
-const MENU_USED: &str = "menu_used";
+pub const MENU_USED: &str = "menu_used";
 const TARGET_SLOT_KEYS: [&str; 3] = ["target_slot0", "target_slot1", "target_slot2"];
 const ACTION_SLOT_KEYS: [&str; 6] = [
     "action_slot0",
@@ -133,6 +133,16 @@ pub struct KotorHudModel {
     /// True while the gamepad modifier (`LB`) is held so the personal action
     /// bar shows which slot is highlighted for D-pad navigation and confirm.
     pub bar_nav_active: bool,
+    /// What the keyboard last chose on, so that its choice stays lit: a key
+    /// has no `LB` to hold while it does. None once a pad or the mouse chooses.
+    pub by_keys: Option<ByKeys>,
+}
+
+/// Where the keyboard chooses (`KotorHudModel::by_keys`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ByKeys {
+    TargetMenu,
+    ActionBar,
 }
 
 impl KotorHudModel {
@@ -233,8 +243,9 @@ impl KotorHudModel {
     }
 
     /// Produces the `(input_name, payload)` for confirming action bar `slot`
-    /// using [`ClassicAction`]. A device is not used through the combat
-    /// mode, so its entry produces nothing here (`Self::bar_device_use`).
+    /// using [`ClassicAction`]. A device and a Form are not used through the
+    /// combat mode, so their entries produce nothing here
+    /// (`Self::bar_device_use`, `Self::bar_form_use`).
     pub fn confirm_bar_slot(
         &self,
         slot: usize,
@@ -246,6 +257,7 @@ impl KotorHudModel {
         let entry = self.selected_bar(slot)?;
         let action = match entry.action {
             HudBarAction::Device { .. } => return None,
+            HudBarAction::Power(row) if forms::ALL.contains(&row) => return None,
             HudBarAction::Power(row) => ClassicAction::UsePower(UsePower {
                 row,
                 target: own_entity,
@@ -299,9 +311,25 @@ impl KotorHudModel {
         })
     }
 
+    /// The change to the Form that action bar `slot` shows. It is the same
+    /// action the Next Form key sends. A Form is a row of `spells.2da` like a
+    /// Force power, but the character does not cast it, so a queued cast of it
+    /// does nothing. None when the slot shows no Form.
+    pub fn bar_form_use(&self, slot: usize) -> Option<sim::action::Action> {
+        if !self.active {
+            return None;
+        }
+        match self.selected_bar(slot)?.action {
+            HudBarAction::Power(row) if forms::ALL.contains(&row) => {
+                Some(sim::action::Action::Form(row))
+            }
+            _ => None,
+        }
+    }
+
     /// Confirms action bar `slot`. A Classic action goes to `send`
-    /// (`Self::confirm_bar_slot`), and a device's use goes to `act`
-    /// (`Self::bar_device_use`).
+    /// (`Self::confirm_bar_slot`), and a device's use and a change of Form go
+    /// to `act` (`Self::bar_device_use`, `Self::bar_form_use`).
     fn confirm_bar(
         &self,
         slot: usize,
@@ -311,7 +339,9 @@ impl KotorHudModel {
     ) {
         if let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity) {
             send(name, payload);
-        } else if let Some(action) = self.bar_device_use(slot, own_entity) {
+        } else if let Some(action) =
+            (self.bar_device_use(slot, own_entity)).or_else(|| self.bar_form_use(slot))
+        {
             act(action);
         }
     }
@@ -457,7 +487,7 @@ impl KotorHudModel {
     /// `LB` + D-pad Up/Down cycles the highlighted slot's entries (sending
     /// `menu_used` once when the entry actually changes). `LB` + A (`confirm`)
     /// uses or queues the highlighted slot through [`Self::confirm_bar_slot`],
-    /// or uses its device through [`Self::bar_device_use`] (`act`).
+    /// or uses its device or takes its Form (`act`, `Self::confirm_bar`).
     #[allow(clippy::too_many_arguments)]
     pub fn handle_bar_gamepad_nav(
         &mut self,
@@ -484,6 +514,25 @@ impl KotorHudModel {
             send(MENU_USED, Vec::new());
         }
         if confirm {
+            self.confirm_bar(slot, own_entity, &mut send, &mut act);
+        }
+    }
+
+    /// The action bar's slot of the medpacs, where it has one.
+    pub fn medpac_slot(&self) -> Option<usize> {
+        (self.layout.iter()).position(|slot| *slot == HudSlotKind::Medpacs)
+    }
+
+    /// Uses the selected entry of action bar slot `slot` at once, as its number
+    /// key does in the original games.
+    pub fn use_bar_slot(
+        &self,
+        slot: usize,
+        own_entity: u32,
+        mut send: impl FnMut(&str, Vec<u8>),
+        mut act: impl FnMut(sim::action::Action),
+    ) {
+        if self.active {
             self.confirm_bar(slot, own_entity, &mut send, &mut act);
         }
     }

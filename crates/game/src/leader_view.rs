@@ -102,7 +102,10 @@ fn lead(
                 .as_ref()
                 .is_some_and(|actions| actions.pressed(action))
     };
-    let key = pressed(crate::settings::Action::Leader);
+    // The open power wheel's Switch leader leads as the key does
+    // (`pad::WHEEL_ONLY`); with either the wheel stays open (`wheel_view::Wheel::led`).
+    let key = pressed(crate::settings::Action::Leader)
+        || pressed(crate::settings::Action::WheelNextCharacter);
     let toggles_solo = solo_clicked && !busy;
     if first
         && (pressed(crate::settings::Action::Solo) || toggles_solo)

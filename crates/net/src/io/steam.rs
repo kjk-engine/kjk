@@ -18,6 +18,12 @@
 //! reads: its "Join Game" and an invite hand the friend's running game
 //! `connect_string` (taken by `join_requests`), and `hosting_friends` lists
 //! who offers one.
+//!
+//! **Steam Input** is opened (`open_input`) only to ask what each controller
+//! Steam handles is (`input_types`): a PlayStation pad played through Steam
+//! Input reaches the game as Steam's virtual Xbox-like pad, and Steam alone
+//! knows what is behind it. No action manifest, action set or binding is
+//! given, so Steam applies the player's own controller settings as before.
 
 use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -40,6 +46,11 @@ const MARK: &str = "kjk";
 
 static STEAM: OnceLock<Result<Client, String>> = OnceLock::new();
 static PUMP: Mutex<()> = Mutex::new(());
+/// Whether Steam Input is open (`open_input`).
+static INPUT: OnceLock<bool> = OnceLock::new();
+/// The most controllers Steam Input lists (the SDK's `STEAM_INPUT_MAX_COUNT`,
+/// which `get_connected_controllers_slice` wants room for).
+const MAX_CONTROLLERS: usize = 16;
 /// Hosts friends asked to join from Steam, not yet taken.
 static JOINS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
 
@@ -93,6 +104,67 @@ pub fn floating_keyboard(field: [i32; 4]) -> bool {
         height,
         || {},
     )
+}
+
+/// Opens Steam Input, once, where Steam is open already (it never opens
+/// Steam itself): whether it is. Opened to be updated only when asked
+/// (`input_types` runs its frame), so nothing of it runs each frame and
+/// nothing needs closing (Steam closes it with the process's Steam).
+pub fn open_input() -> bool {
+    let Some(Ok(client)) = STEAM.get() else {
+        return false;
+    };
+    *INPUT.get_or_init(|| client.input().init(true))
+}
+
+/// The controllers Steam Input handles now, each by Steam's name for its
+/// kind ("PS5Controller", "XBoxOneController", "Unknown", ...), or why
+/// Steam gives no answer. None while another thread runs Steam's callbacks:
+/// asked again later, so a frame never waits for Steam.
+pub fn input_types() -> Option<Result<Vec<&'static str>, &'static str>> {
+    let Some(Ok(client)) = STEAM.get() else {
+        return Some(Err("Steam is not open"));
+    };
+    if INPUT.get() != Some(&true) {
+        return Some(Err("Steam Input is not open"));
+    }
+    let _held = PUMP.try_lock().ok()?;
+    let input = client.input();
+    input.run_frame();
+    let mut handles = [0; MAX_CONTROLLERS];
+    let count = input
+        .get_connected_controllers_slice(&mut handles)
+        .min(handles.len());
+    Some(Ok(handles[..count]
+        .iter()
+        .map(|handle| input_type_name(&input.get_input_type_for_handle(*handle)))
+        .collect()))
+}
+
+/// Steam's name for a kind of controller (`ESteamInputType` without its
+/// `k_ESteamInputType_`). Steam answers only with the kinds this Steamworks
+/// SDK knows: its `SteamController` is the Steam Controller of 2015, and a
+/// newer pad (the Steam Controller of 2026) comes as the nearest kind it
+/// knows or as `Unknown`.
+fn input_type_name(kind: &steamworks::InputType) -> &'static str {
+    use steamworks::InputType::*;
+    match kind {
+        Unknown => "Unknown",
+        SteamController => "SteamController",
+        XBox360Controller => "XBox360Controller",
+        XBoxOneController => "XBoxOneController",
+        GenericGamepad => "GenericGamepad",
+        PS4Controller => "PS4Controller",
+        AppleMFiController => "AppleMFiController",
+        AndroidController => "AndroidController",
+        SwitchJoyConPair => "SwitchJoyConPair",
+        SwitchJoyConSingle => "SwitchJoyConSingle",
+        SwitchProController => "SwitchProController",
+        MobileTouch => "MobileTouch",
+        PS3Controller => "PS3Controller",
+        PS5Controller => "PS5Controller",
+        SteamDeckController => "SteamDeckController",
+    }
 }
 
 /// Runs Steam's pending callbacks (session requests, join requests), one

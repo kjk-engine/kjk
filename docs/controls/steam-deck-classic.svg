@@ -67,33 +67,33 @@
 <rect class="hole" x="1160" y="486" width="40" height="16" rx="6"/>
 <text x="1180" y="495" class="glyph" text-anchor="middle">R5</text>
 <text x="270" y="90" class="main" text-anchor="end"><tspan class="key">L2</tspan>  Previous target</text>
-<text x="270" y="108" class="sub" text-anchor="end">L1+L2: solo mode</text>
+<text x="270" y="108" class="sub" text-anchor="end">Hostiles in combat</text>
 <polyline class="lead" points="278,86 350,158"/>
 <circle class="dot" cx="350" cy="158" r="3"/>
-<text x="270" y="145" class="main" text-anchor="end"><tspan class="key">L1</tspan>  Hold: personal bar (L1+…)</text>
+<text x="270" y="145" class="main" text-anchor="end"><tspan class="key">L1</tspan>  Hold: chords (L1+…)</text>
 <text x="270" y="163" class="sub" text-anchor="end">Menus: previous tab</text>
 <polyline class="lead" points="278,141 334,190"/>
 <circle class="dot" cx="334" cy="190" r="3"/>
-<text x="270" y="205" class="main" text-anchor="end"><tspan class="key">View</tspan>  Inventory</text>
-<text x="270" y="223" class="sub" text-anchor="end">L1+View: ready / accept a join</text>
+<text x="270" y="205" class="main" text-anchor="end"><tspan class="key">View</tspan>  Equipment · hold: map</text>
+<text x="270" y="223" class="sub" text-anchor="end">L1+View: co-op ready · long hold: mode</text>
 <polyline class="lead" points="278,201 466,216"/>
 <circle class="dot" cx="466" cy="216" r="3"/>
 <text x="245" y="260" class="glyph" style="font-size:15px">↑</text>
-<text x="226" y="265" class="main" text-anchor="end">Cycle target option up</text>
-<text x="226" y="283" class="sub" text-anchor="end">L1: personal bar item up</text>
+<text x="226" y="265" class="main" text-anchor="end">Target action up</text>
+<text x="226" y="283" class="sub" text-anchor="end">L1: bar item up</text>
 <text x="245" y="300" class="glyph" style="font-size:15px">↓</text>
-<text x="226" y="305" class="main" text-anchor="end">Cycle target option down</text>
-<text x="226" y="323" class="sub" text-anchor="end">L1: personal bar item down</text>
+<text x="226" y="305" class="main" text-anchor="end">Target action down</text>
+<text x="226" y="323" class="sub" text-anchor="end">L1: bar item down</text>
 <text x="245" y="340" class="glyph" style="font-size:15px">←</text>
-<text x="226" y="345" class="main" text-anchor="end">Target column / choice left</text>
-<text x="226" y="363" class="sub" text-anchor="end">L1: personal bar slot left</text>
+<text x="226" y="345" class="main" text-anchor="end">Target menu left</text>
+<text x="226" y="363" class="sub" text-anchor="end">L1: bar slot left</text>
 <text x="245" y="380" class="glyph" style="font-size:15px">→</text>
-<text x="226" y="385" class="main" text-anchor="end">Target column / choice right</text>
-<text x="226" y="403" class="sub" text-anchor="end">L1: personal bar slot right</text>
+<text x="226" y="385" class="main" text-anchor="end">Target menu right</text>
+<text x="226" y="403" class="sub" text-anchor="end">L1: bar slot right</text>
 <polyline class="lead" points="278,262 354,262"/>
 <circle class="dot" cx="354" cy="262" r="3"/>
 <text x="270" y="435" class="main" text-anchor="end"><tspan class="key">Left stick</tspan>  Move (cancels queue)</text>
-<text x="270" y="453" class="sub" text-anchor="end">L3: toggle stealth</text>
+<text x="270" y="453" class="sub" text-anchor="end">L3: stealth · L1+L3: solo mode</text>
 <polyline class="lead" points="278,431 470,431 470,301"/>
 <circle class="dot" cx="470" cy="301" r="3"/>
 <text x="270" y="495" class="main" text-anchor="end"><tspan class="key">Left trackpad</tspan>  Not used</text>
@@ -103,34 +103,34 @@
 <text x="1290" y="108" class="sub" text-anchor="start">Hostiles in combat · all objects out</text>
 <polyline class="lead" points="1282,86 1210,158"/>
 <circle class="dot" cx="1210" cy="158" r="3"/>
-<text x="1290" y="145" class="main" text-anchor="start"><tspan class="key">R1</tspan>  Tactical Pause / Unpause</text>
+<text x="1290" y="145" class="main" text-anchor="start"><tspan class="key">R1</tspan>  Pause</text>
 <text x="1290" y="163" class="sub" text-anchor="start">Menus: next tab</text>
 <polyline class="lead" points="1282,141 1226,190"/>
 <circle class="dot" cx="1226" cy="190" r="3"/>
 <text x="1290" y="205" class="main" text-anchor="start"><tspan class="key">Menu</tspan>  Game menu</text>
-<text x="1290" y="223" class="sub" text-anchor="start">L1+Menu: quick save</text>
+<text x="1290" y="223" class="sub" text-anchor="start">L1+Menu: quick save · long hold: load</text>
 <polyline class="lead" points="1282,201 1094,216"/>
 <circle class="dot" cx="1094" cy="216" r="3"/>
 <circle cx="1315" cy="260" r="10" fill="var(--a)" fill-opacity="0.22" stroke="var(--a)" stroke-width="1.6"/>
 <text x="1315" y="260" class="glyph">A</text>
-<text x="1334" y="265" class="main" text-anchor="start">Queue target action · Interact</text>
-<text x="1334" y="283" class="sub" text-anchor="start">L1+A: use personal bar slot</text>
+<text x="1334" y="265" class="main" text-anchor="start">Act on target</text>
+<text x="1334" y="283" class="sub" text-anchor="start">L1+A: use bar item</text>
 <circle cx="1315" cy="300" r="10" fill="var(--b)" fill-opacity="0.22" stroke="var(--b)" stroke-width="1.6"/>
 <text x="1315" y="300" class="glyph">B</text>
 <text x="1334" y="305" class="main" text-anchor="start">Cancel action · leave a talk</text>
-<text x="1334" y="323" class="sub" text-anchor="start">L1+B: clear entire queue</text>
+<text x="1334" y="323" class="sub" text-anchor="start">L1+B: clear queue</text>
 <circle cx="1315" cy="340" r="10" fill="var(--x)" fill-opacity="0.22" stroke="var(--x)" stroke-width="1.6"/>
 <text x="1315" y="340" class="glyph">X</text>
-<text x="1334" y="345" class="main" text-anchor="start">Interact / Queue action</text>
-<text x="1334" y="363" class="sub" text-anchor="start">L1+X: swap weapons (KOTOR 2)</text>
+<text x="1334" y="345" class="main" text-anchor="start">Use · hold: Security (a lock)</text>
+<text x="1334" y="363" class="sub" text-anchor="start">L1+X: switch weapons (KOTOR 2)</text>
 <circle cx="1315" cy="380" r="10" fill="var(--y)" fill-opacity="0.22" stroke="var(--y)" stroke-width="1.6"/>
 <text x="1315" y="380" class="glyph">Y</text>
 <text x="1334" y="385" class="main" text-anchor="start">Switch party leader</text>
-<text x="1334" y="403" class="sub" text-anchor="start">L1+Y: draw / flourish / off (hold: stow)</text>
+<text x="1334" y="403" class="sub" text-anchor="start">Hold: party</text>
 <polyline class="lead" points="1282,262 1194,262"/>
 <circle class="dot" cx="1194" cy="262" r="3"/>
 <text x="1290" y="435" class="main" text-anchor="start"><tspan class="key">Right stick</tspan>  Orbit · 1st-person look</text>
-<text x="1290" y="453" class="sub" text-anchor="start">R3: 1st person · L1+R3: follow / end join</text>
+<text x="1290" y="453" class="sub" text-anchor="start">R3: first person</text>
 <text x="1290" y="471" class="sub" text-anchor="start">L1 + stick up/down: zoom camera</text>
 <polyline class="lead" points="1282,431 1104,292"/>
 <circle class="dot" cx="1104" cy="292" r="3"/>
@@ -143,12 +143,12 @@
 <polyline class="lead" points="1060,457 1060,540"/>
 <circle class="dot" cx="1060" cy="540" r="3"/>
 <text x="1052" y="560" class="main" text-anchor="end"><tspan class="key">···</tspan>  Steam&#x27;s quick access</text>
-<text x="780" y="520" class="note" text-anchor="middle">L4 L5 R4 R5 (back): free; bind Switch Combat Mode or any key in Steam Input</text>
+<text x="780" y="520" class="note" text-anchor="middle">L4 L5 R4 R5 (back): free; bind any key in Steam Input</text>
 <rect class="box" x="24" y="610" width="1512" height="166"/>
 <text x="44" y="638" class="main" text-anchor="start">Personal Action Bar &amp; Menus</text>
 <text x="44" y="662" class="note" text-anchor="start">KOTOR 1 bar: Self Powers, Medpacs, Stims/Shields, Mines · KOTOR 2 bar: Self Powers, Medpacs, Stims, Shields, Mines, Forms (grenades live on the enemy target menu).</text>
 <text x="44" y="692" class="main" text-anchor="start">On the Deck</text>
-<text x="44" y="716" class="note" text-anchor="start">Hold L1 to highlight the personal bar, pick a slot with D-pad, and confirm with A. Stand still and orbit with the right stick to inspect your character from any angle.</text>
+<text x="44" y="716" class="note" text-anchor="start">Hold L1, pick a slot and an item with the D-pad, and use it with A. Stand still and orbit with the right stick to inspect your character from any angle.</text>
 <text x="44" y="738" class="note" text-anchor="start">The prompts in the game show the Deck&#x27;s own names (A, L1, View) whenever the pad was used last; touch a key or trackpad to use mouse controls seamlessly.</text>
-<text x="44" y="760" class="note" text-anchor="start">Rebind any action (including Switch Combat Mode) under Options → Gameplay → Keymap → Controller; camera feel under Options → Gameplay → Controller.</text>
+<text x="44" y="760" class="note" text-anchor="start">Presets (Action Style puts attacks on R2, L2 and R1) and rebinding: Options → Gameplay → Controller (Layout, Bindings); feel: its Settings tab.</text>
 </svg>

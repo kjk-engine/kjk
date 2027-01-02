@@ -115,6 +115,82 @@ impl Page for OptionsInGame {
     }
 }
 
+/// The question before a quick load by a tap of a pad's button
+/// (`game::pad::Actions::load_tapped`), opened for the save it loads: a slip
+/// would lose what was played since. A long hold is asked nothing, as its
+/// ring warned of it, nor is a key. No is under the cursor.
+pub const LOAD_ASK: &str = "quick_load_ask";
+const REALLY_LOAD: &str = "Load your last quick save?\n\nYou will lose any progress since then.";
+
+pub struct QuickLoad {
+    save: String,
+    asked: Message,
+}
+
+impl QuickLoad {
+    pub fn new(save: &str) -> QuickLoad {
+        QuickLoad {
+            save: save.to_string(),
+            asked: Message::question(super::question::plain(REALLY_LOAD)),
+        }
+    }
+}
+
+impl Screen for QuickLoad {
+    fn still(&self) -> bool {
+        true
+    }
+
+    /// Menu goes back, as in the question before quitting (`Quit`).
+    fn accept(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
+    fn id(&self) -> ScreenId {
+        ScreenId(LOAD_ASK)
+    }
+
+    fn layout(&self) -> &str {
+        "confirm"
+    }
+
+    fn state(&self, control: &Control, vm: &ViewModel) -> ControlState {
+        match control.tag.as_str() {
+            "LB_MESSAGE" => self.asked.state(control, vm),
+            "BTN_OK" => text(strings::YES),
+            "BTN_CANCEL" => text(strings::NO),
+            _ => ControlState::default(),
+        }
+    }
+
+    fn press(&mut self, tag: &str, _: &ViewModel, out: &mut Vec<Intent>) {
+        match tag {
+            "BTN_OK" => out.extend([
+                Intent::CloseAll,
+                Intent::Session(SessionIntent::Solo {
+                    save: Some(self.save.clone()),
+                    character: None,
+                    campaign: None,
+                }),
+            ]),
+            "BTN_CANCEL" => out.push(Intent::Close),
+            _ => {}
+        }
+    }
+
+    fn first_focus(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
+    fn shape(&self, gui: &mut Gui) {
+        super::question::centre_words(gui);
+    }
+
+    fn fit_drawn(&mut self, gui: &mut Gui, textures: &mut dyn Textures, source: Source) {
+        self.asked.fit_drawn(gui, textures, source);
+    }
+}
+
 /// KOTOR's box before quitting (`confirm`, 42348): OK quits to the main
 /// menu or the desktop, Cancel goes back to the menu.
 pub struct Quit {
@@ -137,6 +213,17 @@ impl Quit {
 }
 
 impl Screen for Quit {
+    fn still(&self) -> bool {
+        true
+    }
+
+    /// The pad's Menu cancels here, as Back does, and never quits: the
+    /// one question where Menu is not OK, as Menu is what opens the menu
+    /// the question came from.
+    fn accept(&self) -> Option<&str> {
+        Some("BTN_CANCEL")
+    }
+
     fn id(&self) -> ScreenId {
         ScreenId(ASK)
     }

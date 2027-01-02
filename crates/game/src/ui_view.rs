@@ -735,6 +735,17 @@ pub(crate) fn return_to_menu(world: &mut World, notice: Option<String>) {
             ui.stack.open("message", &ui.vm);
         }
     }
+    // The session's controls are gone with it: the menu's pages have those of
+    // the built-in modes, as they do when the game opens there.
+    let menu = world.get_resource::<Ui>().and_then(|ui| {
+        let tsl = ui.vm.session.campaign == Some(vfs::Game::Kotor2);
+        (!ui.combat_modes.is_empty())
+            .then(|| crate::combat_modes::menu_controls(&ui.combat_modes, tsl))
+    });
+    if let Some((inputs, ids)) = menu {
+        world.insert_resource(inputs);
+        world.insert_resource(ids);
+    }
 }
 
 /// The GPU side: the camera, each run's entity and mesh, and the images
@@ -988,6 +999,7 @@ impl<H: crate::model_spawn::RenderHub> Plugin for UiViewPlugin<H> {
                     rest_scene,
                     shift_scene,
                     datapad_art,
+                    pad_art,
                 )
                     .chain()
                     .in_set(Stepped)
@@ -1386,7 +1398,11 @@ fn requests(
                     req.0.push((*cmd).to_string());
                 }
             }
-            words @ (["cursor", ..] | ["mouse", ..] | ["keys", ..]) => {
+            words @ (["cursor", ..]
+            | ["mouse", ..]
+            | ["keys", ..]
+            | ["padbutton", ..]
+            | ["padstick", ..]) => {
                 if let (Some(ptr), Some(q)) =
                     (scripted_ptr.as_deref_mut(), scripted_q.as_deref_mut())
                     && !crate::scripted_input::handle_ui_words(words, ptr, q, &mut picking)
@@ -1660,6 +1676,12 @@ fn step(
     if scripted_free && input.pointer.is_none() {
         input.pointer = scripted_ptr.as_deref().and_then(|p| p.resolved);
     }
+    // A free pointer the pad hid (`sim_host::pad_hides_pointer`) points at
+    // nothing: no hover under it, and the focus stays where the pad put it.
+    if pointer_hidden(cursors.iter()) {
+        input.pointer = None;
+        input.moved = false;
+    }
     let ui = &mut *ui;
     if let Some(target) = switch.captured.take() {
         crate::screens::set_campaign(ui, target);
@@ -1777,6 +1799,7 @@ fn step(
                 "window": [size.x, size.y],
                 "scale_factor": scale_factor,
                 "hud_hidden": ui.hud_hidden,
+                "resting": ui.stack.resting(),
             }),
         );
     }
@@ -2930,6 +2953,28 @@ fn datapad_art(mut ui: ResMut<Ui>, mut open: Local<bool>) {
     } else {
         assets.release_datapad();
     }
+}
+
+/// The controller's drawing is made ahead on another thread as the page
+/// the controller menu opens from (or the menu itself) is open, so that the
+/// menu's first frame does not wait for it (`pad_diagram::prepare`). It is
+/// made again only for another kind of pad. Once they all close, its
+/// pictures are let go (`GuiAssets::release_pad_art`), as the datapad's are.
+fn pad_art(mut ui: ResMut<Ui>, mut was_open: Local<bool>) {
+    let pages = [
+        "options_gameplay",
+        ui::screens::pad_menu::LAYOUT,
+        ui::screens::pad_menu::BINDINGS,
+        ui::screens::pad_menu::SETTINGS,
+    ];
+    let open = pages.iter().any(|name| ui.stack.has(name));
+    if open {
+        let kind = ui::icons::Kind::named(&ui.vm.pad_kind).unwrap_or(ui::icons::Kind::Xbox);
+        ui::components::pad_diagram::prepare(kind);
+    } else if *was_open && let Some(assets) = ui.assets.as_mut() {
+        assets.release_pad_art();
+    }
+    *was_open = open;
 }
 
 /// The size of the window the screens were last laid out in, or of the
@@ -4283,4 +4328,12 @@ pub fn world_rest_probes() -> sim::probe::Checks {
         ),
     ]);
     checks
+}
+
+/// A free pointer hidden: the pad hid it (`sim_host::pad_hides_pointer`),
+/// as no other owner hides a pointer it leaves free.
+pub(crate) fn pointer_hidden<'a>(cursors: impl IntoIterator<Item = &'a CursorOptions>) -> bool {
+    cursors
+        .into_iter()
+        .any(|cursor| cursor.grab_mode == bevy::window::CursorGrabMode::None && !cursor.visible)
 }

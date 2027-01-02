@@ -5,7 +5,7 @@ use fmt_odyssey::CodePage;
 /// Whether the fonts draw `byte` as a letter: ASCII from the space to `~`,
 /// and every byte from 0xA0 up. The bytes 0x80 to 0x9F hold punctuation in
 /// both code pages and no Russian letter, so a name box leaves them out.
-fn printable(byte: u8) -> bool {
+pub fn printable(byte: u8) -> bool {
     (32..127).contains(&byte) || byte >= 0xA0
 }
 

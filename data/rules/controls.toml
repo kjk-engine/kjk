@@ -29,9 +29,10 @@ character. Holding [Use] over an unconscious party member revives them.
 
 Some objects offer more than one action. A mine offers Disarm Mine and
 Recover Mine. A locked door offers Open and Security. The mouse wheel chooses
-which action [Use] does. On a controller, press left or right on the D-pad
-to choose. While a controller is in use, the target's panel shows
-those two buttons beside its actions.
+which action [Use] does. On a controller, press Swap to previous interaction
+or Swap to next interaction (left or right on the D-pad by default) to
+choose. While a controller is in use, the target's panel shows those two
+buttons beside its actions.
 
 [Low ready or holster weapon] works by a press, a tap or a hold. A tap is
 a press let go within 0.4 seconds, and a hold keeps the key down for 0.4
@@ -45,13 +46,19 @@ it plays. A lightsaber taken in hand from away comes out unlit, with no
 flourish. Any other melee weapon in the low ready stays in the hand.
 Aiming, an attack, a block or a feat attack also ends the low ready. An
 attack or a block lights a lightsaber at once, with no flourish.
+On a controller the action can be on a hold of its button, as it is by
+default (D-pad down held). That hold takes the weapon in hand in the low
+ready, or puts a weapon in hand away at once. It does not put a weapon in
+hand in the low ready. Bind the action to a press of a button for that.
 [Switch weapons] changes to the other weapon set. [Right hand] and
 [Left hand] choose which hand to use.
 
 The action bar has ten slots. [Action bar slot 1] to [Action bar slot 10] use
 them. The screen always shows the first six slots. It shows a slot after the
-sixth only when that slot or a later slot contains something. On a controller the bar has four slots, used with LB held and A, B, X or
-Y. A slot contains a Force power, a feat attack, mines, stealth mode, or one
+sixth only when that slot or a later slot contains something. On a controller, LB held
+with A, B, X or Y uses slots 1 to 4, and LB and RB held with them use slots 5 to
+8. Slots 9 and 10 have no buttons on a controller until the player binds them.
+A slot contains a Force power, a feat attack, mines, stealth mode, or one
 kind of item: medpacs, stims, energy shields or grenades. Hold [Power wheel]
 to open the power wheel. The wheel lists what the character can use that is
 not on the bar and that the player has not hidden. An item kind on the bar
@@ -64,7 +71,8 @@ puts Force powers, feat attacks, items, mines and stealth mode on the bar.
 [Saber style or pistol grip] changes the lightsaber style. With a single
 pistol out, it switches the pistol between one hand and two instead, at
 the hip and at the sights alike. [Next feat attack] changes the feat attack of the
-weapon in hand. [Next Form] changes the lightsaber Form.
+weapon in hand. [Next Form] and [Previous Form] step through the lightsaber Forms the
+character knows, forward and back.
 [Solo mode] makes the companions stay where they stand instead of following,
 until the key is pressed again. [First person] switches to the first person
 view and back.
@@ -283,7 +291,8 @@ works even while the shared button blocks. Under the Advanced rules it never
 kicks. Pressed alone, it throws a lightsaber of any kind, a double-bladed
 lightsaber included. With a melee weapon or with empty hands it does nothing.
 Pressed together with [Attack], it starts the kata of the saber style and
-throws nothing. Under Jedi Academy's rules it does what [Alt attack] does.
+throws nothing. [Kata] does both at once on one button, which it has none of by
+default. Under Jedi Academy's rules it does what [Alt attack] does.
 With a blaster in hand it fires a feat attack instead, as the Blasters entry
 describes. On a controller, its default chord is LB held with the right
 trigger. With anything other than a blaster in hand, that chord only attacks
@@ -376,8 +385,9 @@ title = "The Action Bar and the Power Wheel"
 summary = """
 Each character has its own action bar of ten slots. A slot contains a Force
 power, a feat attack, mines, stealth mode, or one kind of item: medpacs,
-stims, energy shields or grenades. On a controller only the first four slots
-can be used.
+stims, energy shields or grenades. On a controller, LB held with A, B, X or Y
+uses the first four slots, and LB and RB held with them the next four. Slots 9
+and 10 have no buttons on a controller until the player binds them.
 
 A new character's bar fills its first four slots by itself. It takes the
 character's attack powers first, in the order the game lists them, then the
@@ -405,12 +415,16 @@ it. A right click on a power on the action bar setup screen hides it from
 the wheel or shows it again.
 
 The ring shows up to 28 entries at once, and it grows larger as the number
-of entries grows. When the character has more than 28 entries, each notch of
-the mouse wheel turns the ring by one entry. On a controller, RB held keeps
-the wheel open, and each press of LB turns the ring on by one entry. No
-button turns it back. The ring turns only
-while the wheel points at no item kind with an outer arc, because the same
-controls step through that arc.
+of entries grows. On a controller, hold RB to keep the wheel open.
+A notch of the mouse wheel, Next power (D-pad down or B) and Previous power
+(D-pad up or X) each make one step. When the character has 28 entries or
+fewer, a step highlights the next or the previous entry. When the character
+has more than 28 entries, a step turns the ring by one entry. While the
+wheel points at an item kind with an outer arc, the same controls step
+through that arc instead. D-pad left and right still choose the target's
+action or switch the lock-on. While the wheel is open, these buttons do
+nothing else. The button that blocks still blocks. View closes the wheel and
+uses nothing.
 
 When the character carries two or more different items of one kind, the
 wheel opens an outer arc beside that kind's entry. The arc lists every item
@@ -476,7 +490,8 @@ shields' slot uses an energy shield.
 Each kind of item has one item chosen, which its slot and its wheel entry use.
 When that item runs out, the slot uses the next item of the same kind. To
 choose another item, hold the slot's key and turn the mouse wheel. On a
-controller, hold the slot's buttons and press left or right on the D-pad.
+controller, hold the slot's buttons and press Previous item or Next item
+(left or right on the D-pad by default).
 Letting go after choosing uses nothing.
 """
 applies = ["kind:grenade", "kind:medpac", "kind:stim", "kind:shield"]

@@ -201,7 +201,7 @@ pub(super) fn all() -> Vec<Check> {
         )
         .map(|()| "stick pointer follows the selected arc item".into()),
     );
-    vec![stick, grey_check, check(
+    let mut checks = vec![stick, grey_check, check(
         "power_wheel_drawn",
         expect(
             &format!(
@@ -212,5 +212,174 @@ pub(super) fn all() -> Vec<Check> {
         .map(|()| {
             "the highlighted entry 1.2 times as large, 5 arc items beyond the ring, the pointer's dot where the player points, the empty wheel its label and the dot, with no key".into()
         }),
-    )]
+    )];
+    checks.push(arc_ends());
+    checks
+}
+
+/// The angle from `a` to `b` (degrees), from -180 to 180.
+fn apart(a: f32, b: f32) -> f32 {
+    (b - a + 540.0).rem_euclid(360.0) - 180.0
+}
+
+/// The buttons that step the arc, beyond its ends (`screens::wheel`,
+/// `arc_ends`). A wheel of 8 entries with a 5-item arc beyond the entry at
+/// the top, the right, the bottom and the left (entries 0, 2, 4 and 6):
+/// - Next power's buttons beyond the clockwise end (past the last arc
+///   item, under two steps on), Previous power's beyond the other, both
+///   upright.
+/// - An arrow by each, turned along the arc to point from the end item
+///   toward its buttons: the way they step.
+/// - A held chord says "Hold" under its buttons, which move up to make
+///   room.
+/// - Previous power unbound: Next power's end alone, one arrow; both
+///   unbound or the keys playing (no buttons): nothing at the ends. An arc
+///   of one item: nothing at its ends.
+/// - Any name the game gives (a chord, a PlayStation glyph) is drawn.
+fn arc_ends() -> Check {
+    let tall = TALL as f32;
+    let centre = [400.0, tall / 2.0];
+    let (back, on) = ("kjkpad_xbox_dpaddown", "kjkpad_xbox_dpadup");
+    let wheel = |at: usize, bumpers: Option<[&str; 2]>, held: [bool; 2]| WheelView {
+        entries: entries("e", 8),
+        at: Some(at),
+        arc: entries("a", 5),
+        arc_at: Some(2),
+        bumpers: bumpers.map(|names| names.map(str::to_string)),
+        bumpers_held: held,
+        ..WheelView::default()
+    };
+    let middle = |rect: [f32; 4]| [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
+    let bearing = |[x, y]: [f32; 2]| (x - centre[0]).atan2(centre[1] - y).to_degrees();
+    let arrows = |out: &DrawList, fake: &mut Fake| {
+        let id = fake.texture(Source::Campaign, "lbl_miarrow");
+        (out.quads.iter())
+            .filter(|quad| Some(quad.texture) == id)
+            .map(|quad| (middle(quad.rect), quad.spin))
+            .collect::<Vec<_>>()
+    };
+    let mut wrong = Vec::new();
+    let mut seen = Vec::new();
+    let mut arrows_each = 0;
+    for at in [0, 2, 4, 6] {
+        let (out, mut fake) = drawn(&wheel(at, Some([back, on]), [false; 2]));
+        let first = quads_of(&out, &mut fake, "a0").first().copied().map(middle);
+        let last = quads_of(&out, &mut fake, "a4").first().copied().map(middle);
+        let second = quads_of(&out, &mut fake, "a1").first().copied().map(middle);
+        let badge = |name: &str, fake: &mut Fake| {
+            let id = fake.texture(Source::Campaign, name);
+            (out.quads.iter())
+                .find(|quad| Some(quad.texture) == id)
+                .copied()
+        };
+        let (Some(first), Some(last), Some(second), Some(back_quad), Some(on_quad)) = (
+            first,
+            last,
+            second,
+            badge(back, &mut fake),
+            badge(on, &mut fake),
+        ) else {
+            wrong.push(format!("entry {at}: an arc item or a badge not drawn"));
+            continue;
+        };
+        let step = apart(bearing(first), bearing(second));
+        let (back_at, on_at) = (middle(back_quad.rect), middle(on_quad.rect));
+        let past_last = apart(bearing(last), bearing(on_at));
+        let before_first = apart(bearing(first), bearing(back_at));
+        let upright = back_quad.spin == 0.0 && on_quad.spin == 0.0;
+        let turned = arrows(&out, &mut fake);
+        arrows_each = turned.len() / 2;
+        // Each arrow quad points toward the badge nearer it.
+        let pointing = !turned.is_empty()
+            && turned.iter().all(|([x, y], spin)| {
+                let to = |[bx, by]: [f32; 2]| (bx - x).hypot(by - y);
+                let near = if to(back_at) < to(on_at) {
+                    back_at
+                } else {
+                    on_at
+                };
+                let (dx, dy) = (spin.sin(), -spin.cos());
+                (near[0] - x) * dx + (near[1] - y) * dy > 0.0
+            });
+        seen.push(format!(
+            "entry {at}: step {step:.1}, next {past_last:.1} past the last, previous \
+             {before_first:.1} before the first, upright {upright}, arrows {} pointing {pointing}",
+            turned.len()
+        ));
+        let ok = step > 0.0
+            && past_last > 0.0
+            && past_last < 2.0 * step
+            && before_first < 0.0
+            && before_first > -2.0 * step
+            && upright
+            && pointing
+            && turned.len() % 2 == 0;
+        if !ok {
+            wrong.push(format!("entry {at}"));
+        }
+    }
+    let count = |view: &WheelView, name: &str| {
+        let (out, mut fake) = drawn(view);
+        (
+            quads_of(&out, &mut fake, name).len(),
+            arrows(&out, &mut fake).len(),
+            out.quads.len(),
+        )
+    };
+    // A held chord's buttons move up by half the "Hold" line under them
+    // (the probe's fonts draw no letters).
+    let top = |held: [bool; 2]| {
+        let (out, mut fake) = drawn(&wheel(0, Some([back, on]), held));
+        [back, on].map(|name| quads_of(&out, &mut fake, name).first().map(|rect| rect[1]))
+    };
+    let (plain, held) = (top([false; 2]), top([true, false]));
+    let one = count(&wheel(0, Some(["", on]), [false; 2]), on);
+    let one_back = count(&wheel(0, Some(["", on]), [false; 2]), back).0;
+    let none = count(&wheel(0, Some(["", ""]), [false; 2]), back);
+    let keys = count(&wheel(0, None, [false; 2]), back);
+    let chord = count(
+        &wheel(0, Some([back, "kjkpad_xbox_lb+dpadup"]), [false; 2]),
+        "kjkpad_xbox_lb+dpadup",
+    )
+    .0;
+    let ps = "kjkpad_playstation_dpaddown";
+    let playstation = count(
+        &wheel(0, Some([ps, "kjkpad_playstation_dpadup"]), [false; 2]),
+        ps,
+    )
+    .0;
+    let short = WheelView {
+        arc: entries("a", 1),
+        arc_at: Some(0),
+        ..wheel(0, Some([back, on]), [false; 2])
+    };
+    let single = count(&short, back);
+    seen.push(format!(
+        "badge tops plain {plain:?}, Previous held {held:?}; one unbound {one:?} (back {one_back}); both {none:?}; \
+         keys {keys:?}; chord {chord}; playstation {playstation}; one-item arc {single:?}"
+    ));
+    let lifted = matches!((plain, held), ([Some(a), Some(b)], [Some(c), Some(d)]) if c < a - 1.0 && (d - b).abs() < 0.01);
+    let ok = lifted
+        && one.0 == 1
+        && one.1 == arrows_each
+        && one_back == 0
+        && none.0 == 0
+        && none.1 == 0
+        && keys.0 == 0
+        && keys.1 == 0
+        && chord == 1
+        && playstation == 1
+        && single.0 == 0
+        && single.1 == 0;
+    if !ok {
+        wrong.push("bindings".into());
+    }
+    check(
+        "power_wheel_arc_ends",
+        expect(&format!("{seen:?}; wrong {wrong:?}"), wrong.is_empty()).map(|()| {
+            "the arc's step buttons beyond its ends, upright, arrows pointing the way they step, \
+             held marked, each end gone when unbound"
+                .into()
+        }),
+    )
 }

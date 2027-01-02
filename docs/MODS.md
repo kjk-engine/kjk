@@ -209,8 +209,323 @@ of three values:
 Older mods write `during_pause = true` instead, which means the same as
 `pause_policy = "run_zero_dt"`. A key cannot set both.
 
+`default_gamepad` names a controller button (`"RT"`, `"LB+A"`, `"X:Hold"` for a
+hold), or up to three with commas between them (`"RT, A"`). With
+`default_gamepad_guns`, named alike, the key has those buttons too while a gun is
+in hand, and whatever else is on them then gives way:
+
+```toml
+[inputs.fire]
+name = "Fire cannons"
+default_gamepad = "RT, A"
+default_gamepad_guns = "LB+RB"
+kind = "held"
+```
+
+In a combat mode this needs `guns = true` in `[controls]` (below).
+
+An input on a hold begins once its button has been down for the player's Hold
+Time. A `held` one then stays on until the button is let go. A tap of the button
+does what the game, or another input of the mod, has on its click.
+`[controls.gamepad]`, `[controls.gamepad_guns]` and the presets' take several
+buttons the same way, and the presets' name the mod's own keys too.
+
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.
+
+### A set of controls of its own (`[controls]`)
+
+A mod with `engine_api = "0.5"` can give its keys a page of their own on
+the controller menu, for a mode with controls unlike walking and fighting,
+such as flying a starship. It names the set and the game's own controls
+the set does not use:
+
+```toml
+[controls]
+set = "Starship"        # The set's name on the menu, 1 to 24 characters
+leaves_out = "all"      # Or a list such as ["jump", "block"], or [] for none
+```
+
+The controller menu's Layout and Bindings tabs show one set of controls at
+a time. A switch at the right end of their title bar picks it: Jedi
+Academy's (which Advanced shares), Classic's, and each mod's own. It is a
+dropdown, which the right stick's click opens too. It starts on the set of
+the combat mode in force and changes only what the menu shows, never the
+combat mode.
+
+A set shows the mod's own keys and the game's own controls but those in
+`leaves_out`, by their settings names (`jump`, `crouch`, `block`, `kick`,
+`lock_on`, `alt_attack`, `wheel` and the rest, as `settings.json` stores them
+under `pad.`). Leaving out the power wheel (`wheel`) leaves out what works only
+in it. A name the game does not know leaves nothing out, and the log warns of it.
+The game's own controls on a combat mode's page have bindings and presets
+of that mode's own. On any other mod's page they are the ones in use, and
+a change there is a change of those. A combat mode
+(`[sim]`) with a `[controls]` section takes its set's name from it. A
+`[controls]` section needs at least one `[inputs.<id>]` key, and a mod
+below `"0.5"` that has one fails validation.
+
+**Build on the game's controls, or start from scratch.** `leaves_out = []`
+builds on all of them, and a list on all but those it names.
+`leaves_out = "all"` starts from scratch: `kjk mod check` asks which, where
+`leaves_out` is missing. What a combat mode leaves out does nothing in play
+while the mode is on, on the controller, the keyboard and the mouse, and works
+again as it turns off. From scratch that is everything, walking too, so that a
+starship's buttons and sticks are its own, but for:
+
+- any of the game's controls that the mode gives a button or a key itself
+  (`[controls.gamepad]` and `[controls.keys]`, below): `map = "LB+Y"` has the map
+  back;
+- what a player cannot do without: the menu button, turning the camera, Switch
+  combat mode, leaving a conversation, a co-op session's answers, whom a watcher
+  follows, and the bug report, screenshot and console keys.
+
+A mod that moves characters itself (`kjk_move_tick`) still gets the movement keys
+and the left stick there (`forward` and `right`), to steer by. Without that hook
+nobody walks.
+
+A minigame, such as a swoop race or a turret, has all of the game's own controls
+whatever the mode leaves out. The mode leaves them out again when the minigame
+ends.
+
+A combat mode says whether its buttons can do something else while a gun is
+in hand:
+
+```toml
+[controls]
+set = "Starship"
+guns = false            # Or true
+```
+
+With `true`, the controller menu has its "Any weapon | Guns" switch for the
+mode, and the game's own bindings for guns act in it (Aim on LT), but for those
+the mode gives other buttons in `[controls.gamepad_guns]`, or `"none"`:
+
+```toml
+[controls.gamepad_guns]
+aim = "LB+RB"          # With a gun in hand, whatever is there without one
+saber_style = "none"
+```
+
+A preset may have a `gamepad_guns` table of its own beside `gamepad`. With `false`
+every button does the same with any weapon, and nothing on the mode's page is
+about guns; Aim then has no button until the mode gives it one. Without `guns`
+the mode has the game's own bindings for guns, and `kjk mod check` asks which
+you want. A mode with `leaves_out = "all"` has none, and need not say.
+
+A combat mode can give the game's own controls other buttons and keys by
+default, on its own page alone:
+
+```toml
+[controls.gamepad]
+map = "LB+Y"            # A click; "LB+Y:Hold" is a hold
+view = "none"           # No button
+
+[controls.keys]
+map = "KeyB"
+```
+
+Each is a control's settings name with a button or key as `default_gamepad`
+and `default_key` name them. They are the mode's Default preset: what the
+player binds goes over them, and Default puts them back. The mode must have
+`switchable = true` in `[sim]`; any other mod that has either table fails
+validation, as its own keys have `default_gamepad` and `default_key`. The log
+warns of a name or a button the game does not know, and leaves it out. The
+game does not look for clashes: a mode that puts Map on a button another
+control has should move that control too, or leave it out.
+
+A combat mode can call the game's own controls what they are in it, everywhere the
+controller menu and Keyboard and Mouse name them:
+
+```toml
+[controls.names]
+map = "Star chart"      # 1 to 32 characters; 20 or fewer is best
+any_weapon = "Pilot"    # The two sides of the "Any weapon | Guns" switch,
+guns = "Turret"         # 1 to 12 characters each, spaces too
+```
+
+`any_weapon` and `guns` rename the switch and every line about guns
+("Turret: Aim"). What they stand for stays the same: the second acts while a gun
+is in hand.
+
+The mode's Default preset is named after its set ("Starship Default"). Say what
+it is like with `about` in `[controls]`, as a preset's below; without it, the
+menu says "The default controls for this mode.":
+
+```toml
+[controls]
+set = "Starship"
+about = "Fire with {rt}, and boost with {lt}."
+```
+
+A combat mode can have built-in controller presets besides Default, as Jedi
+Academy has LT Block. The menu lists them under "Built-in":
+
+```toml
+[[controls.presets]]
+name = "Left-handed"                    # 1 to 24 characters
+about = "Attacks are on the left side." # 1 to 60 characters
+gamepad = { fire = "LT", map = "LB+RT:Hold" }
+```
+
+A description always has one line, so that the drawing of the controller and
+its words get the rest of the page. How much fits depends on the window's size,
+so `about` may be a list of up to 4 wordings, the longest first: the menu shows
+the first that fits. Where even the last does not, it is cut short ("..."). Each may have 120 characters, and the last
+60. Name a button in braces, and it reads as the player's own controller has
+it (`{rt}` is RT, or R2 on a PlayStation controller):
+
+```toml
+about = [
+    "Attack with {lt} and {lb}, and brake with {rt}. For left-handed players.",
+    "Attack with {lt} and {lb}.",
+]
+```
+
+`gamepad` has what the preset binds otherwise than Default: the game's own
+controls by their settings names and the mod's `[inputs.<id>]` by theirs. Where an
+input has the ID of one of the game's controls, as `[inputs.jump]` has, `jump` is the
+game's and `"inputs.jump"` is the mod's. An ID with a dot goes in quotes. The table
+replaces nothing else, so a preset that puts one control on another's button
+should move that one too.
+
+### Presets for the game's own modes
+
+A mod can add a controller preset to a mode it does not have itself, such as
+Jedi Academy or Classic, so that players can use each other's controls. The
+easy way is the **Share** button on a saved preset's page of the controller
+menu (Options → Gameplay → Controller → Layout). It writes the preset as a
+`.kjkmod` file in the `shared-controls` folder beside the settings and opens
+that folder. Another player adds the file under **Mods** in the launcher
+("Installing a mod", above). The preset is then in the menu's list under
+"From mods", in the mode it was saved in.
+
+A preset saved in the combat mode of a mod needs that mod. Share writes the
+mod's ID into `[requires]`. When a player adds the preset without that mod, the
+launcher says which mod is missing. The game leaves out the preset and loads the
+player's other mods.
+
+By hand it is a `mod.toml` with nothing but the presets, each with the `mode` it
+is for:
+
+```toml
+[mod]
+id = "zeds-controls"
+name = "Zed's Controls"
+version = "1.0.0"
+game = "both"             # KOTOR and KOTOR 2: only a mod of presets alone may
+engine_api = "0.5"
+
+[[controls.presets]]
+name = "Zed's Controls"
+mode = "jedi_academy"     # Or "classic", or the ID of a mod's combat mode
+about = "Jump on the left stick."
+gamepad = { jump = "LS", stealth = "A" }
+gamepad_guns = { swap_shoulder = "LB+RS" }
+```
+
+`jedi_academy` is Advanced's too, which has the same controls. `classic` takes
+the names of Classic's own controls beside the game's (`queue_clear`,
+`target_use`, `bar_use`). What the preset does not name is as in the mode's
+Default. `modifier` is the button of the chord modifier; Share writes it
+where the player moved it, with every chord on the new button.
+
+A preset for the combat mode of a mod should also require that mod:
+
+```toml
+[requires]
+mods = ["zed.duels"]      # The same ID as in `mode`
+```
+
+Adding the mod changes no one's buttons: the player picks the preset. A player
+who uses it and then takes the mod out keeps the buttons, as Custom bindings. It
+counts as graphics and sound only, so saves and co-op do not need it. `kjk mod
+check` warns of a control, a button or a mode the game does not know, and of two
+controls the preset puts on one button. It also warns when a preset is for the
+combat mode of a mod that `[requires]` does not name.
+
+The name may have 32 characters. `game = "both"` puts the mod in either game's
+profile; it is refused in a mod with anything but such presets.
+
+A mod with a set of controls of its own may have such presets too, beside its
+own mode's, which have no `mode`.
+
+### Lines on the Layout tab
+
+Any mod with `[controls]` can add lines to the buttons on the Layout tab, for
+what it does with one that no binding says:
+
+```toml
+[[controls.notes]]
+on = "RT"               # A button, or "LB+RT" for it with the chord modifier
+text = "Hold: Charge"   # 1 to 32 characters
+
+[[controls.notes]]
+on = "boost"            # Or a control: its line follows the button it is on
+text = "Twice: Dash"
+```
+
+**The goal: text at 100% size in every resolution.** The Layout tab writes every
+control's name around a drawing of the controller, all at one size, so one long
+name can make every word on the page smaller. Keep each name to 20 characters or
+fewer, and say what the control does without what the page already says: "Boost",
+not "Activate the starship's boost". A small window has less room yet, so give a
+name shorter wordings for it.
+
+**Shorter names for smaller windows.** Any name can be a list of up to 4
+wordings, each shorter than the one before:
+
+```toml
+[controls]
+set = ["Starship", "Ship"]
+
+[controls.names]
+map = ["Star chart", "Chart"]
+any_weapon = ["Pilot combat", "Pilot"]
+guns = ["Turret mount", "Turret"]
+
+[inputs.shield]
+name = ["Raise shields", "Shields"]
+```
+
+This works for `set`, everything in `[controls.names]`, the `name` of a control,
+a preset and a section, and the `text` of a note. A mod needs `[controls]` for
+it. You do not say which window gets which: each place shows the longest wording
+it has room for, and the Layout tab takes shorter ones before it makes its words
+smaller than 100%. What has one wording is made smaller, or cut short ("..."),
+where it has no room. The menu names the Default preset after the set in the same
+way ("Starship Default", "Ship Default").
+
+Look at the controller menu at 1280x720 and in your smallest window, such as
+800x600. `kjk mod check` warns of a control whose shortest name is longer than 20
+characters; the game still takes it.
+
+Any mod with `[controls]` can list its controls in sections, on the Bindings
+tab, in the Layout tab's picker and on Keyboard and Mouse's page:
+
+```toml
+[[controls.sections]]
+name = "Flight"                    # The heading, 1 to 24 characters
+controls = ["boost", "brake", "map"] # In the order listed
+
+[[controls.sections]]
+name = "Camera"                    # One of the game's own sections
+controls = ["look_back"]
+```
+
+`controls` names the mod's `[inputs.<id>]` and the game's own controls, which
+move there from their own section. A name the game has already (Movement,
+Combat, Weapons, Power wheel, Action bar, Interaction, Party, Camera, Menus,
+Game, Co-op) puts them at the top of that section. Any other name makes a new
+section, before the game's. Inputs that no section names stay under the
+mod's name. Classic KOTOR's sections are made the same way.
+
+A control with `LB` in its `default_gamepad` is on the chord modifier, and
+follows it when the player puts it on another button.
+
+`on` may name one of the game's own controls or one of the mod's
+`[inputs.<id>]`. `leaves_out` leaves a control out of Keyboard and Mouse's page
+for the set too.
 
 ## Replacing combat (`[sim]`)
 

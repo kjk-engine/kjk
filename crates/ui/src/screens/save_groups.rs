@@ -664,6 +664,20 @@ impl NameBox {
         name_box
     }
 
+    /// A box on `name`, an edit box made by its screen (a controller
+    /// preset's name, which has its own longest).
+    pub fn of(name: EditBox) -> NameBox {
+        NameBox {
+            name,
+            ..NameBox::default()
+        }
+    }
+
+    /// A pad plays, as last told (`window`).
+    pub fn pad(&self) -> bool {
+        self.pad
+    }
+
     /// The keyboard's keys' states.
     pub fn state(&self, tag: &str, can_done: bool) -> Option<ControlState> {
         self.keys.state(tag, can_done)

@@ -15,7 +15,7 @@ use bevy::prelude::*;
 pub use kjk_game::hud_api::active_native_hud_mod;
 use kjk_game::hud_api::{
     Acted, Actions, ActiveCombatModes, ActiveModInputs, ActiveModeCapabilities, ClassicTarget,
-    ClassicTargetContext, ClassicTargetKind, CombatModeIds, DrawnTargets, FrameWorld,
+    ClassicTargetContext, ClassicTargetKind, CombatModeIds, Device, DrawnTargets, FrameWorld,
     FrameWorldArgs, HudEvents, HudEventsDispatched, HudShown, IncomingModNotices, KeyAction,
     KotorHudLayouts, LastSceneCamera, ModActions, ModCursor, ModKeyMap, ModPadMap, ModeGeneration,
     ModesPublished, MovieShowing, NativeKotorHudRegistered, Outgoing, OwnSeat, PadMap, PadPresses,
@@ -519,9 +519,46 @@ pub(crate) fn step_classic_hud(
     }
 }
 
+/// The mode's inputs that use a slot of the bar, and a column of the target
+/// menu, at once: the original games' number keys.
+const BAR_SLOTS: [&str; 6] = [
+    "key_bar_1",
+    "key_bar_2",
+    "key_bar_3",
+    "key_bar_4",
+    "key_bar_5",
+    "key_bar_6",
+];
+const TARGET_COLUMNS: [&str; 3] = ["key_target_1", "key_target_2", "key_target_3"];
+
+/// The chord the player has the mode's input `id` on, if any.
+fn input_chord(pads: Option<&ModPadMap>, id: &str) -> Option<kjk_game::pad::Chord> {
+    (pads?.entries.iter())
+        .find(|(entry, _)| entry.input_id == id)
+        .and_then(|(_, chord)| *chord)
+}
+
+/// The picture of `chord` for a prompt: whole, or with the modifier `held`
+/// its button alone.
+fn chord_badge(chord: kjk_game::pad::Chord, held: bool, pad_kind: &str) -> String {
+    let kind = if pad_kind.is_empty() {
+        "xbox"
+    } else {
+        pad_kind
+    };
+    let shown = kjk_game::pad::Chord {
+        held: false,
+        modifier: chord.modifier.filter(|_| !held),
+        ..chord
+    };
+    ui::icons::pad_texture(kind, &shown.name())
+}
+
 /// Sets gamepad prompt badges on the Classic personal action bar when a
-/// controller is in use: the modifier badge (`LB`) rests on the selected slot
-/// until held, and switches to `A` (`South`) with the slot lit while held.
+/// controller is in use. A slot with a button of its own (`BAR_SLOTS`) shows
+/// it. Else the modifier badge (`LB`) rests on the selected slot until held,
+/// and switches to Use bar item's button (`A`) with the slot lit while held.
+#[allow(clippy::too_many_arguments)]
 fn apply_classic_bar_pad_prompts(
     slots: &mut [ui::vm::BarSlot],
     selected: usize,
@@ -529,21 +566,34 @@ fn apply_classic_bar_pad_prompts(
     pad_playing: bool,
     pad_kind: &str,
     modifier: GamepadButton,
+    pads: Option<&ModPadMap>,
 ) {
     let kind = if pad_kind.is_empty() {
         "xbox"
     } else {
         pad_kind
     };
-    let button = if nav_active {
-        "South".to_string()
-    } else {
-        format!("{modifier:?}")
+    let uses = match pads {
+        Some(_) => input_chord(pads, "bar_use").map(|chord| chord_badge(chord, true, pad_kind)),
+        None => Some(ui::icons::pad_texture(kind, "South")),
     };
-    let badge = pad_playing.then(|| ui::icons::pad_texture(kind, &button));
+    let badge = if nav_active {
+        uses
+    } else {
+        Some(ui::icons::pad_texture(kind, &format!("{modifier:?}")))
+    }
+    .filter(|_| pad_playing);
     for (i, slot) in slots.iter_mut().enumerate() {
         slot.lit = nav_active && i == selected;
-        slot.key = if i == selected {
+        let own = (BAR_SLOTS.get(i))
+            .and_then(|id| input_chord(pads, id))
+            .filter(|_| pad_playing);
+        slot.key = if let Some(own) = own {
+            ui::vm::KeyLabel {
+                badge: Some(chord_badge(own, nav_active, pad_kind)),
+                words: Vec::new(),
+            }
+        } else if i == selected {
             ui::vm::KeyLabel {
                 badge: badge.clone(),
                 words: Vec::new(),
@@ -561,7 +611,11 @@ fn sync_classic_bar(
     presented: Option<Res<PresentedSnapshot>>,
     own: Option<Res<OwnSeat>>,
     swap: Option<Res<SceneSwap>>,
-    (presses, pad_map): (Option<Res<PadPresses>>, Option<Res<PadMap>>),
+    (presses, pad_map, mod_pads): (
+        Option<Res<PadPresses>>,
+        Option<Res<PadMap>>,
+        Option<Res<ModPadMap>>,
+    ),
     (replies, showing, photo): (
         Option<Res<ReplyInput>>,
         Option<Res<MovieShowing>>,
@@ -583,7 +637,9 @@ fn sync_classic_bar(
         || showing.is_some_and(|s| s.0)
         || replies.is_some_and(|r| r.active)
         || photo.is_some_and(|p| p.is_on());
-    hud_model.bar_nav_active = !busy && presses.as_deref().is_some_and(|p| p.modifier_held);
+    let by_keys = hud_model.by_keys == Some(kotor_hud_model::ByKeys::ActionBar);
+    hud_model.bar_nav_active =
+        !busy && (by_keys || presses.as_deref().is_some_and(|p| p.modifier_held));
     let snapshot = presented.0.current();
     let Some((entity, sheet)) = swap
         .as_ref()
@@ -613,7 +669,8 @@ fn sync_classic_bar(
     );
     let modifier = pad_map
         .as_deref()
-        .map_or(GamepadButton::LeftTrigger, PadMap::modifier);
+        .and_then(PadMap::modifier)
+        .unwrap_or(GamepadButton::LeftTrigger);
     apply_classic_bar_pad_prompts(
         &mut slots,
         hud_model.selected_bar_slot,
@@ -621,6 +678,7 @@ fn sync_classic_bar(
         ui.vm.pad_playing,
         &ui.vm.pad_kind,
         modifier,
+        mod_pads.as_deref(),
     );
     if let Some(mod_id) = hud_mod.as_deref() {
         hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
@@ -639,7 +697,16 @@ fn sync_classic_target(
     swap: Option<Res<SceneSwap>>,
     mut ui: Option<ResMut<Ui>>,
     mut hud_model: ResMut<kotor_hud_model::KotorHudModel>,
+    mod_pads: Option<Res<ModPadMap>>,
 ) {
+    let direct = |vm: &ui::vm::ViewModel| -> Vec<Option<String>> {
+        (TARGET_COLUMNS.iter().filter(|_| vm.pad_playing))
+            .map(|id| {
+                let chord = input_chord(mod_pads.as_deref(), id)?;
+                Some(chord_badge(chord, false, &vm.pad_kind))
+            })
+            .collect()
+    };
     let Some(classic_ctx) = classic_ctx.as_deref_mut() else {
         return;
     };
@@ -682,9 +749,12 @@ fn sync_classic_target(
             if let Some(hud_mod) = ui.vm.bus.hud_mod() {
                 hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
             }
+            let direct = direct(&ui.vm);
             if let Some(target) = ui.vm.target.as_mut() {
                 target.actions = built;
+                target.direct = direct;
                 target.classic_columns = hud_model.target_active;
+                target.by_keys = hud_model.by_keys.is_some();
                 if hud_model.target_active {
                     target.selected = hud_model.selected_target_col;
                 }
@@ -721,9 +791,12 @@ fn sync_classic_target(
             if let Some(hud_mod) = ui.vm.bus.hud_mod() {
                 hud_model.publish_to_bus(&mut ui.vm.bus, &hud_mod);
             }
+            let direct = direct(&ui.vm);
             if let Some(target) = ui.vm.target.as_mut() {
                 target.actions = built;
+                target.direct = direct;
                 target.classic_columns = hud_model.target_active;
+                target.by_keys = hud_model.by_keys.is_some();
                 if hud_model.target_active {
                     target.selected = hud_model.selected_target_col;
                 }
@@ -808,6 +881,9 @@ fn handle_classic_hud_view_event(
 
     // Clicking a non-combat engine choice column (e.g. Security or Lock Mine)
     // on a bashable door/placeable dispatches directly to `target_view::Acted`.
+    if kind == UiEventKind::Click {
+        model.by_keys = None;
+    }
     if kind == UiEventKind::Click
         && input_id == "rtwp_target_slot"
         && let Ok(col) = usize::try_from(arg)
@@ -863,7 +939,7 @@ fn handle_classic_hud_view_event(
 /// - Bare D-pad Left/Right selects the target column (or steps non-hostile
 ///   target choices such as mine Disarm/Recover).
 /// - Bare D-pad Up/Down cycles entries inside the selected target column.
-/// - `A` or `X` (or keyboard `R`) queues the selected Classic target column
+/// - `A`, the keyboard's `R` or Use's button, `X` by default, queues the selected Classic target column
 ///   action; on a non-hostile target, `A` performs its interaction (Talk, Open,
 ///   Loot, Use, Disarm, Revive).
 /// - Holding `LB` focuses the personal action bar (Medpacs, Stims, Shields,
@@ -872,8 +948,12 @@ fn handle_classic_hud_view_event(
 ///   queues it.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn navigate_kotor_hud(
-    (presses, pad_map): (Option<Res<PadPresses>>, Option<Res<PadMap>>),
-    keys: Option<Res<ButtonInput<KeyCode>>>,
+    (presses, pad_map, mod_pads): (
+        Option<Res<PadPresses>>,
+        Option<Res<PadMap>>,
+        Option<Res<ModPadMap>>,
+    ),
+    (mod_keys, mod_actions): (Option<Res<ModKeyMap>>, Option<Res<ModActions>>),
     (replies, showing, photo): (
         Option<Res<ReplyInput>>,
         Option<Res<MovieShowing>>,
@@ -884,7 +964,7 @@ fn navigate_kotor_hud(
     mut ui: Option<ResMut<Ui>>,
     (presented, own_seat): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
     mod_inputs: Option<Res<ActiveModInputs>>,
-    (mut outgoing, mut acted, mut targeted, mut actions): (
+    (outgoing, mut acted, mut targeted, mut actions): (
         Option<ResMut<Outgoing>>,
         Option<ResMut<Acted>>,
         Option<ResMut<Targeted>>,
@@ -923,13 +1003,21 @@ fn navigate_kotor_hud(
         .and_then(|(p, seat)| p.0.current().standing(seat.0))
         .map_or(mod_abi::NO_ID, |e| e.id.0);
 
+    // What a slot of the bar sends: a Classic action, or one of the game's own
+    // (`KotorHudModel::confirm_bar`).
+    let outgoing = std::cell::RefCell::new(outgoing);
+    let act = |action| {
+        if let Some(out) = outgoing.borrow_mut().as_deref_mut() {
+            out.0.push(action);
+        }
+    };
     let mut send = |name: &str, payload: Vec<u8>| {
         if paused && name == "menu_used" {
             return;
         }
         if let (Some(inputs), Some(out), Some(mod_id)) = (
             mod_inputs.as_deref(),
-            outgoing.as_deref_mut(),
+            outgoing.borrow_mut().as_deref_mut(),
             hud_mod.as_deref(),
         ) && let Some(resolved) = inputs.0.resolve_action(mod_id, name)
         {
@@ -939,70 +1027,118 @@ fn navigate_kotor_hud(
         }
     };
 
-    if presses.modifier_held {
-        hud_model.bar_nav_active = true;
-        let left = presses.any_shifted(&[GamepadButton::DPadLeft]);
-        let right = presses.any_shifted(&[GamepadButton::DPadRight]);
-        let up = presses.any_shifted(&[GamepadButton::DPadUp]);
-        let down = presses.any_shifted(&[GamepadButton::DPadDown]);
-        let confirm = presses.any_shifted(&[GamepadButton::South]);
-        if left || right || up || down || confirm {
-            let mut used = Vec::new();
-            hud_model.handle_bar_gamepad_nav(
-                left,
-                right,
-                up,
-                down,
-                confirm,
-                own_entity,
-                &mut send,
-                |action| used.push(action),
-            );
-            if let Some(out) = outgoing.as_deref_mut() {
-                out.0.extend(used);
+    // The mode's own inputs (`combat_rtwp`'s `classic_inputs`), on whatever
+    // button or key the player has them.
+    let pressed = |id: &str| {
+        (mod_keys.as_deref().zip(mod_actions.as_deref()))
+            .is_some_and(|(keys, actions)| keys.any_named(&actions.pressed, id))
+    };
+    // The number keys, or a button put on one, use a slot of the bar, or a
+    // column of the target menu, at once.
+    let number = |ids: &[&str]| ids.iter().position(|id| pressed(id));
+    let medpac = (pressed("use_medpac"))
+        .then(|| hud_model.medpac_slot())
+        .flatten();
+    let slot = medpac.or_else(|| number(&BAR_SLOTS));
+    if let Some(slot) = slot {
+        hud_model.use_bar_slot(slot, own_entity, &mut send, act);
+    }
+    let column = number(&TARGET_COLUMNS);
+    // A slot's button held on a pad, the D-pad steps through what it has.
+    let picked = (mod_keys.as_deref().zip(mod_actions.as_deref())).and_then(|(keys, actions)| {
+        let (index, step) = actions.pick?;
+        Some((keys.entries.get(index)?.0.input_id.clone(), i32::from(step)))
+    });
+    if let Some((id, step)) = picked {
+        let at = |ids: &[&str]| ids.iter().position(|own| *own == id);
+        let changed = if let Some(slot) = at(&BAR_SLOTS) {
+            hud_model.selected_bar_slot = slot;
+            hud_model.cycle_bar(slot, step)
+        } else if let Some(column) = at(&TARGET_COLUMNS).filter(|_| hud_model.target_active) {
+            hud_model.selected_target_col = column;
+            hud_model.cycle_target(column, step)
+        } else {
+            false
+        };
+        if changed {
+            send(kotor_hud_model::MENU_USED, Vec::new());
+            if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
+                hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
             }
-            if let Some(ui) = ui.as_deref_mut() {
-                if let Some(mod_id) = hud_mod.as_deref() {
-                    hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
-                }
-                let pad_playing = ui.vm.pad_playing;
-                let pad_kind = ui.vm.pad_kind.clone();
-                let modifier = pad_map
-                    .as_deref()
-                    .map_or(GamepadButton::LeftTrigger, PadMap::modifier);
-                if let Some(hud) = ui.vm.hud.as_mut() {
-                    apply_classic_bar_pad_prompts(
-                        &mut hud.classic_bar,
-                        hud_model.selected_bar_slot,
-                        true,
-                        pad_playing,
-                        &pad_kind,
-                        modifier,
-                    );
-                }
+        }
+    }
+    let [left, right, up, down, confirm] =
+        ["bar_left", "bar_right", "bar_up", "bar_down", "bar_use"].map(&pressed);
+    let on_bar = left || right || up || down || confirm;
+    let on_menu = ["target_left", "target_right", "target_up", "target_down"]
+        .into_iter()
+        .any(&pressed);
+    if on_bar || on_menu {
+        let keys = (actions.as_deref()).is_some_and(|actions| actions.device == Device::Keys);
+        hud_model.by_keys = keys.then_some(if on_bar {
+            kotor_hud_model::ByKeys::ActionBar
+        } else {
+            kotor_hud_model::ByKeys::TargetMenu
+        });
+    }
+    hud_model.bar_nav_active = presses.modifier_held || on_bar;
+    if on_bar {
+        hud_model
+            .handle_bar_gamepad_nav(left, right, up, down, confirm, own_entity, &mut send, act);
+        if let Some(ui) = ui.as_deref_mut() {
+            if let Some(mod_id) = hud_mod.as_deref() {
+                hud_model.publish_to_bus(&mut ui.vm.bus, mod_id);
+            }
+            let pad_playing = ui.vm.pad_playing;
+            let pad_kind = ui.vm.pad_kind.clone();
+            let modifier = pad_map
+                .as_deref()
+                .and_then(PadMap::modifier)
+                .unwrap_or(GamepadButton::LeftTrigger);
+            if let Some(hud) = ui.vm.hud.as_mut() {
+                apply_classic_bar_pad_prompts(
+                    &mut hud.classic_bar,
+                    hud_model.selected_bar_slot,
+                    true,
+                    pad_playing,
+                    &pad_kind,
+                    modifier,
+                    mod_pads.as_deref(),
+                );
             }
         }
         return;
     }
 
-    hud_model.bar_nav_active = false;
-    let left = presses.any(&[GamepadButton::DPadLeft]);
-    let right = presses.any(&[GamepadButton::DPadRight]);
-    let up = presses.any(&[GamepadButton::DPadUp]);
-    let down = presses.any(&[GamepadButton::DPadDown]);
-    let a_pressed = presses.any(&[GamepadButton::South]);
-    let x_pressed = presses.any(&[GamepadButton::West]);
-    let r_pressed = keys
-        .as_deref()
-        .is_some_and(|k| k.just_pressed(KeyCode::KeyR));
-    if !(left || right || up || down || a_pressed || x_pressed || r_pressed) {
+    let [left, right, up, down, a_pressed] = [
+        "target_left",
+        "target_right",
+        "target_up",
+        "target_down",
+        "target_use",
+    ]
+    .map(&pressed);
+    // Use's button on the pad, wherever it is bound (`X` by default): on a
+    // lock it acts as it is let go, since its hold does Security
+    // (`pad::SECURITY_HOLD`).
+    let use_pressed = actions.as_deref().is_some_and(|actions| {
+        matches!(actions.device, Device::Pad(_)) && actions.pressed(KeyAction::Use)
+    });
+    let r_pressed = pressed("key_target_use");
+    let acts = a_pressed || use_pressed || r_pressed || column.is_some();
+    if !(left || right || up || down || acts) {
         return;
     }
 
     if hud_model.target_active {
-        let confirm = a_pressed || x_pressed || r_pressed;
-        hud_model.handle_gamepad_nav(left, right, up, down, confirm, &mut send);
-        if confirm
+        // A number key uses its column and leaves the choice where it was, so
+        // that R stays the default action.
+        let chosen = hud_model.selected_target_col;
+        if let Some(column) = column {
+            hud_model.selected_target_col = column;
+        }
+        hud_model.handle_gamepad_nav(left, right, up, down, acts, &mut send);
+        if acts
             && let Some(menu_idx) =
                 hud_model.selected_engine_choice(hud_model.selected_target_col.min(2))
             && let Some(acted) = acted.as_deref_mut()
@@ -1010,7 +1146,10 @@ fn navigate_kotor_hud(
             acted.0 = true;
             acted.1 = Some(menu_idx);
         }
-        if x_pressed && let Some(actions) = actions.as_deref_mut() {
+        if column.is_some() {
+            hud_model.selected_target_col = chosen;
+        }
+        if use_pressed && let Some(actions) = actions.as_deref_mut() {
             actions.clear_pressed(KeyAction::Use);
         }
         if let (Some(ui), Some(mod_id)) = (ui.as_deref_mut(), hud_mod.as_deref()) {
@@ -1024,7 +1163,15 @@ fn navigate_kotor_hud(
             let delta = if right { 1 } else { -1 };
             targeted.selected = (targeted.selected as isize + delta).rem_euclid(len) as usize;
         }
-        if a_pressed && let Some(acted) = acted.as_deref_mut() {
+        if let Some(column) = column.filter(|column| *column < targeted.choices.len()) {
+            targeted.selected = column;
+        }
+        // R is the original games' default action: on what is no foe it talks,
+        // opens or loots, as `A` does.
+        let here = column.is_some_and(|column| column < targeted.choices.len());
+        if (a_pressed || r_pressed || here)
+            && let Some(acted) = acted.as_deref_mut()
+        {
             acted.0 = true;
         }
     }
@@ -1048,6 +1195,43 @@ pub fn mode_reset_probes() -> sim::probe::Checks {
     };
 
     let mut checks: sim::probe::Checks = Vec::new();
+    checks.push(("a Form on the action bar is taken, not cast", {
+        let bar = |row: u16| {
+            let mut model = kotor_hud_model::KotorHudModel {
+                active: true,
+                bar_slots: vec![vec![kotor_hud_model::HudBarEntry {
+                    icon: String::new(),
+                    count: None,
+                    dim: false,
+                    action: kotor_hud_model::HudBarAction::Power(row),
+                }]],
+                bar_indices: vec![0],
+                ..kotor_hud_model::KotorHudModel::default()
+            };
+            let mut used = (Vec::new(), Vec::new());
+            model.handle_bar_gamepad_nav(
+                false,
+                false,
+                false,
+                false,
+                true,
+                1,
+                |name, _| used.0.push(name.to_string()),
+                |action| used.1.push(action),
+            );
+            used
+        };
+        let taken = sim::combat::forms::ALL
+            .clone()
+            .all(|row| bar(row) == (Vec::new(), vec![sim::action::Action::Form(row)]));
+        // A Force power is still cast.
+        let cast = bar(1) == (vec!["use_power".to_string()], Vec::new());
+        if taken && cast {
+            Ok("each Form is taken at once, and a Force power is cast".to_string())
+        } else {
+            Err(format!("Forms taken: {taken}, a Force power cast: {cast}"))
+        }
+    }));
     checks.push((
         "reset_classic_hud_state clears KotorHudModel and RtwpHudState on mode and scene change",
         {

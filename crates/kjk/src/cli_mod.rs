@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use fmt_odyssey::ResType;
 use kjk_game::profile::{LoadedProfile, PausedLayer, apply_rule_files};
 use mod_manager::ErrorCode;
-use mod_manager::issues::{count, game_name};
+use mod_manager::issues::{count, game_name, mod_game_name};
 use record::{
     ModManifest, PowerShape, RecordId, RecordPatch, SaberStyle, scan_static_conflicts,
     styles_allowed, validate_patch_offline,
@@ -1196,6 +1196,9 @@ fn check_single_mod(
         Ok(check) => check,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    warnings.extend(manifest.long_control_names());
+    warnings.extend(manifest.controls_unsaid());
+    warnings.extend(preset_mistakes(&manifest));
     let installs = InstallChecks {
         scripts: &scripts,
         ja: &ja_check,
@@ -1239,7 +1242,7 @@ fn check_single_mod(
             "id": manifest.id,
             "name": manifest.name,
             "version": manifest.version,
-            "game": manifest.game.key(),
+            "game": manifest.game_key(),
             "tier": manifest.tier,
             "engine_api": manifest.engine_api,
             "sim_impact": sim_impact,
@@ -1267,7 +1270,7 @@ fn check_single_mod(
         .to_string(),
         OutputFormat::Text => {
             let (id, version) = (&manifest.id, &manifest.version);
-            let what = format!("{id} v{version} ({}, {changes})", game_name(manifest.game));
+            let what = format!("{id} v{version} ({}, {changes})", mod_game_name(&manifest));
             let found = [
                 (rule_changes, "rule change"),
                 (files.patches.len(), "record change"),
@@ -3123,4 +3126,21 @@ pub fn parse_mod_args(args: &[&str]) -> Result<ModCommand, String> {
     ModCli::try_parse_from(args)
         .map(|parsed| parsed.cmd)
         .map_err(|err| err.to_string())
+}
+
+/// What `kjk mod check` says of the presets a mod has for the game's own modes
+/// (`control_share::mistakes`).
+fn preset_mistakes(manifest: &record::ModManifest) -> Vec<String> {
+    let given = (manifest.controls.iter()).flat_map(|controls| &controls.presets);
+    if given.filter(|preset| !preset.mode.is_empty()).count() == 0 {
+        return Vec::new();
+    }
+    let mut inputs = session::mod_hooks::ModInputs::default();
+    inputs.merge_combat_modes(
+        &crate::builtin_combat_modes(),
+        // KOTOR 2's Classic has every control KOTOR's has.
+        manifest.any_game || manifest.game == Game::Kotor2,
+    );
+    let sets = kjk_game::combat_modes::builtin_pad_sets(&inputs, &[]);
+    kjk_game::control_share::mistakes(manifest, &sets)
 }

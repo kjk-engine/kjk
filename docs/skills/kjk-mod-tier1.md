@@ -29,10 +29,11 @@ The mod folder is the finished mod. Profiles load it, and players install it or 
 
 Write `README.md`, `CHANGELOG.md` and the `description` in `mod.toml` again before you say that the mod is finished. They describe the mod for other people. Never write your own name into a file of the mod.
 
-## 4. Engine API 0.3 and 0.4
-- `engine_api` may be `"0.1"`, `"0.2"`, `"0.3"` or `"0.4"`. Version `"0.3"` is frozen, so later builds of kjk keep every key it defines.
+## 4. Engine API 0.3, 0.4 and 0.5
+- `engine_api` may be `"0.1"`, `"0.2"`, `"0.3"`, `"0.4"` or `"0.5"`. Version `"0.3"` is frozen, so later builds of kjk keep every key it defines.
 - `[settings.<key>]` declares an option on the Combat Mode page of Options. Each setting has a `kind` (`"bool"`, `"int"`, `"float"`, `"string"` or `"choice"`), a `default`, a `label` and a `description`. Set `sim_relevant = true` when the setting changes the simulation. A mod may declare at most 64 settings.
 - `[presentation]` with `anim_driver = "odyssey_native"` plays KOTOR's own animations on KOTOR's own models. A profile with such a mod starts without Jedi Academy installed unless a mod declares `capabilities.ja_assets = true`. It needs `engine_api = "0.3"`.
+- `engine_api = "0.5"` adds `[controls]`: how the controller menu shows a mod's inputs, what a combat mode binds, and controller presets (`[[controls.presets]]`). `docs/MODS.md` describes its keys.
 - `engine_api = "0.4"` adds `areas/<module>.toml` (`capabilities.areas`), `lighting/kinds.toml` and `bakes/<module>/` (`capabilities.lighting`), `maps/<module>.toml` (`capabilities.maps`), and `ja/cuts/<level>.toml` / Jedi Academy props and effects (`capabilities.ja_assets`). Collision boxes and solid props/panels change `sim_profile_digest`; lights, lamps, sun, effects, kinds and bakes stay client-only. Pass `--profile <file>` or `--bake <folder>` as global `kjk` flags.
 - `global.jrl` `Categories` entries are keyed by `Tag` (case-insensitive) with Windows-1252 inline quest text.
 - `docs/MODS.md` and `docs/modding-sdk/tier1-spec.md` describe each section in full.

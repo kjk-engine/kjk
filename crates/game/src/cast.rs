@@ -1051,7 +1051,7 @@ pub fn droid(entity: &EntityState, objects: &Instances) -> bool {
 /// Whether a character puts its weapons away out of a fight
 /// (`Hands::carries`). A seat's own character does, and so does every
 /// party member, whether a player leads it or plays it. Everyone else holds
-/// their weapons in hand all the time (issue 1070: Carth held his blasters
+/// their weapons in hand all the time (issue 1070: Carth held his guns
 /// out of a fight).
 fn carries(entity: &EntityState, snapshot: &Snapshot) -> bool {
     matches!(entity.kind, Kind::Avatar(_)) || snapshot.in_party(entity) || snapshot.played(entity)

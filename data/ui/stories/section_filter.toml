@@ -1,0 +1,13 @@
+# The stories of the screens in crates/ui/src/screens/section_filter.rs (docs/UI-CATALOGUE.md, "UI catalogue").
+status = "not started"
+notes = "The section filter over the controller's Bindings list and the Layout tab's picker: a box naming the selected row's section, the triggers either side to step sections, and Y (or a click) to drop down the list of sections."
+
+[[story]]
+name = "The filter at rest"
+screen = "pad_bindings"
+steps = ["pad xbox"]
+
+[[story]]
+name = "The sections dropped down"
+screen = "pad_bindings"
+steps = ["pad xbox", "press LST_SECTION"]

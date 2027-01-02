@@ -1136,6 +1136,7 @@ fn scaffold(wish: &Wish) -> Result<Scaffold, String> {
         name: wish.name.to_string(),
         description,
         game: wish.game,
+        any_game: false,
         version: FIRST_VERSION.to_string(),
         made: made.trim_end().to_string(),
         files: listed,

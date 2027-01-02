@@ -56,9 +56,11 @@ const KIND_NAMES: [&str; 5] = [
 
 /// What the info box says of a kind of item after the item's name, when the
 /// character carries two or more different items of the kind. It names the
-/// keyboard's way and the controller's way to choose (`pick_view`).
+/// keyboard's way and the controller's way to choose (`pick_view`): the
+/// item steps, which the player may bind elsewhere, by their names.
 const CHOOSE_ANOTHER: &str = "Hold the slot's key and turn the mouse wheel to choose another \
-    one. On a controller, hold the slot's buttons and press left or right on the D-pad.";
+    one. On a controller, hold the slot's buttons and press Previous item or Next item (left \
+    or right on the D-pad by default).";
 
 /// Makes `entry`, which shows the item that a kind's slot uses now, tell of
 /// the kind instead: the kind's name as its title, then a sentence that
@@ -122,6 +124,11 @@ fn view(
             .collect(),
         ..BarSetupView::default()
     };
+    // The slots a controller does not reach are left out while it plays
+    // (`BarSlot::unreached`), and keep what they hold.
+    for (slot, key) in view.slots.iter_mut().zip(BAR) {
+        slot.unreached = !prompts.reaches(key);
+    }
     for content in &means.assignable {
         let mut entry = bar_entry(ui, *content, means, stock);
         entry.description = bar_description(ui, *content, &means.sheet, stock);
