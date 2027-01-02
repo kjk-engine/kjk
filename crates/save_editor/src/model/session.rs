@@ -320,7 +320,7 @@ impl Session {
                 stack,
             } => format!(
                 "{}: + {} ×{stack}",
-                holder_words(*holder),
+                holder_words(*holder, save),
                 named_item(template, ground)
             ),
             Change::GiveEquipped {
@@ -436,13 +436,17 @@ pub fn who_words(who: &Who) -> String {
     }
 }
 
-/// Whose an item is, in words.
-fn holder_words(holder: u32) -> String {
+/// Whose an item of `save` is, in words.
+fn holder_words(holder: u32, save: &sim::Save) -> String {
     if holder == sim::inventory::PARTY {
-        "party".into()
-    } else {
-        format!("holder {holder:#x}")
+        return "party".into();
     }
+    edit::characters(save, None)
+        .iter()
+        .find(|character| edit::holder_of(save, &character.who) == Some(holder))
+        .map_or(format!("holder {holder:#x}"), |character| {
+            who_words(&character.who)
+        })
 }
 
 /// `change` made by `editor`.

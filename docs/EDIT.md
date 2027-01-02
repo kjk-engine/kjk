@@ -59,10 +59,12 @@ level (`edit::level_of`, `Editor::with_level`) to edit it, and to list it
 A project can give each player or each group their own items
 (`[session.belongs_to]`).
 `Editor::pack_of` tells whose items a character puts on, and what it takes
-off goes back there. In such a save, the credits, the items and the
-experience that the editor gives to the party go to the first player when
-the save is played on (`State::follow_rule`), each of them only when it
-belongs to the characters by the project's rules.
+off goes back there. The Inventory page of the save editor shows the items
+of the character picked in the strip, and new items go there too. In such a
+save, the credits and the experience that the editor gives to the party go
+to the first player when the save is played on (`State::follow_rule`), each
+of them only when it belongs to the characters by the project's rules. So do
+items that the party still has.
 
 ## Classes and influence
 
