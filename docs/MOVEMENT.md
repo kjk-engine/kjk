@@ -307,8 +307,8 @@ walker going round a body it overlapped stopped and started step by step). `moti
   is only tucked away for a grenade, an item in use, Security on a lock or a
   mine. Quick also keeps the camera there through a shot of the wrist
   launcher. v0.25.0 glided back to the default camera in each of these
-  cases, and out again afterwards. Only Steady goes to the melee camera for
-  a grenade readied with the weapons away. A swap between a melee weapon and
+  cases, and out again afterwards. Steady and Off also go to the melee camera for
+  a grenade readied with the weapons away. Quick does not. A swap between a melee weapon and
   a blaster, both with cameras of their own, glides the framing over 0.3
   seconds toward the guns' camera and over 1.2 seconds toward the melee
   camera. The steady glide below still decides the crosshair and the

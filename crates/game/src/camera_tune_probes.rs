@@ -41,6 +41,8 @@ struct Input {
     /// A walk to a target under way, turning the character toward this yaw
     /// (degrees, to the left above 0).
     walk: Option<f32>,
+    /// The orbit key held.
+    orbit: bool,
 }
 
 /// The character's view and the camera's own heading (yaw, degrees, to
@@ -78,6 +80,7 @@ impl Scene {
         let mut actions = Actions::default();
         actions.look = Vec2::new(input.look, 0.0);
         actions.set_held(Action::Forward, input.forward);
+        actions.set_held(Action::Orbit, input.orbit);
         self.world.insert_resource(actions);
         self.world.resource_mut::<Autopilot>().command =
             input.walk.map(|_| sim::Command::default());
@@ -349,6 +352,37 @@ fn turned_in(
         .ok_or_else(|| "no orbit".to_string())
 }
 
+/// The camera turned 30 degrees aside, then a walk to a target that turns the
+/// character 60 degrees with the power wheel open, or with the orbit key held
+/// (`wheel` false). The orbit must end as far from the character's facing as
+/// the camera is, so the next attack turns the character to the camera.
+fn walk_meanwhile(wheel: bool) -> Result<String, String> {
+    let mut scene = Scene::new();
+    let look = Input {
+        look: 10.0,
+        ..Input::default()
+    };
+    scene.run(3, look)?;
+    scene.run(20, Input::default())?;
+    scene
+        .world
+        .insert_resource(crate::hud_api::ActionWheelState {
+            open: wheel,
+            ..default()
+        });
+    let walk = Input {
+        walk: Some(60.0),
+        orbit: !wheel,
+        ..Input::default()
+    };
+    scene.run(30, walk)?;
+    let (yaw, off) = (scene.world.resource::<Orbit>().yaw, scene.off());
+    check(
+        off.abs() > 60.0 && around(yaw + off).abs() < NEAR,
+        format!("the character faces {off:.0} degrees from the camera, the orbit is at {yaw:.0}"),
+    )
+}
+
 /// `held` pressed on a walk to a target, with the camera turned 90 degrees
 /// around the character. The button Block shares with the alternate attack
 /// attacks if `shared_attacks`, and blocks if not.
@@ -536,6 +570,14 @@ pub fn turn_probes() -> Checks {
         (
             "a cut to first person while running back turns nothing",
             cut_while_running(Action::Backward, 180.0),
+        ),
+        (
+            "a walk with the power wheel open leaves the orbit at the camera",
+            walk_meanwhile(true),
+        ),
+        (
+            "a walk with the orbit key held leaves the orbit at the camera",
+            walk_meanwhile(false),
         ),
         (
             "a block on a walk to a target keeps the camera's turn",

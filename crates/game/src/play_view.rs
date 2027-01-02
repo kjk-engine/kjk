@@ -451,6 +451,18 @@ fn turn_view(view: &mut View, to_first: bool) -> bool {
     near
 }
 
+/// What a glide between the views places the camera by (`place_camera`).
+struct GlideEnds {
+    /// The shot a glide into the eyes is headed for.
+    eyes: TalkShot,
+    /// The third-person camera's field of view, which a glide out of the
+    /// eyes is headed for.
+    third_fov: f32,
+    /// Where the standing and the posed eyes are, for the glide to keep out
+    /// of the head.
+    heads: [[f32; 3]; 2],
+}
+
 /// How long the camera takes to glide into the melee camera's or the
 /// guns' framing when the watched character readies that kind of weapon,
 /// and to glide between them when it swaps one for the other (ms). The way
@@ -2372,7 +2384,6 @@ impl View {
         // frames after a level change.
         self.grenade = grenade;
         self.casting = fighter.is_some_and(|f| own_cast(f, ms as u64));
-        //
         // A shot of the wrist launcher hides the weapon for a moment. Its
         // camera stays in use meanwhile, until the weapon counts as readied
         // again (`ITEM_KEEP_MS` at most).
@@ -2906,10 +2917,12 @@ fn follow_keys(
     }
 }
 
-/// While Always Face Forward is off for the camera in use, the orbit the movement keys aim by (`camera_tune::Orbit::yaw`) takes how
-/// far the camera's own heading really lies from the view
-/// (`View::free_orbit`). It does so while the character stands, and while a
-/// walk to a target moves it with no key held (`Orbit::walking`).
+/// While Always Face Forward is off for the camera in use, the orbit the
+/// movement keys aim by (`camera_tune::Orbit::yaw`) takes how far the
+/// camera's own heading really lies from the view (`View::free_orbit`). It
+/// does so while the character stands, while a walk to a target moves it with
+/// no key held (`Orbit::walking`), and while the power wheel is open or the
+/// orbit key is held (`Orbit::settles`).
 /// Something may turn the view without the camera turning with it. A walk
 /// to a target turns the character toward the target, a script may face
 /// the character another way, and the view may snap to where the character
@@ -2917,7 +2930,8 @@ fn follow_keys(
 /// the way it faces, not the way the camera looks. It would run off
 /// sideways on the screen until the key was let go.
 pub(crate) fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Option<f32>) {
-    if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && (orbit.standing || orbit.walking)) {
+    let settles = orbit.standing || orbit.walking || orbit.settles;
+    if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && settles) {
         orbit.yaw = yaw;
     }
 }
@@ -3021,7 +3035,7 @@ fn view_keys(
             && view.tuned
             && view.tune.stands_free(view.kind, locked);
         orbit.aimed = view.grenade || view.casting;
-        orbit.shared_attacks = orbit.walking
+        orbit.shared_attacks = orbit.piloted
             && (view.history.last()).is_some_and(|newest| {
                 let hand = crate::sim_host::InHand::of(newest, &view.level, view.cast.seat);
                 !hand.blocks()
@@ -3209,10 +3223,11 @@ fn view_keys(
         let own = if view.watched == view.me {
             kind
         } else {
-            view.entered.unwrap_or_default()
+            view.entered.unwrap_or(crate::camera_tune::Kind::Default)
         };
         view.view_unsaved = false;
         keep_view(settings, &view.tune, own, first);
+        settings.save_views();
     }
     // A glide into the own eyes that starts this frame takes the character's
     // standing at once, as `gliding_in` does from the next frame on. With a
@@ -3530,7 +3545,15 @@ fn draw(
         return;
     };
     view.cast.seat = seat.0;
-    view.me = cast::me(newest, seat.0);
+    let me = cast::me(newest, seat.0);
+    // A glide does not fly from one party leader to the next: it ends in the
+    // view it was headed for.
+    if me != view.me
+        && let Some(glide) = view.view_glide.as_mut()
+    {
+        glide.share = 1.0;
+    }
+    view.me = me;
     // A downed body is watched from the party like a seat with none (I30
     // P11).
     let standing = newest.standing(seat.0).map(|entity| entity.id);
@@ -4270,7 +4293,11 @@ fn draw(
             time.elapsed_secs(),
             rig_shot,
             eye_m,
-            ((eye_m, eyes_view, fov), third_fov, heads),
+            GlideEnds {
+                eyes: (eye_m, eyes_view, fov),
+                third_fov,
+                heads,
+            },
         ),
         origin.as_deref(),
         wall_trace,
@@ -7454,12 +7481,12 @@ fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
     (soles, fov, shaken): (Vec3, f32, [f32; 2]),
-    (mod_pose, clock_secs, rig_shot, eye_m, (eyes, third_fov, heads)): (
+    (mod_pose, clock_secs, rig_shot, eye_m, ends): (
         Option<crate::view_mods::ModCameraPose>,
         f32,
         Option<session::mod_hooks::CameraShot>,
         [f32; 3],
-        (TalkShot, f32, [[f32; 3]; 2]),
+        GlideEnds,
     ),
     origin: Option<&crate::scene::RenderOrigin>,
     wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
@@ -7515,13 +7542,13 @@ fn place_camera(
         Some(glide) if gliding => match glide.from {
             Some(from) => {
                 let to = match glide.toward {
-                    Toward::Eyes => eyes,
+                    Toward::Eyes => ends.eyes,
                     Toward::Settle => shot,
                     Toward::Out if view.camera_mode == CameraMode::First => {
                         camera_shot(
                             (&view.camera, orbit, CameraMode::Third),
                             (None, None, None),
-                            (soles, third_fov),
+                            (soles, ends.third_fov),
                         )
                         .0
                     }
@@ -7530,12 +7557,12 @@ fn place_camera(
                 let mut shot = glide.blend(from, to);
                 match glide.toward {
                     Toward::Eyes => {
-                        for head in heads {
+                        for head in ends.heads {
                             shot.0 = short_of_head(shot.0, from.0, head);
                         }
                     }
                     Toward::Out if first.is_some() => {
-                        shot.0 = kept_at_head(shot.0, &heads);
+                        shot.0 = kept_at_head(shot.0, &ends.heads);
                     }
                     Toward::Out | Toward::Settle => {}
                 }

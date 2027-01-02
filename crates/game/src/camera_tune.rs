@@ -759,6 +759,11 @@ pub struct Orbit {
     /// the view instead, as the walk turns the view
     /// (`play_view::settle_orbit`).
     pub(crate) walking: bool,
+    /// The power wheel is open, or the orbit key held with no run under way,
+    /// while the character may stand: a walk to a target may turn the view
+    /// meanwhile, and the orbit takes the camera's real turn from it
+    /// (`play_view::settle_orbit`).
+    pub(crate) settles: bool,
     /// The orbit's turn belongs to standing or running (`may_stand`), and
     /// goes to the character once it may stand no longer.
     pub(crate) loose: bool,
@@ -1001,6 +1006,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     orbit.hand = Vec2::ZERO;
     orbit.turned = Vec2::ZERO;
     orbit.walking = false;
+    orbit.settles = false;
     orbit.facing = false;
     orbit.piloted = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some())
         && (input.actions.as_deref()).is_none_or(|actions| going(actions).is_none());
@@ -1050,6 +1056,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.held = false;
         orbit.standing = false;
         orbit.running = false;
+        orbit.settles = orbit.may_stand;
         orbit.face(actions, input.bar.as_deref(), input.autopilot.as_deref());
         if orbit.facing && orbit.loose || orbit.entering {
             orbit.loose = false;
@@ -1104,6 +1111,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         // The turn made with the key is the free camera's. Let go, the camera
         // stays there, or an attack still held turns the character to it.
         if orbit.may_stand {
+            orbit.settles = !orbit.running;
             orbit.loose = true;
             orbit.attacking = 0.0;
         }
