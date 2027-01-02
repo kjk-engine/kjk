@@ -352,11 +352,22 @@ the games' own compiled scripts; nothing of them is in the repo.
   below the place where the grenade bursts. A character who is away from the
   area is not found. A cone with no length contains nobody. Neither original
   game looks at the line of sight argument, and the dead and the caster are in
-  the list, because the scripts leave them out themselves. While a conversation
-  holds the world, a party member's attacks, powers and throws are its
-  `CutsceneAttack`'s alone (scene mode, `scene::ROLLS`: KOTOR rolls
-  no party attack in a conversation; that this takes in powers and throws
-  is [verify]).
+  the list, because the scripts leave them out themselves.
+
+  `GetFirstObjectInArea` and `GetNextObjectInArea` go through the area from the
+  least X coordinate up. KOTOR keeps one place in the area's list for these two
+  and for the shape routines (read in K1's program). A script may therefore
+  begin with `GetFirstObjectInArea` and go on with `GetNextObjectInShape`,
+  which takes up the list after that object and gives the ones in its own
+  shape. KOTOR 2's repaired protocol droids blow up with such a script
+  (`k_fab_prot_user`). kjk keeps the place for each caller. A search of a shape
+  that runs inside a walk of the area does not move the walk's place, as it
+  would in KOTOR.
+
+  While a conversation holds the world, a party member's attacks, powers and
+  throws are its `CutsceneAttack`'s alone (scene mode, `scene::ROLLS`: KOTOR
+  rolls no party attack in a conversation; that this takes in powers and
+  throws is [verify]).
 - Items, inventories, equipment and gold (`script::items`):
   `WORLD-STATE.md`.
 - Names (the whole-game sweep's most reached gaps): a plan reads the

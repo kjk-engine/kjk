@@ -3451,3 +3451,60 @@ tests are `weapon_in_hand_keeps_scripted_pose` and
 `fight_or_walk_breaks_scripted_pose`. A character that slides or is pushed does
 not walk, so its animation goes on (`loop_survives_a_slide`, a check of the
 test `scene_mode`).
+
+## Protocol droids that blow up in the Enclave (30 December 2026)
+
+### P1. The blast hits the player and no laigrek
+
+#### 1. Reported problem
+
+In the sublevel of the Jedi Enclave on Dantooine (610DAN) the player can repair
+protocol droids and send them out against the laigreks. A player on v0.26.1
+reports that the player character falls to 0 hit points every time one of the
+droids blows up, wherever the character is and whoever is played. The companions
+are never hurt, and neither are the laigreks.
+
+The save in the report shows one hit of 500 on the player's character for each
+of the three droids that blew up. The droids were 39 m away.
+
+#### 2. What we think the problem is
+
+The droid's script (`k_fab_prot_user`) looks for the first one to hurt with
+`GetFirstObjectInArea`, and for all others with `GetNextObjectInShape` and a
+sphere of 4 m. It never calls `GetFirstObjectInShape`.
+
+- kjk went through the area in the order of its own list, in which the player's
+  character is always the first.
+- kjk kept the two searches apart. `GetNextObjectInShape` had no search to go on
+  with, so it gave nobody and the loop ended.
+
+#### 3. How the original game does it
+
+This was read in the K1 decompilation. KOTOR 2's program was not read for this
+point.
+
+- The area keeps its objects in the order of their X coordinate
+  (`matching/src/a/sws_area_objects.cpp`) and one place in that list
+  (`matching/src/a/sws_area.cpp`).
+- `GetFirstObjectInArea` puts the place at the start of the list.
+  `GetNextObjectInArea` moves it on.
+- `GetNextObjectInShape` goes on from the same place, and leaves it at the
+  object that it returns
+  (`src/units/1720/1e5dde9fb0-claude_vm_actions_world.cpp`).
+
+So the blast reaches the creature with the least X coordinate, wherever it
+stands, and then everybody within 4 m of the droid. The first of the two is a
+mistake in the droid's script, and it is seldom seen, because that creature is
+mostly a laigrek at the far end of the area.
+
+#### 4. How kjk does it now
+
+`GetFirstObjectInArea` and `GetNextObjectInArea` go through the area by X
+coordinate. `GetNextObjectInShape` goes on from the caller's walk of the area
+when the caller has begun no search of a shape since
+(`Engine::shape_from_area`). `docs/SCRIPTS.md` describes it. The probe group is
+"area walk".
+
+In the original a search of a shape inside a walk of the area moves the walk's
+place too. kjk keeps such a walk going. None of the decompiled scripts of both
+games that were looked through for this has one.

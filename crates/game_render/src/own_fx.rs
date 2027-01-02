@@ -31,7 +31,10 @@
 //!   cast plays on it (`scene::BodyClips`) key its emitters and pass their
 //!   `detonate` events from where the frame before left them: the welding
 //!   droid's sparks under its `weld`, a war droid's under its `cdie` and
-//!   `cdead`.
+//!   `cdead`. They key its meshes' self-illumination too, and the line it
+//!   speaks keys it over them (`scene::Spoken`): a droid's eyes that
+//!   flicker as it talks and go dark as it dies. Alpha keyed on a body's
+//!   meshes is not shown.
 //!
 //! The view's look only. Loops keep the animations' clock (`anim` holds
 //! it, the particles with it). A placeable's loop and its changes keep
@@ -43,6 +46,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
+use asset_odyssey::model::ModelIr;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
 use bevy::prelude::*;
@@ -61,7 +65,7 @@ use kjk_game::model_fx::{self, Lit, Spray};
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{
-    Animator, BodyClips, DormantCell, OwnFxDrawn, OwnFxPosed, PrimaryScene, SceneModel,
+    Animator, BodyClips, DormantCell, OwnFxDrawn, OwnFxPosed, PrimaryScene, SceneModel, Spoken,
     StagedModels, animation_seconds, game_to_bevy, has_primary_scene, unbound,
 };
 use kjk_game::sim_host::PresentedSnapshot;
@@ -80,6 +84,7 @@ impl Plugin for OwnFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movers>()
             .init_resource::<BodyClips>()
+            .init_resource::<Spoken>()
             .init_resource::<StagedModels>()
             .init_resource::<kjk_game::scene::BodyLights>()
             .configure_sets(
@@ -187,10 +192,14 @@ struct Mover {
     /// loop that has come round began longer ago than its moment.
     moments: Vec<(Arc<AnimationIr>, f32, f32, f32)>,
     names: Vec<String>,
+    /// A body's clips' weights, each over those before it.
+    weights: Vec<f32>,
     was: Vec<(Arc<AnimationIr>, f32)>,
     spaces: Vec<Mat4>,
     /// Its model's light nodes' names, lowercase (a body's lights).
     light_nodes: Vec<String>,
+    /// A body whose clips change a mesh's self-illumination.
+    glows: bool,
     lit: Option<Vec<Lit>>,
     sprays: Vec<Spray>,
     look: Option<Look>,
@@ -199,12 +208,17 @@ struct Mover {
 
 impl Mover {
     /// The scene is shown again after another one. What happened to the model
-    /// since then has no way there: it is placed as the next snapshot has it.
-    fn place_again(&mut self) {
+    /// since then has no way there: it is placed as the next snapshot has it,
+    /// and a body's meshes glow as its model (`ir`) has them until a clip
+    /// keys them.
+    fn place_again(&mut self, ir: &ModelIr) {
         self.was.clear();
         self.last_pose_hash = None;
         if let Some(look) = &mut self.look {
             *look = Look::default();
+        }
+        if self.glows {
+            (self.lit.iter_mut().flatten()).for_each(|lit| lit.reset(ir));
         }
     }
 }
@@ -349,7 +363,11 @@ fn bind(
     *last_rev = rev;
     elsewhere.follow(&mut *movers, primary.scenes(), is_new);
     if is_new {
-        movers.movers.iter_mut().for_each(Mover::place_again);
+        for mover in &mut movers.movers {
+            if let Some(own) = loaded.own_fx.get(mover.fx) {
+                mover.place_again(&loaded.models[own.model].ir);
+            }
+        }
     }
     movers.movers.retain(|mover| models.contains(mover.root));
     let ready: Vec<(usize, (Entity, &SceneModel))> = (0..loaded.own_fx.len())
@@ -411,11 +429,13 @@ fn bind(
             animators,
             moments: Vec::new(),
             names: Vec::new(),
+            weights: Vec::new(),
             was: Vec::new(),
             spaces: Vec::new(),
             light_nodes: (placed.ir.lights.iter())
                 .map(|light| placed.ir.nodes[light.node].name.to_ascii_lowercase())
                 .collect(),
+            glows: matches!(own.plays, Plays::Body) && own.fx.animates_glow(&placed.ir),
             lit: None,
             sprays,
             look: matches!(own.plays, Plays::Look { .. }).then(Look::default),
@@ -480,9 +500,10 @@ type PoseMaterials<'w> = (
 fn pose(
     (time, held): (Res<Time>, Res<AnimationTime>),
     primary: PrimaryScene,
-    (presented, bodies, staged): (
+    (presented, bodies, spoken, staged): (
         Option<Res<PresentedSnapshot>>,
         Res<BodyClips>,
+        Res<Spoken>,
         Res<StagedModels>,
     ),
     mut movers: ResMut<Movers>,
@@ -555,10 +576,14 @@ fn pose(
                     .extend(look.playing(clips, (now, sim_dt), (seconds, dt)));
             }
             (Plays::Look { .. }, None) => {}
-            // Posed by the cast: only its emitters are keyed here.
+            // Posed by the cast: only its emitters and its glow are keyed here.
             (Plays::Body, _) => {
                 let playing = bodies.0.get(&own.model).into_iter().flatten();
-                (mover.moments).extend(playing.map(|(clip, at)| (clip.clone(), *at, *at, dt)));
+                mover.weights.clear();
+                for (clip, at, weight) in playing {
+                    mover.moments.push((clip.clone(), *at, *at, dt));
+                    mover.weights.push(*weight);
+                }
             }
         }
         mover.names.resize_with(mover.moments.len(), String::new);
@@ -609,9 +634,29 @@ fn pose(
                 (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
             );
         }
+        if mover.lit.is_none() && mover.glows {
+            mover.lit = crate::fx_looks::glow_materials(
+                (&own.fx, ir, &mover.nodes),
+                &loaded.textures,
+                &children,
+                (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
+            );
+        }
+        let body = matches!(own.plays, Plays::Body);
+        let line = (spoken.0.as_ref()).filter(|line| body && line.body == own.model);
         for lit in mover.lit.iter_mut().flatten() {
-            for ((_, at, ..), name) in mover.moments.iter().zip(&mover.names) {
-                lit.key(&own.fx, name, *at);
+            let clips = mover.moments.iter().zip(&mover.names);
+            if body {
+                for (((_, at, ..), name), weight) in clips.zip(&mover.weights) {
+                    lit.blend_glow(&own.fx, name, *at, *weight);
+                }
+            } else {
+                for ((_, at, ..), name) in clips {
+                    lit.key(&own.fx, name, *at);
+                }
+            }
+            if let Some(line) = line {
+                lit.key_glow(&own.fx, &line.clip.name, line.moments, line.blend);
             }
             crate::fx_looks::show(lit, &mut materials, animated.as_deref_mut());
         }
@@ -928,6 +973,7 @@ fn draw(
                         "playing": mover.moments.iter().map(|(clip, at, ..)| (&clip.name, at)).collect::<Vec<_>>(),
                         "posed": mover.animators.len(),
                         "lit": mover.lit.as_ref().map_or(0, Vec::len),
+                        "glow": mover.lit.iter().flatten().map(|lit| lit.light().1).collect::<Vec<_>>(),
                         "emitters": mover.sprays.len(),
                         "particles": mover.sprays.iter().map(Spray::particles).sum::<usize>(),
                         "shown": visibility.get(mover.root).is_ok_and(|(v, ..)| *v != Visibility::Hidden),
