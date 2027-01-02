@@ -701,7 +701,8 @@ pub(super) fn whole_lines() -> Vec<Check> {
 /// for the box its words are drawn in, inside its frame: "Stance: KOTOR
 /// Jedi" wraps to two lines, which the button's whole box has room for but
 /// the box inside its frame does not, so the button shows "KOTOR Jedi"
-/// rather than "Stance:" alone, its second line cut off.
+/// rather than "Stance:" alone, its second line cut off. On a button with
+/// arrows the words must fit between the arrows on one line.
 pub(super) fn shorter_words_inside_frame() -> Vec<Check> {
     let mut fake = Fake::new();
     // Letters 9 apart on lines 18 apart.
@@ -733,11 +734,42 @@ pub(super) fn shorter_words_inside_frame() -> Vec<Check> {
         shorter: vec![b"KOTOR Jedi".to_vec()],
         ..ControlState::default()
     };
-    let shown = Painter::new(&mut fake, Palette::k1()).shown_words(&control, &state);
-    let shown = String::from_utf8_lossy(&shown).into_owned();
+    // 272 × 40 in all, 252 × 20 inside the frame and 204 between the arrows,
+    // which reach 34 in from each end. "First/Third Person: Keep" is 216
+    // wide, and "View: Keep Current" is 162.
+    let wide = Control {
+        border: control.border.clone(),
+        ..button("BTN_VIEW", [0, 0, 272, 40], b"")
+    };
+    // The same with two lines of room inside the frame: the long words would
+    // wrap between the arrows, but are drawn across the whole frame.
+    let tall = Control {
+        border: control.border.clone(),
+        ..button("BTN_VIEW", [0, 0, 300, 60], b"")
+    };
+    let stepped = |arrows| ControlState {
+        text: Some(b"First/Third Person: Keep".to_vec()),
+        shorter: vec![b"View: Keep Current".to_vec()],
+        arrows,
+        ..ControlState::default()
+    };
+    let mut painter = Painter::new(&mut fake, Palette::k1());
+    let [shown, plain, arrowed, tall] = [
+        painter.shown_words(&control, &state),
+        painter.shown_words(&wide, &stepped(false)),
+        painter.shown_words(&wide, &stepped(true)),
+        painter.shown_words(&tall, &stepped(true)),
+    ]
+    .map(|words| String::from_utf8_lossy(&words).into_owned());
     vec![check("shorter_words_inside_frame", {
-        expect(&format!("shown {shown:?}"), shown == "KOTOR Jedi")
-            .map(|()| "the shorter words fit inside the frame".into())
+        expect(
+            &format!("shown {shown:?}, {plain:?} and with arrows {arrowed:?}, {tall:?}"),
+            shown == "KOTOR Jedi"
+                && plain == "First/Third Person: Keep"
+                && arrowed == "View: Keep Current"
+                && tall == "View: Keep Current",
+        )
+        .map(|()| "the shorter words fit inside the frame and between the arrows".into())
     })]
 }
 

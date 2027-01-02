@@ -232,6 +232,8 @@ const GROUPS: &[Group] = &[
     ("bloom", bloom_probes),
     ("bloom shots", ::sim_probes::bloom_shot_probes::probes),
     ("camera kick", crate::play_view::kick_probes),
+    ("camera views", crate::play_view::view_probes),
+    ("camera turns", kjk_game::camera_tune::turn_probes),
     ("shoulder camera", crate::play_view::shoulder_probes),
     ("firing motion", kjk_game::recoil::probes),
     ("bolt hits", kjk_game::bolt_hits::probes),

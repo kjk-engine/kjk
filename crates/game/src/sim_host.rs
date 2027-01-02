@@ -1968,7 +1968,14 @@ impl PlayerInput<'_, '_> {
             let zoom = crate::camera_tune::aimed_zoom(self.camera.as_deref());
             crate::pad::aimed_turn(pad, raised, ads, zoom)
         };
-        let pad = self.assisted(pad, actions.as_ref(), (mouse, look), headless);
+        // Running free of the camera, the character does not aim where it
+        // looks, and a pull toward an enemy would turn it off the way the
+        // stick points.
+        let pad = if running {
+            pad
+        } else {
+            self.assisted(pad, actions.as_ref(), (mouse, look), headless)
+        };
         let direct = actions.map_or(Vec2::ZERO, |actions| actions.look);
         let stick = pad + direct;
         // The orbit held, or the player standing with Always Face Forward
@@ -2412,7 +2419,7 @@ pub struct InHand {
 
 impl InHand {
     /// Under the duel rules, with a lightsaber, a melee blade, or bare hands.
-    fn blocks(self) -> bool {
+    pub(crate) fn blocks(self) -> bool {
         self.rules.block_button() && (self.blade || self.bare)
     }
 

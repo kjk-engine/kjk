@@ -799,6 +799,18 @@ impl FirstPerson {
         }
     }
 
+    /// Whether `model` has a head to look from (`eye`).
+    pub fn has_eyes(&mut self, model: usize, scene: &LoadedScene) -> bool {
+        self.head(model, scene).is_some()
+    }
+
+    fn head(&mut self, model: usize, scene: &LoadedScene) -> Option<&Head> {
+        self.heads
+            .entry(model)
+            .or_insert_with(|| Head::of(&scene.models.get(model)?.ir))
+            .as_ref()
+    }
+
     /// The eye this frame once the body is posed (game space, metres), and
     /// whether it was planned before the body was posed (`plan`). A planned
     /// eye is already kept from the walls (`kept`). The eye follows the
@@ -817,11 +829,7 @@ impl FirstPerson {
             planning,
             ..
         } = looking;
-        let head = self
-            .heads
-            .entry(model)
-            .or_insert_with(|| Head::of(&drawn.scene.models.get(model)?.ir))
-            .clone()?;
+        let head = self.head(model, drawn.scene)?.clone();
         let node = |index: usize| nodes.get(index).copied();
         let hook = head.hook.and_then(node);
         let hung = hook.map_or_else(Vec::new, |hook| (drawn.hung)(hook));

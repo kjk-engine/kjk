@@ -964,11 +964,14 @@ const USE_DEFAULT_OFF: &[(&str, &str)] = &[
 const MELEE_SAME: &str = "camera.melee.same";
 const GUN_SAME: &str = "camera.gun.same";
 
-/// The buttons over the default camera's sliders: Always Face Forward and
-/// First/Third Person.
+/// The default camera page's buttons: Always Face Forward and First/Third
+/// Person. They are stacked over the sliders to make room for them, and
+/// `Reshape::Framed` then moves them under the frame.
 const DEFAULT_CAMERA_TOP: &[&str] = &["BTN_SAME", "BTN_VIEW"];
-/// The buttons over the melee and guns cameras' sliders: Always Face
-/// Forward, First/Third Person and Use Default Camera Settings.
+/// The melee and guns camera pages' buttons: Always Face Forward,
+/// First/Third Person and Use Default Camera Settings. They are stacked over
+/// the sliders to make room for them. `Reshape::Framed` then moves the first
+/// two under the frame (`WEAPON_CAMERA_UNDER`).
 const WEAPON_CAMERA_TOP: &[&str] = &["BTN_FACE", "BTN_VIEW", "BTN_SAME"];
 
 /// The four sliders and their labels on a camera page.
@@ -1110,7 +1113,7 @@ enum Reshape {
     ),
 }
 
-/// Each page's changes to its layout. The camera page has nine buttons
+/// Each page's changes to its layout. The camera page has ten buttons
 /// where its layout's sliders stand (the sliders are hidden). The default
 /// camera's page has its sliders and its preset under them in a frame, and
 /// the "Always Face Forward" button and the "First/Third Person" box under
