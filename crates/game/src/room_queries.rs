@@ -154,11 +154,6 @@ fn enabled() -> bool {
     std::env::var("KJK_ROOM_QUERIES").as_deref() != Ok("off")
 }
 
-fn read_only_depth_enabled() -> bool {
-    static RO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *RO.get_or_init(|| std::env::var("KJK_ROOM_QUERIES_RO_DEPTH").as_deref() != Ok("off"))
-}
-
 fn auto_bypass_enabled() -> bool {
     static BYPASS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *BYPASS.get_or_init(|| std::env::var("KJK_ROOM_QUERIES_BYPASS").as_deref() != Ok("off"))
@@ -837,7 +832,11 @@ fn query_rooms(
             color_attachments: &[],
             depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
                 view: depth.attachment.depth_stencil_views().attachment_view(),
-                depth_ops: (!read_only_depth_enabled()).then_some(Operations {
+                // Not read only (`None`). wgpu stores a read-only depth all the
+                // same, and Vulkan counts that store as a write. wgpu's next
+                // barrier waits only for reads, so the write could overlap the
+                // change of layout before the transparent surfaces are drawn.
+                depth_ops: Some(Operations {
                     load: LoadOp::Load,
                     store: StoreOp::Store,
                 }),

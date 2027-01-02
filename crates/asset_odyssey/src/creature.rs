@@ -941,6 +941,14 @@ pub fn row_animation(row: u16, looping: bool) -> u16 {
     row + if looping { LOOPED } else { ONCE }
 }
 
+/// The `animations.2da` row of a clip numbered by `row_animation`. None for
+/// a clip with another number, such as a script's `ANIMATION_…` constant.
+pub fn animation_row(animation: u16) -> Option<u16> {
+    animation
+        .checked_sub(LOOPED)
+        .or_else(|| animation.checked_sub(ONCE))
+}
+
 /// Each `animations.2da` row's lowercase `name` (empty where it has none)
 /// and whether its `looping` column is set: both executables' clients name
 /// a row's clip and loop it so (`row_animation`).

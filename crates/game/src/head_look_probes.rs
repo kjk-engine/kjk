@@ -8,7 +8,9 @@
 //! on its target; a head with nothing to look at is left as the level hold
 //! sets it. A party member's glance never starts through a wall, never at
 //! a player in stealth, lets go after `GLANCE_S` and does not start again
-//! while it rests. On the games' heads: how many have eyeballs of their own
+//! while it rests. In a conversation with a `StuntList`, only a line that
+//! poses a body on a stunt clip stops its talking animation and its head's
+//! look (`stunt_lines`). On the games' heads: how many have eyeballs of their own
 //! to turn (none: the eyes stay in the head), and a look split with the neck
 //! keeps the neck's ring on the collar (`recoil`'s measure).
 
@@ -61,10 +63,166 @@ pub fn probes() -> Checks {
             "blended clip on unkeyed head bone does not compound",
             blended_clip_does_not_compound(),
         ),
+        (
+            "a stunt list stops talking only on its posed lines",
+            stunt_lines(),
+        ),
         ("heads' eyes", eyes()),
     ];
     checks.extend(crate::recoil::look_seams());
     checks
+}
+
+/// A conversation of two creatures whose `StuntList` names only its owner
+/// (as Kreia's `101kreia` does), without `AnimatedCut`. On a line that names
+/// no cutscene clip, whoever speaks plays the talking animation and both
+/// heads turn. On a line that poses the owner on a stunt clip, by the
+/// camera's clip or by the line's own `AnimList`, the owner does neither and
+/// the other creature still does. An animated cut stops both for everyone.
+fn stunt_lines() -> Result<String, String> {
+    use fmt_odyssey::gff::{GffField, GffStruct, GffValue};
+    use sim::module::{Body, ObjectData, ObjectKind, Placement};
+    use sim::script::dialogue::Conversation;
+
+    const CUT_CLIP: u16 = 1201;
+    let record = |fields: Vec<(&str, GffValue)>| GffStruct {
+        id: 0,
+        fields: (fields.into_iter())
+            .map(|(name, value)| GffField {
+                label: name.as_bytes().to_vec(),
+                value,
+            })
+            .collect(),
+    };
+    let line = |camera: u16, own: u16| {
+        let anim = record(vec![
+            ("Participant", GffValue::String(Vec::new())),
+            ("Animation", GffValue::Word(own)),
+        ]);
+        record(vec![
+            ("CameraAnimation", GffValue::Word(camera)),
+            ("AnimList", GffValue::List(vec![anim])),
+        ])
+    };
+    let talk = |animated_cut: u8| {
+        let stunt = record(vec![
+            ("Participant", GffValue::String(Vec::new())),
+            ("StuntModel", GffValue::ResRef(b"stunt".to_vec())),
+        ]);
+        let entries = vec![line(0, 0), line(CUT_CLIP, 0), line(0, CUT_CLIP)];
+        fmt_odyssey::dlg::Dlg::read(&record(vec![
+            ("AnimatedCut", GffValue::Byte(animated_cut)),
+            ("StuntList", GffValue::List(vec![stunt])),
+            ("EntryList", GffValue::List(entries)),
+        ]))
+    };
+    let ground = sim::determinism::proving_ground();
+    let mut data = (**ground.module().ok_or("no module")?).clone();
+    let entry = data.entry.position;
+    for (tag, x) in [("owner_body", 1.0), ("other_body", 2.5)] {
+        data.placements.push(Placement::Own(ObjectData {
+            body: Some(Body {
+                appearance: 6,
+                size: 3,
+                movement: 0,
+                walk_mps: 1.7,
+                run_mps: 5.4,
+                head_arc_h: 35.0,
+                bag: 0,
+                destroy_ms: 0,
+                fade_ms: None,
+                bulk: None,
+            }),
+            ..ObjectData::bare(
+                ObjectKind::Creature,
+                tag,
+                [entry[0] + x, entry[1] + 3.0, entry[2]],
+            )
+        }));
+    }
+    let library = sim::probe::library_of(Vec::new(), Default::default())
+        .with_dialogue("listed", talk(0))
+        .with_dialogue("cut", talk(1));
+    let level = ground.with_module(data).with_scripts(library);
+    let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone())
+        .map_err(|error| error.to_string())?;
+    let mut snapshot = world.snapshot();
+    let objects = sim::Instances::in_snapshot(&level, &snapshot);
+    let body = |tag: &str| crate::cast::tagged(&snapshot, &objects, tag).ok_or("a body is missing");
+    let (owner, other) = (body("owner_body")?, body("other_body")?);
+    let object = |id: SimId| script_ncs::vm::ObjectId(id.0);
+
+    let both = vec![owner, other];
+    let cases = [
+        ("ordinary line", "listed", 0, owner, true, both.clone()),
+        (
+            "camera clip, owner speaks",
+            "listed",
+            1,
+            owner,
+            false,
+            vec![other],
+        ),
+        (
+            "camera clip, other speaks",
+            "listed",
+            1,
+            other,
+            true,
+            vec![other],
+        ),
+        (
+            "own clip, owner speaks",
+            "listed",
+            2,
+            owner,
+            false,
+            vec![other],
+        ),
+        (
+            "own clip, other speaks",
+            "listed",
+            2,
+            other,
+            true,
+            vec![other],
+        ),
+        ("animated cut", "cut", 0, owner, false, Vec::new()),
+    ];
+    let mut wrong = Vec::new();
+    for (name, dialog, entry, speaker, talks, turns) in &cases {
+        let listener = if *speaker == owner { other } else { owner };
+        snapshot.talk.conversations = vec![Conversation {
+            id: 1,
+            dialog: dialog.to_string(),
+            owner: object(owner),
+            entry: *entry,
+            speaker: object(*speaker),
+            listener_now: object(listener),
+            ..Default::default()
+        }];
+        let speakers = crate::cast::speakers(&snapshot, &level);
+        let talking = speakers.iter().any(|(_, who)| who == speaker);
+        let mut turned: Vec<SimId> = (crate::head_look::looks(&snapshot, &level).iter())
+            .map(|(who, ..)| *who)
+            .collect();
+        turned.sort();
+        let mut turns = turns.clone();
+        turns.sort();
+        if talking != *talks || turned != turns {
+            wrong.push(format!(
+                "{name}: talking {talking}, heads {turned:?}, expected {talks} and {turns:?}"
+            ));
+        }
+    }
+    check(
+        wrong.is_empty(),
+        if wrong.is_empty() {
+            format!("{} lines", cases.len())
+        } else {
+            wrong.join("; ")
+        },
+    )
 }
 
 /// A body made here: its spine and, with `hung`, a head model hung at its

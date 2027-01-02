@@ -688,7 +688,7 @@ pub struct Refusal {
     pub reason: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Discovery {
     pub installs: Vec<Install>,
     pub refusals: Vec<Refusal>,

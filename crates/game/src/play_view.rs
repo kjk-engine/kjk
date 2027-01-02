@@ -6436,11 +6436,7 @@ fn stunt_mark(
     clip_of: impl FnOnce(String, String, &ModelIr) -> Option<Arc<AnimationIr>>,
     seconds: f32,
 ) -> Option<StuntMark> {
-    let own = line.anims.iter().find_map(|(who, animation)| {
-        let clip = fmt_odyssey::dlg::cut_clip(*animation)?;
-        fmt_odyssey::dlg::same_participant(who, tag).then_some(clip.0)
-    });
-    let name = own.or_else(|| sim::script::camera_clip_name(line.camera_animation))?;
+    let name = sim::script::dialogue::stunt_clip(line, tag)?;
     let clip = clip_of(stunt.to_string(), name, model)?;
     let dummy = model.node_index(hooks::CUTSCENE_DUMMY)?;
     let at_clip = seconds.min(clip.length);

@@ -1881,6 +1881,7 @@ fn echani_strike() -> (&'static str, Result<String, String>) {
                     id: 1,
                     at: 0,
                     third: 0,
+                    subtype: Default::default(),
                 },
                 0,
             );
@@ -1988,6 +1989,7 @@ fn repulsor_strike() -> (&'static str, Result<String, String>) {
                     id: 1,
                     at: 0,
                     third: 0,
+                    subtype: Default::default(),
                 },
                 0,
             );
@@ -2360,6 +2362,7 @@ fn companion_abilities() -> (&'static str, Result<String, String>) {
         id: 1,
         at: 0,
         third: 0,
+        subtype: Default::default(),
     });
     let ai_skips_active = super::minds::probe_choice(&h11, &furious, 1000).is_none();
 

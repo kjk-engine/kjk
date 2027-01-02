@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `39b2f76c25bb16cc`.
+Edition `c97b72517c39542e`.
 
 ## Contents
 
@@ -7215,9 +7215,13 @@ Mind Trick and Droid Trick end if the target spots an enemy within about 3.2 m (
 Bonuses or penalties from the same source do not stack (only the strongest
 applies); effects from different sources stack. Movement speed effects
 cannot drop you below 10% or raise you
-above 300% of normal speed.
+above 300% of normal speed. Effects add at most
+2 extra attacks per round in all.
 
-The movement bonus from a speed power's own script does not stack with the speed bonus the power grants while active.
+The movement bonus from a speed power's own script does not stack with the
+speed bonus the power grants while active. Force Enlightenment casts a speed
+power, so in combat its movement bonus is the same as Force Speed's and does
+not stack with it.
 
 <a id="force-effects-lasting-speed-least"></a>**Minimum Movement Speed** = **10%** · `force_effects.lasting.speed_least`
 
@@ -7230,6 +7234,12 @@ Movement speed effects cannot slow a character below 10% of normal speed.
 Movement speed effects cannot raise a character above 300% of normal speed.
 
 <sub>Source: ours. Code: `sim::world::powers::Cast::upkeep`.</sub>
+
+<a id="force-effects-lasting-attacks-most"></a>**Most Extra Attacks from Effects** = **2** · `force_effects.lasting.attacks_most`
+
+Force powers and other effects add at most 2 extra attacks per round in all.
+
+<sub>Source: both games' executables (the on-hand attacks of a combat round). Code: `sim::combat::effects::extra_attacks`.</sub>
 
 ### <a id="force-effects-haste"></a>Haste
 

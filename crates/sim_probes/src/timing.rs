@@ -255,6 +255,7 @@ pub fn crowd(count: u32, fight: bool, row: u16) -> (Level, Snapshot) {
             id: 0,
             at: 0,
             third: 0,
+            subtype: Default::default(),
         };
         effects::add(fighter, lasting, 0);
     }

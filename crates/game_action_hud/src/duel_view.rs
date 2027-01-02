@@ -880,6 +880,7 @@ pub fn probes() -> sim::probe::Checks {
                 at: 0,
                 until: now + 5_000,
                 third: 0,
+                subtype: Default::default(),
             },
             now,
         );

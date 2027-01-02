@@ -1610,6 +1610,7 @@ fn drive(
                                 id: 0,
                                 at: now,
                                 third: 0,
+                                subtype: Default::default(),
                             };
                             effects::add(fighter, held, now);
                             effects::settle(fighter, now);

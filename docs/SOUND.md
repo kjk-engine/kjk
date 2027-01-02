@@ -32,15 +32,34 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   both ears 0.75. Others: full volume to 256 units, then 0.0008 less a unit;
   each ear `0.5 ± 0.5 × side` (`side`: the cosine of the camera's right and
   the way to the sound) times that, in 1/255ths. Voices: full three times
-  as far; `Falloff::Far` eight. Placed again every frame; one following its
-  character moves with it; one gone silent stops (not a voice).
+  as far; `Falloff::Far` eight. Non-positional sounds (`Falloff::Everywhere`)
+  play at 0.5 in each ear and ignore their position. These are sound objects
+  without `Positional`, thunder, an area's script sounds, barks without a speaker
+  and the player's own craft in a minigame. Placed again every frame; one
+  following its character moves with it; one gone silent stops (not a voice).
 - **Brought and hushed.** A view may bring clips it read itself
   (`sound::Added`, a conversation's voiced lines) into the bank before the
   frame's cues, and silence a character's slot at once (`sound::Hush`,
   `Mixer::stop`: what plays there and what waits to).
-- **Loops** are held afresh every frame; one name's holders play as one
-  sound, each ear summed (at most full), in step with the clock; never
-  unplaced. Each holder has its falloff and gain (a sound object's range).
+- **Loops** are held again every frame. Each holder has its own falloff, gain
+  and speed, and plays its own instance of the loop (`Mixer::keep_loops`), so two
+  saber hums are heard from two directions.
+  - Of all holders that share a loop with others, the 16 loudest get their own
+    instance. The rest of each loop play as one sound, summed per ear up to full
+    volume, at the speed of the first.
+  - A holder keeps its instance until another one is 25% louder. The change takes
+    100 ms.
+  - Each further instance starts 61.8% of the clip later. Instances that run in
+    sync sound metallic.
+  - All instances of a loop together are never louder than one at full volume.
+  - JA sums all holders into one sound.
+- **Loop identity** (`game::sound::walls`): `Hold::who` identifies the holder.
+  Without it, the nearest loop of the same name in the last frame is used, up to
+  2 m away.
+- **Saber hums** play from the middle of the drawn blades
+  (`scene::DrawnBlades`), or from the bearer's position if none is drawn. JA
+  always uses the bearer's position. The player's own hum stays at the camera, and
+  walls don't affect it (`Hold::own`).
 - **Beds** (music, ambience, a movie's sound) are held every frame too,
   heard alike in both ears at a gain: one begun fades in, one let go fades
   out, a new gain is glided to, each over its fade; one played to its end
@@ -61,6 +80,13 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   music, stingers and the menu's and credits' music are Music; a voice
   slot's sound (lines, barks, cries) Voice; a movie's sound Movie; the
   rest (the ambience, loops, every other cue) Effects.
+- **Reverb** (`audio::room`, "Room echo" below) for effects and voices.
+- **Occlusion** ("Walls and distance" below): walls and closed doors muffle
+  sounds, and distant sounds lose treble.
+- **Doorways** ("Doorways" below): occluded sounds play from the direction of an
+  open doorway that leads to them.
+- **Headphones** ("Headphones" below): an optional mode that replaces the
+  panning.
 - **Keyframed** (`animevents.cfg`, `asset_ja::events`). Each 60 Hz view
   step, a figure's legs (`model_root`) and torso (`lower_lumbar`) whole
   frames are compared with the last step's: a keyframe plays if landed on,
@@ -105,6 +131,205 @@ Dumps' `sound`: output, clock, voices and loops, sounds asked for by name,
 the last 256 started with their moments (`cued`, ms),
 started, started out of earshot (`unheard`), files not read, the listener;
 `ambience`'s `streams`: the area's beds kept, by file, with their bytes.
+
+## Room echo
+
+Both games store a room type for every room and area: `EnvAudio`, a row of
+`soundeax.2da` from 0 (`GENERIC`) to 23 (`NOREVERB`). Each entry in the ARE's
+`Rooms` has one, and the GIT's `AreaProperties` has one for the area. The
+original games passed it to the sound card (EAX). kjk has its own reverb.
+
+- **Room type** (`asset_odyssey::module::room_acoustics`, stored in
+  `RoomIr::acoustics` and `LoadedScene::acoustics`): the room's value, or 0 if it
+  has none. Values above 23 count as 0. K1 has rooms with values from 40 to 88
+  (`m02ab`, `m26ae`). The area's own value is not used. Both executables work
+  this way, and K1's also treats values above 23 as 0.
+- **Listener's room** (`game::sound::HeardRoom`): the room of the controlled
+  character. During a conversation it is the camera's room, as in both
+  executables. Minigames and viewers also use the camera. The room is checked
+  again after 0.1 m of movement. If there is no floor at that place, the last
+  room stays active, also as in the executables. All sounds use the reverb of the
+  listener's room, wherever they are.
+- **Reverb** (`audio::room::KINDS`): each room type has a size, a decay time
+  (seconds to -60 dB), a shorter decay for high frequencies, a pre-delay and a
+  level. All values are kjk's own, and none are taken from another program. The
+  reverb is a stereo feedback delay network with 16 delay lines behind 4 all-pass
+  filters. When the listener changes rooms, the old reverb rings out while the new
+  one starts.
+- **Small rooms with a long reverb**, such as `SEWERPIPE` and `STONECORRIDOR`,
+  have short delay lines. Short lines only ring at a few frequencies, which sounds
+  metallic. These rooms therefore have an all-pass filter in each line
+  (`Hall::nests`), until all lines together are half as long as the decay time.
+  The first reflections stay where they are. Between 400 and 4000 Hz, the spectrum
+  of a sewer's reverb varies by 6.3 dB. Without the filters it varies by 14.5 dB,
+  and noise by 5.7 dB.
+- **Cost**: the reverb takes about 0.25% of one core, with or without the filters in
+  the lines.
+- **What gets reverb** (`audio::mixer`): effects at full level, and voices at
+  half level, because conversation voices are played as if they were close. The
+  interface, music, ambience and movies get none. The ambience files already
+  contain reverb. Each sound has its own send (`audio::through::Feed`), which
+  follows the volume sliders. The send falls with the square root of the
+  distance volume, so distant sounds have more reverb relative to their direct
+  sound, up to 4 times as much.
+- **Setting** (`sound.room_echo`, under Options, Sound, Advanced Sound, where the
+  games had "EAX"): `off`, `low` (0.5, the default), `medium` (1) and `high`
+  (1.6). With `off`, the mix is bit-identical to a mix without the reverb.
+
+In a dump, `sound.echo` is the reverb level, and `sound.room` has the index, the
+type and the type's name of the listener's room. The probe group is "room echo"
+(`kjk sim probes`). kjk Studio shows and edits the room types
+([guide](modding-sdk/studio/GUIDE.md#room-echo)).
+
+## Walls and distance
+
+Occlusion by walls, and the treble that a sound loses over distance. This only
+applies to positional sounds (`spatial::placed`). The player's own sounds,
+conversation voices, non-positional sounds, the interface, music and ambience
+are not affected. All values are kjk's own. `[verify]` whether the original
+games had any occlusion.
+
+- **Listener** (`game::sound::HeardBy`): the rays and the route start 1.7 m above
+  the feet of the controlled character. During a conversation, in a minigame and
+  in a viewer they start at the camera, like the room of the reverb. A sound is
+  therefore clear as soon as the character has passed a corner, even if the camera
+  is still behind it. The volume and the direction of a sound always use the
+  camera.
+- **Occlusion** (`game::sound::walls`): five rays go from the listener to each
+  sound, one to its center and four to points 1 m around it. The occlusion is the
+  share of blocked rays. The four outer points are rotated by 27 degrees, so the
+  rays are blocked one after another at a corner. If an outer point would be
+  behind a wall next to the sound, it is moved to that wall. Hits within 20 cm of
+  the sound are ignored. For a character's sounds, the rays go to the chest.
+- **Sound objects inside walls** (`walls::open_side`): many sound objects are
+  inside a wall or above a ceiling, such as vents and computer panels. 799 of the
+  2665 checked in both games can't be seen from any floor near them. For these the
+  rays and the route go to the nearest point on the wall in front of them, so they
+  are clear in their own room and muffled in others. That point is searched from
+  the 40 nearest navmesh faces within 12 m and within the range of the sound. This
+  happens once per sound object, and takes about 0.05 ms.
+- **What blocks a ray**: everything that stops a shot (`Contents::SOLID`), with
+  doors in their current state. Transparent room parts (windows, grates, light
+  beams) and placeables don't block. The thickness of a wall makes no difference.
+- **Updates**: the rays are traced before a sound starts, and again when the
+  sound or the listener has moved 15 cm or a door has changed. At most 8 playing
+  sounds are updated per frame, those waiting longest first. The occlusion
+  changes over 300 ms. Loops keep their identity between frames ("Loops"), so
+  moving hums change smoothly too. For a saber's hum the rays go to the bearer's
+  chest, because the blade can be inside a wall.
+- **Filters** (`audio::through`): a fully occluded sound plays at 40% volume and
+  keeps 15% of its high frequencies (above about 400 Hz). That is about as loud
+  as the unfiltered sound at 25%. A sound at the end of its range keeps 50% of
+  its high frequencies (above about 3 kHz). Values in between are linear. A close
+  sound without occlusion is bit-identical to the unfiltered sound.
+- **Shared loops** ("Loops") have one filter for all their holders. It uses the
+  average of the holders' values, weighted by loudness.
+- **Cost**: the filters run inside each sound, not on separate tracks. For 32
+  sounds, the mixer took 2.9% of one core. Without the filters it took 2.4%, and
+  with one track per sound 4.0%. One ray takes 2 to 6 microseconds. On a walk
+  through `152har`, the sound system took 0.22 ms per frame on average. With one
+  ray and no filters it took 0.18 ms.
+
+In a dump, `sound.walls` lists the volume, the occlusion, the remaining treble
+and the doorway position ("Doorways") of each loop, and the occlusion and the
+doorway position of each one-shot sound. `walls_drawn_most` is the highest
+number of sounds updated in one frame, and `walls_waited_most` is the longest
+wait for an update in frames. The probe group is "walls and distance". kjk
+Studio shows the rays for a listener in the level
+([guide](modding-sdk/studio/GUIDE.md#listening-to-sounds-in-a-level)).
+
+## Doorways
+
+`game::sound::round`. An occluded sound can still reach the listener through an
+open doorway. The game then mixes what comes through the wall with what comes
+through the doorway. The length of the route sets the volume of the second part,
+and it is less muffled than the first. All values are kjk's own.
+
+- **Route**: the shortest path on the walkable navmesh
+  (`collision::nav::NavMesh::ways`), up to 60 m long. Placeables and doors that
+  aren't closed don't block it. One search from the listener covers all sounds.
+  It only runs in frames that update an occluded sound.
+- **Sounds above the floor** use the floor up to 8 m below them, or up to 2 m to
+  the side. The sound must be visible from 1.5 m above that floor point or from
+  the last corner of the route.
+- **Sounds over a separate floor**: some floors aren't connected to the rest of the
+  navmesh, such as the stage in the cantina of `207tel`. The route then goes to
+  the best floor point within 10 m of the sound from which it is visible. The 24
+  points with the shortest routes are tried. Without a route, the sound only
+  plays through the wall.
+- **Direction**: from the camera to the next corner of the route that is more than
+  0.5 m away. The direction moves back toward the sound's real position with
+  partial occlusion, and if more of the treble comes through the wall than through
+  the doorway.
+- **Muffling**: a straight route has 25% of the wall's effect, and a route that
+  turns by 270 degrees has 100%. A route through one doorway between two rooms
+  turns by about 100 degrees, which gives a little over half.
+- **Mix** (`audio::Way::and`): the powers of both parts are added, for the volume
+  and for the treble. A sound right behind a wall and far from the door therefore
+  still sounds like it comes through the wall.
+- **Transitions**: the muffling changes over 300 ms. The direction and the
+  distance change separately, with a time constant of 100 ms, so a sound that
+  changes sides does not pass through the listener. While a sound returns from a
+  doorway to its real position, it moves along with its source.
+- **Out of earshot**: voices keep running while their speaker is out of earshot.
+  They then lose the doorway position and play from the speaker again. When the
+  player takes control of a character, that character's voice also loses its
+  occlusion.
+- **Limitation**: openings that characters can't walk through, such as balconies,
+  are not used as routes. Only the rays pass through them.
+- **Cost**: the search takes 0.01 to 0.04 ms, and one route takes 1 to 5
+  microseconds. With 29 sounds around a walking listener, doorways add 0.05 ms
+  per frame.
+
+The probe group is "doorways". kjk Studio shows the route and a map of a sound's
+volume on the floor
+([guide](modding-sdk/studio/GUIDE.md#listening-to-sounds-in-a-level)).
+
+## Headphones
+
+`audio::ears`. The normal mix pans sounds between two speakers. On headphones, a
+sound at the side then plays in one ear only, and front and back sound the same.
+The headphone mode filters each positional sound for each ear by its direction
+(`spatial::from`).
+
+- **What is filtered**: all positional sounds. The player's own sounds,
+  conversation voices, non-positional sounds, the interface, music, ambience and
+  movies stay bit-identical. Shared loops are panned as for speakers.
+- **Head model**: a sphere with a radius of 8.75 cm and ears at 95 degrees, after
+  published formulas. The far ear hears a sound up to 0.65 ms later (Woodworth)
+  and with less treble (Brown and Duda, one pole and one zero).
+- **Ear filters**: simple filters of our own.
+  - In front: up to +4 dB around 4 kHz.
+  - Behind: up to +3 dB around 1 kHz, and 75% less above 1.7 kHz.
+  - Height: a notch around 8 kHz (-12 dB in front) that moves up by 50 Hz per
+    degree. Above about 30 degrees, a +7 dB peak around 8 kHz replaces it.
+- **Why no measured HRTF**: we compared this with MIT's KEMAR recordings by ear.
+  The recordings cost more CPU time, and front and back were harder to tell
+  apart.
+- **Movement**: the direction changes with a time constant of 12 ms. All filter
+  values are interpolated.
+- **Close sounds**: within 0.5 m of the camera, a sound moves to the center of
+  the head and is no longer filtered. The player's own saber hum is an example.
+- **Order**: the headphone filter runs inside each sound, after the filters for
+  walls and distance (`audio::through`). The reverb gets the sound before the
+  headphone filter, because it has no direction.
+- **Setting** (`sound.headphones`, under Options, Sound, Advanced Sound, where
+  the games had "Force Software"; `game::sound::Headphones`): `off` (the default),
+  `on` or `auto`. With `auto`, the mode is on while the sound device reports that
+  it is headphones (`Mixer::on_headphones`, on Windows and PipeWire). Headphones
+  on a sound card's audio jack are usually reported as speakers. `auto` stays off
+  for devices with more than two channels, because these do their own headphone
+  processing.
+- **Cost**: 32 moving sounds took 4.9% of one core, compared with 3.1% for
+  speakers. With 16 more loop holders it was 7.7%, compared with 4.6%.
+
+Ears differ from person to person, so some players will still hear sounds in
+front as if they were behind.
+
+In a dump, `sound.headphones` has the setting, what the device reports and
+whether the mode is on. The probe groups are "headphones" and "own loops". kjk
+Studio can play a level for a listener in both modes
+([guide](modding-sdk/studio/GUIDE.md#listening-to-sounds-in-a-level)).
 
 ## What scripts set (the ambience hook)
 

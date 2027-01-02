@@ -146,6 +146,7 @@ impl Rebase for Effect {
         match self {
             Effect::Pushed { from: Some(at) } => way.move_metres(at),
             Effect::Linked(parts) => parts.rebase(way),
+            Effect::Marked(_, effect) => effect.rebase(way),
             _ => {}
         }
     }

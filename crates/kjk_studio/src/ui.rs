@@ -36,6 +36,8 @@ pub enum Tool {
     Scale,
     /// Two clicks in the view measure between the places clicked.
     Measure,
+    /// A click or a drag in the view puts the listener there (`hearing`).
+    Listen,
 }
 
 /// The asset picker's tabs.
@@ -379,6 +381,8 @@ impl Default for UiState {
 /// Called by both [`install`] and [`crate::picker::install`] so opening a
 /// project from the picker switches into the editor in-process.
 pub(crate) fn register_systems(app: &mut App) {
+    // A previewed sound echoes as loud as its kind of room says.
+    app.insert_resource(kjk_game::sound::RoomEcho(1.0));
     app.add_systems(
         PreUpdate,
         state::redraw.run_if(resource_exists::<EditorState>),
@@ -399,6 +403,8 @@ pub(crate) fn register_systems(app: &mut App) {
             pick_pending,
             match_pending,
             state::follow,
+            crate::hearing::hear,
+            crate::hearing::listen_there,
             crate::listen::hold,
             crate::assets::make_thumbnails,
             state::publish,
@@ -703,6 +709,7 @@ pub(crate) fn ui_command(
             ui.tool = Tool::Measure;
             ui.measure.clear();
         }
+        ["tool", "listen"] => ui.tool = Tool::Listen,
         ["tab", "rooms"] => ui.tab = Tab::Rooms,
         ["tab", "placeables"] => ui.tab = Tab::Placeables,
         ["tab", "creatures"] => ui.tab = Tab::Creatures,
@@ -1064,6 +1071,10 @@ pub(crate) fn shortcuts(
                 state.show_collision = !state.show_collision;
                 &[]
             }
+            Action::ShowEcho => {
+                state.show_echo = !state.show_echo;
+                &[]
+            }
             Action::ShowNav => {
                 state.show_nav = !state.show_nav;
                 &[]
@@ -1207,6 +1218,10 @@ pub(crate) fn toolbar(root: &mut egui::Ui, state: &mut EditorState, ui_state: &m
                 {
                     ui_state.measure.clear();
                 }
+                ui.selectable_value(&mut ui_state.tool, Tool::Listen, "Listen")
+                    .on_hover_text(
+                        "Click or drag to put a listener in the level, and see how a sound reaches them.",
+                    );
                 ui.separator();
                 ui.checkbox(&mut ui_state.snapping, "Snap");
                 ui.add_enabled(
@@ -1375,8 +1390,8 @@ pub(crate) fn edit_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
     });
 }
 
-/// The View menu: the collision and navmesh overlays, and the Items and
-/// quests window.
+/// The View menu: the collision, navmesh, room echo and sound map overlays,
+/// and the Items and quests window.
 pub(crate) fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &mut UiState) {
     ui.menu_button("View", |ui| {
         ui.checkbox(&mut state.show_collision, "Collision (F2)")
@@ -1387,6 +1402,10 @@ pub(crate) fn view_menu(ui: &mut egui::Ui, state: &mut EditorState, ui_state: &m
             "Toggle navmesh overlay: colors = islands, red = blocked, purple = \
              doors/placeables.",
         );
+        ui.checkbox(&mut state.show_echo, "Room echo (F8)")
+            .on_hover_text("Color each room's floor by how the room echoes.");
+        ui.checkbox(&mut state.show_carry, "Sound map")
+            .on_hover_text("Color the floor by how loud the selected sound is there.");
         ui.separator();
         ui.checkbox(&mut ui_state.adventure_open, "Items & quests")
             .on_hover_text("Create and edit custom items and quests for this project.");

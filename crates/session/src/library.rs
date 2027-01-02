@@ -174,7 +174,7 @@ fn animation_rows_from_table(table: Option<&fmt_odyssey::twoda::TwoDa>) -> Vec<(
 /// name, and `combatanimations.2da` by its rows' labels (the attack's
 /// row): `hit1`, and the `parry<c>`, `dodge<c>` and `damage<c>` cells by
 /// the target's class (`NONE` where empty).
-fn rounds_from_tables(
+pub fn rounds_from_tables(
     animations: Option<&TwoDa>,
     combat: Option<&TwoDa>,
 ) -> sim::combat::rounds::Table {
@@ -189,15 +189,11 @@ fn rounds_from_tables(
         let name = animations.resref(row, "name")?.to_ascii_lowercase();
         let attack = matches!(
             name.as_bytes(),
-            // Standard K1/TSL attack clips: `<set><0..9>a<0..9>`
+            // Attack clips of both games: `<set><0..9>a<0..9>`
             [b'c' | b'g' | b'm' | b'f' | b'b', b'0'..=b'9', b'a', b'0'..=b'9']
-            // TSL improved/master feat clips: `f<0..9>a<1..4><b|c>`
-            | [b'f', b'0'..=b'9', b'a', b'1'..=b'4', b'b' | b'c']
-            // TSL unarmed two-digit class clips: `<g|f|b>10a<0..9>`
-            | [b'g' | b'f' | b'b', b'1', b'0', b'a', b'0'..=b'9']
-            // TSL unarmed improved/master feat clips: `f10a<1..4><b|c>`
-            | [b'f', b'1', b'0', b'a', b'1'..=b'4', b'b' | b'c']
-        );
+            // TSL unarmed two-digit class clips: `<g|b>10a<0..9>`
+            | [b'g' | b'b', b'1', b'0', b'a', b'0'..=b'9']
+        ) || sim::combat::rounds::feat_attack_of(&name).is_some();
         attack.then_some((name, u16::try_from(row).ok()?))
     });
     for (name, row) in named {

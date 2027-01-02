@@ -263,6 +263,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(fighter, lasting, now, rulebook);
                     } else if kind != HoldKind::Story
@@ -385,6 +386,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(fighter, lasting, now, rulebook);
                     }
@@ -408,6 +410,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(&mut actors[at].5.0, lasting, now, rulebook);
                     }
@@ -439,6 +442,7 @@ pub(super) fn hurt(
                                 id: applied.id,
                                 at: now,
                                 third: 0,
+                                subtype: applied.effect.subtype(),
                             };
                             effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
@@ -469,6 +473,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         Some(effects::add_with_rules(
                             &mut actors[at].5.0,
@@ -631,6 +636,7 @@ pub(super) fn hurt(
                                 id: applied.id,
                                 at: now,
                                 third: 0,
+                                subtype: applied.effect.subtype(),
                             };
                             effects::add_with_rules(fighter, lasting, now, rulebook);
                         }

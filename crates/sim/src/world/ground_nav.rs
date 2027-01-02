@@ -769,6 +769,110 @@ fn round_wall_end(
     (moved(origin, around) > GROUND_NAV_MOVE_EPS).then_some(around)
 }
 
+/// How far (units, x and y) a body's keys ask it to go in `dt_s` seconds at
+/// KOTOR's speeds, and the way they point as a yaw. None without a key held.
+fn keyed_step(
+    ps: &MotionState,
+    fighter: &Fighter,
+    command: &Command,
+    rates: Option<(f32, f32)>,
+    (dt_s, now): (f32, u64),
+    book: &rules::RuleBook,
+) -> Option<([f32; 2], f32)> {
+    let running = command.buttons & buttons::WALKING == 0;
+    let forward = f32::from(command.forward) / 127.0;
+    let right = f32::from(command.right) / 127.0;
+    if (forward * forward + right * right).sqrt() < GROUND_NAV_MOVE_EPS || dt_s <= 0.0 {
+        return None;
+    }
+    let cam_yaw = motion::view_of_with_rules(command.angles, ps.view_offset, book)[1];
+    // Direction in world XY from camera heading + WASD axes (`forward` along
+    // facing, `right` 90° clockwise in right-handed Z-up).
+    let (sin_c, cos_c) = math::sin_cos_deg(cam_yaw);
+    let mut dir_x = cos_c * forward + sin_c * right;
+    let mut dir_y = sin_c * forward - cos_c * right;
+    let dir_len = (dir_x * dir_x + dir_y * dir_y).sqrt();
+    if dir_len > GROUND_NAV_MOVE_EPS {
+        dir_x /= dir_len;
+        dir_y /= dir_len;
+    }
+
+    let speed_mps = target_speed_mps(rates, fighter, ps, running, now, book);
+    let max_axis = command
+        .forward
+        .unsigned_abs()
+        .max(command.right.unsigned_abs()) as f32;
+    let axis_denom = if running {
+        127.0
+    } else {
+        f32::from(book.stealth.mode.walk_axis.max(1))
+    };
+    let stick_scale = (max_axis / axis_denom).clamp(0.0, 1.0);
+    let speed_units = (speed_mps * stick_scale) / UNIT;
+    let step = [dir_x * speed_units * dt_s, dir_y * speed_units * dt_s];
+    Some((step, math::atan2_deg(dir_y, dir_x)))
+}
+
+/// One step of a body that is stuck where it stands (`motion::stuck`) while
+/// KOTOR's walker has room and a floor there (`movement::tucked`). It walks
+/// on the walkmesh alone, as KOTOR's own walker does, so it gets out of
+/// whatever drawn geometry it is stuck in. The faces under a shut door and
+/// those under a placeable stay closed to it.
+///
+/// KOTOR stands a party on the walkmesh and lets it walk wherever that
+/// goes. This rule makes sure of the same here, whatever is drawn round the
+/// place, also for a save made by a player who was stuck.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn step_stuck_actor(
+    level: &super::Level,
+    ps: &MotionState,
+    fighter: &Fighter,
+    command: &Command,
+    rates: Option<(f32, f32)>,
+    (msec, now): (u32, u64),
+    ways: &dyn walk::Ways,
+    book: &rules::RuleBook,
+) -> walk::Stepped {
+    let dt_s = msec as f32 / 1000.0;
+    let mut stepped = walk::Stepped {
+        origin: ps.origin,
+        velocity: [0.0; 3],
+        yaw: ps.view[1],
+        legs: Anim::BOTH_STAND1,
+        bumped: None,
+        door: None,
+        pushed: None,
+        slid: false,
+        pass_through: false,
+    };
+    let Some(([dx, dy], way)) = keyed_step(ps, fighter, command, rates, (dt_s, now), book) else {
+        return stepped;
+    };
+    stepped.yaw = turn_yaw_toward(ps.view[1], way, dt_s);
+    let at = ps.origin;
+    if let Some((next, slid)) = walk::along_walkmesh(
+        level,
+        at,
+        [at[0] + dx, at[1] + dy, at[2]],
+        &|index| {
+            let state = ways.door(index);
+            state.state != 0 && walk::passable(level, index, state)
+        },
+        &|face| ways.walls(face),
+        book,
+    ) {
+        stepped.origin = next;
+        stepped.velocity = math::scale(math::sub(next, at), 1.0 / dt_s);
+        stepped.slid = slid;
+        stepped.legs = if command.buttons & buttons::WALKING == 0 {
+            Anim::BOTH_RUN1
+        } else {
+            Anim::BOTH_WALK1
+        };
+    }
+    stepped
+}
+
 /// Executes one grounded KOTOR locomotion step (`LocomotionMode::GroundNav`)
 /// for an actor not currently in a `ForceLeap` arc.
 ///
@@ -801,11 +905,6 @@ pub fn step_grounded_actor(
     let dt_s = msec as f32 / 1000.0;
     let maxs_z = motion::STAND_HEIGHT;
     let running = command.buttons & buttons::WALKING == 0;
-    let forward = f32::from(command.forward) / 127.0;
-    let right = f32::from(command.right) / 127.0;
-    let input_mag = (forward * forward + right * right).sqrt();
-
-    let cam_yaw = motion::view_of_with_rules(command.angles, ps.view_offset, book)[1];
 
     // If airborne on entering `GroundNav` (e.g. switched mid-jump), fall straight
     // down onto the walkmesh floor with zero horizontal air-control drift rather
@@ -841,7 +940,8 @@ pub fn step_grounded_actor(
         };
     }
 
-    if input_mag < GROUND_NAV_MOVE_EPS || dt_s <= 0.0 {
+    let Some(([dx, dy], move_yaw)) = keyed_step(ps, fighter, command, rates, (dt_s, now), book)
+    else {
         let clamped_z = floor_z_at(level, world, ps.origin, maxs_z, book).unwrap_or(ps.origin[2]);
         return walk::Stepped {
             origin: [ps.origin[0], ps.origin[1], clamped_z],
@@ -854,33 +954,7 @@ pub fn step_grounded_actor(
             slid: false,
             pass_through: false,
         };
-    }
-
-    // Direction in world XY from camera heading + WASD axes (`forward` along
-    // facing, `right` 90° clockwise in right-handed Z-up).
-    let (sin_c, cos_c) = math::sin_cos_deg(cam_yaw);
-    let mut dir_x = cos_c * forward + sin_c * right;
-    let mut dir_y = sin_c * forward - cos_c * right;
-    let dir_len = (dir_x * dir_x + dir_y * dir_y).sqrt();
-    if dir_len > GROUND_NAV_MOVE_EPS {
-        dir_x /= dir_len;
-        dir_y /= dir_len;
-    }
-
-    let speed_mps = target_speed_mps(rates, fighter, ps, running, now, book);
-    let max_axis = command
-        .forward
-        .unsigned_abs()
-        .max(command.right.unsigned_abs()) as f32;
-    let axis_denom = if running {
-        127.0
-    } else {
-        f32::from(book.stealth.mode.walk_axis.max(1))
     };
-    let stick_scale = (max_axis / axis_denom).clamp(0.0, 1.0);
-    let speed_units = (speed_mps * stick_scale) / UNIT;
-    let dx = dir_x * speed_units * dt_s;
-    let dy = dir_y * speed_units * dt_s;
 
     let (mut next, hit_normal) = try_ground_step(level, world, ps.origin, dx, dy, maxs_z, book);
     let mut slid = false;
@@ -977,7 +1051,6 @@ pub fn step_grounded_actor(
     }
     let actual_speed = (vx * vx + vy * vy).sqrt();
 
-    let move_yaw = math::atan2_deg(dir_y, dir_x);
     let yaw = turn_yaw_toward(ps.view[1], move_yaw, dt_s);
 
     let legs = if actual_speed <= 1.0 {
@@ -1450,11 +1523,10 @@ pub(crate) fn record_force_leap_landing(
     }
     let swing_row = rounds_table
         .and_then(|table| {
-            rounds::feat_swing(
+            table.feat_row(
                 crate::combat::sheet::feats::FORCE_JUMP[0],
                 attacker_grip.wield_number(),
             )
-            .and_then(|name| table.row(&name))
         })
         .unwrap_or(rounds::NONE);
 

@@ -426,6 +426,7 @@ fn effects(slots: &[(u16, u64)]) -> Effects {
             id: 0,
             at: 0,
             third: 0,
+            subtype: Default::default(),
         });
     }
     effects

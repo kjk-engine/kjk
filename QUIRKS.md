@@ -3176,3 +3176,46 @@ Numbers are never reused. A quirk that turns out not to be one is marked
 - Ours:       `sim::script::dialogue::lines` (`may_turn`),
   `sim::script::Character::lying`
 - Evidence:   `kjk sim probes --only scene`, `still_bodies_no_turn`
+
+### Q-0870 — Force Enlightenment beside the powers it casts
+
+- Reference:  TSL (`k_sp1_generic` and the executable). Force Enlightenment
+  casts the best Speed, Valor and protection power that the caster knows, and
+  skips a kind that the caster does not know. Its effects have its own spell
+  row. The script ends them when Force Enlightenment is cast again, but not
+  when Speed, Valor or Force Armor is cast by itself afterwards.
+- Behaviour:  In that order the original adds the Defense, saving throw and
+  attribute bonuses of both casts. A round never has more than 2 extra attacks
+  from effects, and movement never exceeds 1.5 times the normal speed, so a
+  second Speed adds neither.
+- Expected:   the bonuses would be the same in either order of casting.
+- Status:     kept. The Defense, saving throw and attribute bonuses of both
+  casts add up, as in the original, within the caps of the sheet. Effects add
+  at most 2 extra attacks (`lasting.attacks_most`). In a fight outside Classic
+  combat, the Speed of Force Enlightenment moves a character as Force Speed
+  does (`force.speed.scale`) and does not add to it.
+- Ours:       `sim::combat::effects::extra_attacks`,
+  `sim_world::combat::effects::Effects::scripted_speed`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `enlightenment_and_speed` check. `kjk sim probes --only "kotor2 powers"`,
+  the `force enlightenment` check, casts the powers through the game's own
+  script in 8 orders.
+
+### Q-NNNN — A droid's glow is never put back
+
+- Reference:  K1, TSL (the executables' code and the droids' models)
+- Behaviour:  a clip sets the self-illumination of a creature's mesh, and the
+  mesh keeps that value until another clip sets it. Nothing puts the model's
+  own value back. HK-47's eyes glow at 0.88 until his first voiced line.
+  After a line they stay at 0.51, or at the value of the moment the player
+  skipped it. His clip `die` sets them to black. His clip `getupdead` does
+  not set them, so they stay black after he gets up, until his next voiced
+  line. T3-M4's `getupdead` lights his eyes again.
+- Expected:   the eyes would go back to the model's own glow.
+- Status:     kept
+- Ours:       `game::model_fx` (`Lit::key_glow`, `Lit::blend_glow`),
+  `game_render::own_fx`
+- Evidence:   read in the public decompilations of both games: a mesh takes
+  its own value when it is made, and only a clip's keys change it after
+  that. The clips named here were read from both games' `p_hk47` and from
+  T3-M4's models. The original games were not run beside kjk for this.

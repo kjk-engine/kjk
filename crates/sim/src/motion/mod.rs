@@ -251,6 +251,21 @@ pub fn move_body_with_rules(
     step.touches
 }
 
+/// Whether a body is stuck where it stands: its box is all in `collision`'s
+/// solid, and [`move_body`]'s searches find no free spot for it
+/// (`room_nearby`, `free_spot`).
+pub(crate) fn stuck(
+    ps: &MotionState,
+    collision: &dyn CollisionWorld,
+    anims: &AnimTable,
+    rules: &rules::RuleBook,
+) -> bool {
+    let mut ps = *ps;
+    let command = Command::default();
+    let step = Move::new(&mut ps, &command, 1, 0, (collision, anims), None, rules);
+    step.probe_below().all_solid && step.room_nearby().is_none() && step.free_spot().is_none()
+}
+
 /// A step of a body KOTOR's walker moves (`walk::kotor_step`'s `stepped`):
 /// it stands where the walker put it, on the floor, facing the step's way,
 /// with the step's velocity and legs, the rest of `move_body`'s step run as

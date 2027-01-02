@@ -3355,3 +3355,156 @@ kjk follows these rules, and it also keeps a creature still that lies down
 (QUIRKS.md Q-0791). `docs/DIALOGUE.md` describes the turns. The probes are
 `orient_flag_turns_at_lines`, `orient_flag_gates_the_click` and
 `still_bodies_no_turn`.
+
+## Feat attacks in Classic combat (28 December 2026)
+
+### A1. KOTOR 2's Power Attack, Critical Strike and Flurry look like a normal attack
+
+#### 1. Reported problem
+
+In KOTOR 2, a character who uses Power Attack, Critical Strike or Flurry in
+Classic combat swings the weapon as in a normal attack.
+
+#### 2. What we think the problem is
+
+KOTOR 2 has one animation for each rank of these feats. Its name ends in `a`
+for the first rank, `b` for the second and `c` for the third. kjk did not know
+the names that end in `a`. It also told the attacks apart by names without a
+letter, as in KOTOR 1. The last cause was in the drawing. It looked an
+animation up by its row, but it had stored the animations under another number,
+so some attacks could play an animation that has nothing to do with them.
+
+#### 3. How the original game does it
+
+Each rank of each feat plays its own animation. KOTOR 1 has one animation for
+all three ranks of a feat.
+
+#### 4. How kjk does it now
+
+Each rank plays its own animation, for every kind of melee weapon and for bare
+hands. If the table has no animation for a rank, the character plays the one of
+the next lower rank. The rule is `rounds::Table::feat_row`, and the test is
+`feat_attacks_swing_their_own_clip_in_both_games`.
+
+## Beaten duelists and Darth Malak (28 December 2026)
+
+### B1. Darth Malak stands up instead of dying
+
+#### 1. Reported problem
+
+Darth Malak kneels through his last conversation on the Star Forge. At its end
+he stands up, and does not fall down dead.
+
+#### 2. What we think the problem is
+
+The last line of the conversation plays the animation `dead` on him. In his own
+model this animation is one still pose with a length of 0 seconds. kjk left out
+every animation of that length when it loaded a character, so it had nothing to
+draw and he stood.
+
+The same happened to the still pose `paralyzed`, which 16 models of creatures
+have in KOTOR 1 and 27 in KOTOR 2. Examples are the kinrath, the tuk'ata and
+the rancor. Such a creature went on breathing and moving under Stasis.
+
+#### 3. How the original game does it
+
+The model says that the animation is a pose. The character is put in it and
+stays in it until something else plays.
+
+#### 4. How kjk does it now
+
+A still pose is loaded and drawn as any other animation. `Animator::looped`
+answers where in its animation a character is, and a still pose is always at
+its start. The check is `still poses of length 0 are drawn`, a part of the test
+`transition_blends`.
+
+### B2. A beaten enemy stands up instead of lying on the ground
+
+#### 1. Reported problem
+
+Marl does not fall down when he gives up his duel on Taris. He stands through
+the announcer's words.
+
+#### 2. What we think the problem is
+
+The script plays the animation about three seconds before the conversation
+begins. kjk stopped every script's animation on a character with a weapon in
+the hand, because it read the weapon as a fight. A stopped animation did not
+come back, so the character stood for the whole conversation.
+
+There was a second cause. A character that was running when it surrendered
+slides for a moment before it stops. kjk read the slide as a walk, and a walk
+also stops a script's animation.
+
+#### 3. How the original game does it
+
+A script's animation is refused for a character that is dead or cannot act.
+The weapon in the hand does not matter. A beaten duelist lies on the ground
+with the sword still in the hand.
+
+#### 4. How kjk does it now
+
+A script's animation stops when the character walks, dies, or fights. A
+character fights for eight seconds after its last attack or the last hit on it.
+A surrender ends the fight at once. The rule is `acting::undisturbed`, and the
+tests are `weapon_in_hand_keeps_scripted_pose` and
+`fight_or_walk_breaks_scripted_pose`. A character that slides or is pushed does
+not walk, so its animation goes on (`loop_survives_a_slide`, a check of the
+test `scene_mode`).
+
+## Protocol droids that blow up in the Enclave (30 December 2026)
+
+### P1. The blast hits the player and no laigrek
+
+#### 1. Reported problem
+
+In the sublevel of the Jedi Enclave on Dantooine (610DAN) the player can repair
+protocol droids and send them out against the laigreks. A player on v0.26.1
+reports that the player character falls to 0 hit points every time one of the
+droids blows up, wherever the character is and whoever is played. The companions
+are never hurt, and neither are the laigreks.
+
+The save in the report shows one hit of 500 on the player's character for each
+of the three droids that blew up. The droids were 39 m away.
+
+#### 2. What we think the problem is
+
+The droid's script (`k_fab_prot_user`) looks for the first one to hurt with
+`GetFirstObjectInArea`, and for all others with `GetNextObjectInShape` and a
+sphere of 4 m. It never calls `GetFirstObjectInShape`.
+
+- kjk went through the area in the order of its own list, in which the player's
+  character is always the first.
+- kjk kept the two searches apart. `GetNextObjectInShape` had no search to go on
+  with, so it gave nobody and the loop ended.
+
+#### 3. How the original game does it
+
+This was read in the K1 decompilation. KOTOR 2's program was not read for this
+point.
+
+- The area keeps its objects in the order of their X coordinate
+  (`matching/src/a/sws_area_objects.cpp`) and one place in that list
+  (`matching/src/a/sws_area.cpp`).
+- `GetFirstObjectInArea` puts the place at the start of the list.
+  `GetNextObjectInArea` moves it on.
+- `GetNextObjectInShape` goes on from the same place, and leaves it at the
+  object that it returns
+  (`src/units/1720/1e5dde9fb0-claude_vm_actions_world.cpp`).
+
+So the blast reaches the creature with the least X coordinate, wherever it
+stands, and then everybody within 4 m of the droid. The first of the two is a
+mistake in the droid's script, and it is seldom seen, because that creature is
+mostly a laigrek at the far end of the area.
+
+#### 4. How kjk does it now
+
+`GetFirstObjectInArea` and `GetNextObjectInArea` go through the area by X
+coordinate. `GetNextObjectInShape` goes on from the caller's walk of the area
+when the caller has begun no search of a shape since
+(`Engine::shape_from_area`). `docs/SCRIPTS.md` describes it. The probe group is
+"area walk".
+
+In the original a search of a shape inside a walk of the area moves the walk's
+place too. kjk keeps such a walk going. None of the decompiled scripts of both
+games that were looked through for this has one.

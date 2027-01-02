@@ -603,7 +603,11 @@ const MAGIC: &[u8; 4] = b"KJKS";
 /// conversation says whether it began in a cell that never stops. Old saves:
 /// old snapshots read `DeferredModEvent` with `tick = 0`, `cell = CellId(0)`,
 /// `actors = [None, None]`.
-pub const VERSION: u32 = 158 + crate::pending::SNAPSHOT;
+/// 159: a lasting effect keeps its subtype (`Lasting::subtype`). Old saves: old
+/// saves read every effect as magical, and drop the copies of a permanent
+/// marked effect that a mod's script piled up because it could not find its
+/// last one (`Effects::drop_piled_copies`)..
+pub const VERSION: u32 = 159 + crate::pending::SNAPSHOT;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

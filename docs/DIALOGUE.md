@@ -231,8 +231,10 @@ where they part, the choice is ours and named.
   arcs, view side (`game::cast`'s `Head`): eased at 10 rad/s
   [verify the exe's "10"], after the body's pose, back ahead once the
   line's pair changes; not on the head-follow lock list, nor in an
-  animated cut or a staged conversation (its bodies on their stunt
-  clips).
+  animated cut, nor for a body that the shown line poses on a stunt clip
+  (`cast::on_stunts`). The other lines of a conversation with a
+  `StuntList` turn the heads as in any conversation (Kreia's
+  `101kreia`).
 - **Conditions** run for the owner. TSL's two combine by `Logic` (0 and,
   1 or), each turned by its `Not`. A missing script, or one that returns
   no int, counts as FALSE before its `Not` is applied, so a link with
@@ -416,8 +418,10 @@ where they part, the choice is ours and named.
   `GetCameraAnimationName` tables map each run's 29th clip to its 39th
   (`cut039*`; `QUIRKS.md` Q-0360), while creature `AnimList` clips use
   `CSWCAnimBase::GetAnimationName` (`cut029*`).
-- **Talking** (render only; outside animated cutscenes and staged
-  conversations): a conversation's speaker (`Conversation::speaker`, the
+- **Talking** (render only; outside animated cutscenes, and not on a line
+  that poses the speaker on a stunt clip, `cast::on_stunts`; a
+  `StuntList` alone stops nobody from talking, in either game): a
+  conversation's speaker (`Conversation::speaker`, the
   entry's; never the PC for its replies) loops its chain's `tlknorm`
   standing, from its first of the lines it says running until another
   speaks or the conversation ends, the replies offered between included,

@@ -303,6 +303,7 @@ pub fn probes() -> Vec<(&'static str, Result<String, String>)> {
         nav_past_gate_between_corners(),
     ));
     checks.push(("additive_texture_not_met", additive_texture()));
+    checks.push(("damaged_mesh_left_out", damaged_mesh()));
     checks.push(("floor_clutter_left_out", floor_clutter()));
     checks.push(("floor_grounds_follow_material", floor_grounds()));
     checks.push(("rooms_out_of_sight", rooms_out_of_sight()));
@@ -563,6 +564,7 @@ fn rooms_out_of_sight() -> Result<String, String> {
         has_walkmesh: true,
         disable_weather: false,
         force_rating: 0,
+        acoustics: 0,
     };
     let square = |x: f32, y: f32, z: f32, size: f32| {
         let corner = |dx: f32, dy: f32| [x + dx * size, y + dy * size, z];
@@ -1033,6 +1035,71 @@ fn additive_texture() -> Result<String, String> {
     let seen = ["cloud", "leaves", "wall", "none"].map(|name| loader.additive(name));
     let what = format!("{seen:?}");
     if seen == [true, false, false, false] {
+        Ok(what)
+    } else {
+        Err(what)
+    }
+}
+
+/// A room of two meshes, one of them with one corner 1e9 m out, as a
+/// damaged file's: the whole of that mesh is left out of the level, its two
+/// good-looking triangles with it, and the other mesh is met.
+fn damaged_mesh() -> Result<String, String> {
+    use asset_odyssey::model::{IDENTITY, MeshIr, ModelIr, NodeIr};
+    let mesh = |far: f32| MeshIr {
+        node: 0,
+        positions: [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [far, 1.0, 1.0]].to_vec(),
+        normals: Vec::new(),
+        uv1: Vec::new(),
+        uv2: Vec::new(),
+        indices: vec![0, 1, 2, 0, 2, 1, 1, 2, 3],
+        texture: None,
+        lightmap: None,
+        transparency_hint: 0,
+        skinned: false,
+        shadow: false,
+        self_illum: [0.0; 3],
+        alpha: 1.0,
+        ambient: [1.0; 3],
+        diffuse: [1.0; 3],
+        uv_scroll: None,
+        skin: None,
+        dangly: None,
+        referenced: false,
+    };
+    let room = ModelIr {
+        id: 0,
+        name: "room".into(),
+        supermodel: None,
+        nodes: vec![NodeIr {
+            name: "room".into(),
+            parent: None,
+            translation: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            world: IDENTITY,
+            animated: false,
+        }],
+        meshes: vec![mesh(1.0), mesh(1.0e9)],
+        lights: Vec::new(),
+        emitters: Vec::new(),
+        animations: Vec::new(),
+        animation_scale: 1.0,
+        affected_by_fog: true,
+        refusals: Vec::new(),
+        folded: Vec::new(),
+    };
+    let files = asset_odyssey::made::Files([].into());
+    let mut skipped = Default::default();
+    let met = crate::model_triangles(
+        &crate::Loader { source: &files },
+        &room,
+        |p| p,
+        crate::ROOM_SEE_THROUGH_HINT,
+        &mut Default::default(),
+        &mut skipped,
+    );
+    let what = format!("{} triangles met, left out {skipped:?}", met.len());
+    if met.len() == 3 && skipped.get("damaged mesh") == Some(&3) {
         Ok(what)
     } else {
         Err(what)

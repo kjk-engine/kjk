@@ -25,7 +25,7 @@ use script_ncs::vm::ObjectId;
 
 use crate::combat::items::CourseWire as _;
 
-use crate::combat::effects::Modifies;
+use crate::combat::effects::{Modifies, Subtype};
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// The holds (C11) an effect puts on: what immunity keeps each off
@@ -107,10 +107,12 @@ pub enum Effect {
         from: Option<ObjectId>,
         part: u8,
     },
-    /// A lasting effect on a character (`GetFirstEffect`): whose, its id.
+    /// A lasting effect on a character (`GetFirstEffect`): whose, its id,
+    /// and which of the linked effects with that id.
     Slot {
         owner: ObjectId,
         id: u32,
+        part: u8,
     },
     /// `EffectLinkEffects`: its parts, in order.
     Linked(Vec<Effect>),
@@ -133,6 +135,9 @@ pub enum Effect {
         target: ObjectId,
         advanced: i32,
     },
+    /// An effect that `SupernaturalEffect` or `ExtraordinaryEffect` set the
+    /// subtype of, which all its parts take.
+    Marked(Subtype, Box<Effect>),
     /// A kind the sim does not carry out yet: its routine's name.
     Other(String),
 }
@@ -142,7 +147,28 @@ impl Effect {
     pub fn leaves(&self) -> Vec<&Effect> {
         match self {
             Effect::Linked(parts) => parts.iter().flat_map(Effect::leaves).collect(),
+            Effect::Marked(_, effect) => effect.leaves(),
             leaf => vec![leaf],
+        }
+    }
+
+    /// The subtype that its parts take: a link's own, never a part's, as
+    /// linking makes a new magical effect.
+    pub fn subtype(&self) -> Subtype {
+        match self {
+            Effect::Marked(subtype, _) => *subtype,
+            _ => Subtype::Magical,
+        }
+    }
+
+    /// It with its subtype set to `subtype`. An effect already on a
+    /// character is only named here, so it stays as it is.
+    pub fn marked(self, subtype: Subtype) -> Effect {
+        match (self, subtype) {
+            (slot @ Effect::Slot { .. }, _) => slot,
+            (Effect::Marked(_, effect), subtype) => effect.marked(subtype),
+            (effect, Subtype::Magical) => effect,
+            (effect, subtype) => Effect::Marked(subtype, Box::new(effect)),
         }
     }
 
@@ -168,6 +194,7 @@ impl Effect {
             Effect::Knockdown => "EffectKnockdown".into(),
             Effect::ForceJump { .. } => "EffectForceJump".into(),
             Effect::Ints { modifies, .. } => format!("Effect{modifies:?}"),
+            Effect::Marked(_, effect) => effect.name(),
             Effect::Other(name) => name.clone(),
         }
     }
@@ -224,10 +251,11 @@ impl Effect {
                 out.u32(from.map_or(u32::MAX, |id| id.0));
                 out.u8(*part);
             }
-            Effect::Slot { owner, id } => {
+            Effect::Slot { owner, id, part } => {
                 out.u8(10);
                 out.u32(owner.0);
                 out.u32(*id);
+                out.u8(*part);
             }
             Effect::Shield {
                 row,
@@ -282,6 +310,11 @@ impl Effect {
                 out.u32(target.0);
                 out.u32(*advanced as u32);
             }
+            Effect::Marked(subtype, effect) => {
+                out.u8(21);
+                out.u8(*subtype as u8);
+                effect.encode(out);
+            }
         }
     }
 
@@ -324,6 +357,11 @@ impl Effect {
             10 => Effect::Slot {
                 owner: ObjectId(input.u32()?),
                 id: input.u32()?,
+                part: if input.since(crate::since::save::EFFECT_SUBTYPES) {
+                    input.u8()?
+                } else {
+                    0
+                },
             },
             11 => {
                 let (types, points) = (input.u16()?, input.u16()?);
@@ -368,6 +406,11 @@ impl Effect {
                 target: ObjectId(input.u32()?),
                 advanced: input.u32()? as i32,
             },
+            21 => Effect::Marked(
+                Subtype::of_number(input.u8()?)
+                    .ok_or_else(|| input.invalid("effect subtype", at))?,
+                Box::new(Effect::decode(input)?),
+            ),
             _ => return Err(input.invalid("effect", at)),
         })
     }

@@ -650,11 +650,16 @@ impl OdysseyClipCatalog {
         }
     }
 
-    /// Records the `animations.2da` row number that resolves to `name`.
-    pub fn insert_row(&mut self, row: u16, name: &str) {
+    /// Adds the clip `name` that the body plays for `animation`. A clip of
+    /// an `animations.2da` row (`creature::row_animation`) is found by that
+    /// row too (`name_for_row`). A script's `ANIMATION_…` constant is not a
+    /// row, although it can be the same number as one.
+    pub fn insert_animation(&mut self, animation: u16, name: &str) {
         let lower = name.to_ascii_lowercase();
         self.clips.entry(lower.clone()).or_insert(None);
-        self.by_row.insert(row, lower);
+        if let Some(row) = asset_odyssey::creature::animation_row(animation) {
+            self.by_row.insert(row, lower);
+        }
     }
 
     /// Returns the lowercase clip name registered for `animations.2da` `row`.
@@ -1621,7 +1626,7 @@ pub fn select_paired_exchange_clips(
     let attacker_clip = if att_cands.is_empty() {
         None
     } else {
-        let row_pick = (exchange.swing_row != sim::combat::rounds::NONE)
+        let row_pick = (exchange.kind.swings_a_clip())
             .then(|| attacker_catalog.name_for_row(exchange.swing_row))
             .flatten()
             .filter(|name| attacker_catalog.has(name))
@@ -1634,9 +1639,7 @@ pub fn select_paired_exchange_clips(
         None
     } else {
         let cat = defender_catalog.unwrap_or(attacker_catalog);
-        let row_pick = (exchange.answer_row != sim::combat::rounds::NONE)
-            .then(|| cat.name_for_row(exchange.answer_row))
-            .flatten()
+        let row_pick = (cat.name_for_row(exchange.answer_row))
             .filter(|name| cat.has(name))
             .map(str::to_string);
         row_pick.or_else(|| cat.pick_owned(&def_cands)).map(wrap)

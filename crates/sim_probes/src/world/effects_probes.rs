@@ -1157,6 +1157,7 @@ fn video_rows() -> Result<String, String> {
         id: 1,
         at: 0,
         third: 0,
+        subtype: Default::default(),
     };
     let row = |parts: &[(Modifies, u16)]| {
         let mut on = effects::Effects::default();
@@ -1196,6 +1197,7 @@ fn force_body() -> Result<String, String> {
                 id: 1,
                 at: 0,
                 third: 0,
+                subtype: Default::default(),
             },
             0,
         );
@@ -1498,6 +1500,7 @@ fn recast_after_end() -> Result<String, String> {
             id: 7,
             at: 0,
             third: 0,
+            subtype: Default::default(),
         });
         fighter.force.speed_until = now + 30_000;
         fighter.force.speed_level = 1;
@@ -1668,6 +1671,7 @@ fn toggle_duration_clamped() -> Result<String, String> {
         id,
         at: now,
         third: 0,
+        subtype: Default::default(),
     };
 
     let mut burst = Fighter::fresh(100, 100);

@@ -1046,11 +1046,27 @@ pub struct OwnFxPosed;
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct OwnFxDrawn;
 
-/// The clips each creature body plays this frame and how far into each
-/// (seconds), by its model's index: written by the cast for the bodies it
-/// poses, read for their emitters (`viewer::Plays::Body`, `own_fx`).
+/// The clips each creature body plays this frame, how far into each
+/// (seconds) and each one's weight over those before it, by its model's index: written by the cast for the bodies it
+/// poses, read for their emitters and their glow (`viewer::Plays::Body`,
+/// `own_fx`).
 #[derive(Resource, Default)]
-pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<asset_odyssey::anim::AnimationIr>, f32)>>);
+pub struct BodyClips(pub BTreeMap<usize, Vec<(Arc<asset_odyssey::anim::AnimationIr>, f32, f32)>>);
+
+/// The line a character speaks this frame: the body's model index, its
+/// `talk` clip, the moments (seconds) of the clip's two mouth shapes the line
+/// is between, and how far (0 to 1) it is from the first to the second.
+/// On the frame a line has ended, both are its last shape's. Written by the
+/// conversation's view, read for the body's glow (`own_fx`).
+#[derive(Resource, Default)]
+pub struct Spoken(pub Option<SpokenShapes>);
+
+pub struct SpokenShapes {
+    pub body: usize,
+    pub clip: Arc<asset_odyssey::anim::AnimationIr>,
+    pub moments: (f32, f32),
+    pub blend: f32,
+}
 
 /// Scene model indices posed by a staged cutscene's stunt clips this frame
 /// (`play_view::stage_stunts`), so `own_fx::pose` does not overwrite their
@@ -1952,7 +1968,7 @@ pub fn animate(
 ) {
     let seconds = clip_seconds(&time, &held, slow.as_deref());
     for (animator, unposed) in &mut animators {
-        animator.pose(seconds % animator.length(), &mut transforms);
+        animator.pose(animator.looped(seconds), &mut transforms);
         if let Some(mut unposed) = unposed {
             unposed.posed = true;
         }
@@ -1979,7 +1995,7 @@ pub fn first_pose(
         if let Some(animator) = animator
             && !unposed.posed
         {
-            animator.pose(seconds % animator.length(), &mut transforms);
+            animator.pose(animator.looped(seconds), &mut transforms);
         }
         commands.entity(entity).try_remove::<Unposed>();
     }
@@ -2009,6 +2025,16 @@ impl Animator {
     /// The clip's length, seconds.
     pub(crate) fn length(&self) -> f32 {
         self.unbound.clip.length
+    }
+
+    /// Where a loop of the clip is `seconds` after it began. A clip of length
+    /// 0 is one still pose, such as Darth Malak's own `dead` or a rancor's
+    /// `paralyzed`, and is always at its start.
+    pub(crate) fn looped(&self, seconds: f32) -> f32 {
+        match self.length() {
+            length if length > 0.0 => seconds % length,
+            _ => 0.0,
+        }
     }
 
     /// Whether the clip poses node `node`.
@@ -2352,7 +2378,7 @@ pub fn room_at(rooms: &[RoomView], x: f32, y: f32) -> Option<usize> {
 /// and falling back to the highest floor at or below `at.z + 0.5` for high
 /// cameras (pulled-back orbits, tall rooms, cutscene cameras), so multi-story
 /// areas (e.g. `101per`, overlapping decks) never pick an upper floor overhead.
-pub(crate) fn room_at_z(rooms: &[RoomView], at: Vec3) -> Option<usize> {
+pub fn room_at_z(rooms: &[RoomView], at: Vec3) -> Option<usize> {
     floor_at_z(rooms, at).map(|(index, _)| index)
 }
 

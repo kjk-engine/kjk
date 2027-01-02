@@ -21,7 +21,7 @@ use super::{
     MOST_NESTED, Out, Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first,
     nth_nearest, perception, resref, tagged, twice_average,
 };
-use crate::combat::effects::{ALL_SAVES, Lasting, Modifies, POISON_ID, state};
+use crate::combat::effects::{ALL_SAVES, Lasting, Modifies, POISON_ID, Subtype, state};
 use crate::combat::sheet::{Feats, Powers, flags};
 use crate::inventory;
 use crate::module::{Global, ModuleData, ObjectKind};
@@ -697,6 +697,9 @@ pub(super) fn surrender(
 /// regeneration's hit points and interval; a state's number and cutscene
 /// flag; a visual's row). A link matches nothing.
 fn exact_match(effect: &Effect, lasting: &Lasting) -> bool {
+    if let Effect::Marked(_, effect) = effect {
+        return exact_match(effect, lasting);
+    }
     let numbers = (lasting.modifies, lasting.of, lasting.amount);
     match *effect {
         // A faction modifier's slot keeps the faction it replaced in `of`.
@@ -1507,15 +1510,15 @@ impl Engine<'_> {
             until => until,
         };
         for (carried, until) in [(carried, ends(until)), (kept, ends(Some(u64::MAX)))] {
-            self.carry(carried, (target, at), by, until);
+            self.carry((carried, effect.subtype()), (target, at), by, until);
         }
     }
 
     /// `carried` (an effect's parts the sim carries out) applied on
-    /// `target` by `by` until `until` (`apply_effect`).
+    /// `target` by `by` until `until`, of `subtype` (`apply_effect`).
     fn carry(
         &mut self,
-        mut carried: Vec<Effect>,
+        (mut carried, subtype): (Vec<Effect>, Subtype),
         (target, at): (ObjectId, Option<[f32; 3]>),
         by: ObjectId,
         until: Option<u64>,
@@ -1552,7 +1555,8 @@ impl Engine<'_> {
         let effect = match carried.len() {
             1 => carried.remove(0),
             _ => Effect::Linked(carried),
-        };
+        }
+        .marked(subtype);
         let Some(id) = self.state.next_effect.take() else {
             return;
         };
@@ -1608,7 +1612,7 @@ impl Engine<'_> {
 
     /// The lasting effect a value names (`GetFirstEffect`'s), if on.
     fn slot(&self, args: &[Value], at: usize) -> Option<(ObjectId, Lasting)> {
-        let Some(Effect::Slot { owner, id }) = self.effect_arg(args, at) else {
+        let Some(Effect::Slot { owner, id, part }) = self.effect_arg(args, at) else {
             return None;
         };
         let character = self.character(owner)?;
@@ -1625,6 +1629,7 @@ impl Engine<'_> {
                     id,
                     at: 0,
                     third: 0,
+                    subtype: Default::default(),
                 };
                 (owner, poison)
             });
@@ -1633,8 +1638,27 @@ impl Engine<'_> {
             .lasting
             .into_iter()
             .flatten()
-            .find(|l| l.id == id)?;
+            .filter(|l| l.id == id)
+            .nth(usize::from(part))?;
         Some((owner, lasting))
+    }
+
+    /// The effect at `at` in the walk over `owner`'s effects. Linked effects
+    /// have one id, so its place among those before it with that id tells
+    /// which of them it is.
+    fn walked_effect(&mut self, owner: ObjectId, at: usize) -> Value {
+        let walked = self
+            .iterators
+            .get(&(owner.0, walk::EFFECTS))
+            .and_then(|(ids, _)| {
+                let id = *ids.get(at)?;
+                let part = ids[..at].iter().filter(|other| **other == id).count();
+                Some((id.0, part as u8))
+            });
+        match walked {
+            Some((id, part)) => self.effect_value(Effect::Slot { owner, id, part }),
+            None => Value::Effect(Handle(0)),
+        }
     }
 
     /// Whether `thing` is of a type in `filter` (`OBJECT_TYPE_*` bits; a
@@ -1689,6 +1713,44 @@ impl Engine<'_> {
             20 => 2,
             _ => i32::from(d20 + bonus >= defence),
         }
+    }
+
+    /// Lets a `GetNextObjectInShape` of `caller` go on from its
+    /// `GetFirstObjectInArea`, when it has begun no shape since. KOTOR keeps
+    /// one place in the area's list of objects for the two routines, so the
+    /// search takes up the things in its own shape after the last one that the
+    /// area gave. TSL's repaired protocol droids blow up with such a loop: it
+    /// begins with the area and goes on with a sphere round the droid.
+    fn shape_from_area(&mut self, args: &[Value], caller: ObjectId) {
+        if self.iterators.contains_key(&(caller.0, walk::SHAPE)) {
+            return;
+        }
+        let last = (self.iterators.get(&(caller.0, walk::AREA)))
+            .and_then(|(objects, at)| objects.get(at.checked_sub(1)?).copied())
+            .and_then(|id| self.view.thing(id));
+        let Some(last) = last else {
+            return;
+        };
+        let (shape, filter) = (self.shape(args, caller), int(args, 4));
+        let things = (self.view.things.iter())
+            .filter(|t| !t.away && self.of_type(t, filter))
+            .filter(|t| super::shapes::x_order(last, t).is_lt());
+        let rest = shape.of(things);
+        self.iterators.insert((caller.0, walk::SHAPE), (rest, 0));
+    }
+
+    /// The shape that `args` of `GetFirstObjectInShape` or
+    /// `GetNextObjectInShape` name.
+    fn shape(&self, args: &[Value], caller: ObjectId) -> Shape<'_> {
+        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
+        Shape::new(
+            self.library,
+            int(args, 0),
+            float(args, 1),
+            at,
+            (self.position(caller).unwrap_or(at), vector(args, 5)),
+            self.book,
+        )
     }
 
     /// The things within a `SHAPE_*` of `size` (metres) at `at`, nearest
@@ -3939,17 +4001,21 @@ impl Engine<'_> {
             ),
             GetFirstObjectInArea | GetFirstInPersistentObject | GetFirstObjectInShape => {
                 let (kind, objects) = match bound {
-                    // The area's objects of the type, but the dead for good
+                    // The area's objects of the type in the order both games
+                    // keep them, by X coordinate, but the dead for good
                     // [verify in the exe]: TSL's battle of Khoonda ends when
                     // a mercenary's death script, counting the area's
                     // hostile creatures, finds none (`k_battle_death`), its
                     // own dying body among them otherwise.
                     GetFirstObjectInArea => {
                         let filter = int(args, 1);
-                        let all = view.things.iter().filter(|t| {
+                        let all = super::shapes::along_x(view.things.iter().filter(|t| {
                             self.of_type(t, filter) && !(t.character.is_some() && t.dead_for_good())
-                        });
-                        (walk::AREA, all.map(|t| t.id).collect())
+                        }));
+                        // This walk is the caller's place in the area from
+                        // here on (`shape_from_area`).
+                        self.iterators.remove(&(caller.0, walk::SHAPE));
+                        (walk::AREA, all)
                     }
                     // An encounter's: the area's objects of the type over
                     // its outline (`GetInActivateArea`).
@@ -4001,19 +4067,10 @@ impl Engine<'_> {
                         .spell
                         .is_some_and(|cast| cast.delivery == CastDelivery::Script) =>
                     {
-                        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
                         let filter = int(args, 4);
-                        let shape = Shape::new(
-                            self.library,
-                            int(args, 0),
-                            float(args, 1),
-                            at,
-                            (self.position(caller).unwrap_or(at), vector(args, 5)),
-                            self.book,
-                        );
                         let things =
                             (view.things.iter()).filter(|t| !t.away && self.of_type(t, filter));
-                        (walk::SHAPE, shape.of(things))
+                        (walk::SHAPE, self.shape(args, caller).of(things))
                     }
                     _ => {
                         let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
@@ -4033,7 +4090,10 @@ impl Engine<'_> {
             }
             GetNextObjectInArea => self.next(caller, walk::AREA),
             GetNextInPersistentObject => self.next(caller, walk::PERSISTENT),
-            GetNextObjectInShape => self.next(caller, walk::SHAPE),
+            GetNextObjectInShape => {
+                self.shape_from_area(args, caller);
+                self.next(caller, walk::SHAPE)
+            }
             GetNearestObject => {
                 let (filter, target) = (int(args, 0), object(args, 1));
                 let Some(from) = self.position(target) else {
@@ -4328,20 +4388,29 @@ impl Engine<'_> {
             EffectForceResistanceDecrease => {
                 self.modifier(Modifies::ForceResistance, -int(args, 0), 0)
             }
-            // An effect's subtype and its restriction to an alignment or a
-            // race are not kept: the effect itself, as it was given.
-            MagicalEffect
-            | SupernaturalEffect
-            | ExtraordinaryEffect
-            | VersusAlignmentEffect
-            | VersusRacialTypeEffect => args
+            MagicalEffect | SupernaturalEffect | ExtraordinaryEffect => {
+                let subtype = match bound {
+                    SupernaturalEffect => Subtype::Supernatural,
+                    ExtraordinaryEffect => Subtype::Extraordinary,
+                    _ => Subtype::Magical,
+                };
+                match self.effect_arg(args, 0) {
+                    Some(effect) => self.effect_value(effect.marked(subtype)),
+                    None => Value::empty(script_ncs::Type::Effect),
+                }
+            }
+            // An effect's restriction to an alignment or a race is not kept:
+            // the effect itself, as it was given.
+            VersusAlignmentEffect | VersusRacialTypeEffect => args
                 .first()
                 .cloned()
                 .unwrap_or(Value::empty(script_ncs::Type::Effect)),
-            // Every effect here is magical (no effect keeps a subtype).
-            GetEffectSubType => Value::Int(match self.slot(args, 0) {
-                Some(_) => self.library.constant("SUBTYPE_MAGICAL").unwrap_or(8),
-                None => 0,
+            // An effect that is not on anyone yet answers too, as both
+            // executables read it off the effect itself.
+            GetEffectSubType => Value::Int(match (self.slot(args, 0), self.effect_arg(args, 0)) {
+                (Some((_, lasting)), _) => lasting.subtype as i32,
+                (None, None | Some(Effect::Slot { .. })) => 0,
+                (None, Some(effect)) => effect.subtype() as i32,
             }),
             // A lasting effect runs for its time or until removed.
             GetEffectDurationType => Value::Int(match self.slot(args, 0) {
@@ -4429,21 +4498,17 @@ impl Engine<'_> {
                             .collect()
                     })
                     .unwrap_or_else(Vec::new);
-                match self.first(owner, walk::EFFECTS, slots) {
-                    Value::Object(id) if id != ObjectId::INVALID => {
-                        self.effect_value(Effect::Slot { owner, id: id.0 })
-                    }
-                    _ => Value::Effect(Handle(0)),
-                }
+                self.first(owner, walk::EFFECTS, slots);
+                self.walked_effect(owner, 0)
             }
             GetNextEffect => {
                 let owner = object(args, 0);
-                match self.next(owner, walk::EFFECTS) {
-                    Value::Object(id) if id != ObjectId::INVALID => {
-                        self.effect_value(Effect::Slot { owner, id: id.0 })
-                    }
-                    _ => Value::Effect(Handle(0)),
-                }
+                let at = self
+                    .iterators
+                    .get(&(owner.0, walk::EFFECTS))
+                    .map_or(0, |(_, at)| *at);
+                self.next(owner, walk::EFFECTS);
+                self.walked_effect(owner, at)
             }
             GetIsEffectValid => truth(match self.effect_arg(args, 0) {
                 Some(Effect::Slot { .. }) => self.slot(args, 0).is_some(),
@@ -4734,7 +4799,8 @@ impl Engine<'_> {
                 {
                     let until = now + crate::combat::force::ja::EARS_MS;
                     let target = (object(args, 0), None);
-                    self.carry(vec![Effect::Hold(Hold::Ears)], target, caster, Some(until));
+                    let ears = vec![Effect::Hold(Hold::Ears)];
+                    self.carry((ears, Subtype::Magical), target, caster, Some(until));
                 }
                 truth(saved)
             }

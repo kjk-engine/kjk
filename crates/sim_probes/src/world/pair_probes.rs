@@ -29,6 +29,7 @@
 //! - a pair's trigger state, mid-burst, comes back whole from a snapshot.
 
 use super::{Fighting, Id, PlayerSheet, SimWorld};
+use crate::action::Action;
 use crate::combat::sheet::feats;
 use crate::combat::specials::ShootingWire as _;
 use crate::combat::{Fighter, Sheet, passive};
@@ -103,44 +104,53 @@ impl Range {
     /// `ms` of steps with `command`, the bolts the player fires kept.
     fn run(&mut self, ms: u32, command: Command) {
         for _ in 0..ms / MSEC {
-            self.tick += 1;
-            let mut input = TickInput::default();
-            input.insert(Seat(0), command);
-            let snapshot = crate::step(
-                &mut self.world,
-                self.tick,
-                &input,
-                MSEC,
-                StepReason::Authority,
-            );
-            let Some(me) = snapshot.own(Seat(0)) else {
-                continue;
-            };
-            let Some(ps) = me.player else { continue };
-            let (_, right, _) = math::angle_vectors(ps.view);
-            let eye = crate::combat::mind::eye(&ps);
-            let torso = |part: crate::motion::Part| (part.anim, part.flip);
-            let shown = self
-                .last
-                .as_ref()
-                .and_then(|last| last.own(Seat(0)))
-                .and_then(|was| was.player)
-                .is_none_or(|was| torso(was.torso) != torso(ps.torso));
-            for missile in snapshot.entities.iter().filter_map(|e| e.missile) {
-                if missile.owner == me.id && missile.from_ms == snapshot.time_ms {
-                    self.fired.push(Fired {
-                        ms: snapshot.time_ms,
-                        side: math::dot(math::sub(missile.base, eye), right),
-                        attack: missile.weapon.attack_bonus,
-                        cadence: missile.cadence_ms,
-                        damage: missile.weapon.damage_bonus,
-                        power: missile.power,
-                        shown,
-                    });
-                }
-            }
-            self.last = Some(snapshot);
+            self.step(command, None);
         }
+    }
+
+    /// One step with `command` and the key press `action`, the bolts the
+    /// player fires kept.
+    fn step(&mut self, command: Command, action: Option<Action>) {
+        self.tick += 1;
+        let mut input = TickInput::default();
+        input.insert(Seat(0), command);
+        if let Some(action) = action {
+            input.act(Seat(0), action);
+        }
+        let snapshot = crate::step(
+            &mut self.world,
+            self.tick,
+            &input,
+            MSEC,
+            StepReason::Authority,
+        );
+        let Some(me) = snapshot.own(Seat(0)) else {
+            return;
+        };
+        let Some(ps) = me.player else { return };
+        let (_, right, _) = math::angle_vectors(ps.view);
+        let eye = crate::combat::mind::eye(&ps);
+        let torso = |part: crate::motion::Part| (part.anim, part.flip);
+        let shown = self
+            .last
+            .as_ref()
+            .and_then(|last| last.own(Seat(0)))
+            .and_then(|was| was.player)
+            .is_none_or(|was| torso(was.torso) != torso(ps.torso));
+        for missile in snapshot.entities.iter().filter_map(|e| e.missile) {
+            if missile.owner == me.id && missile.from_ms == snapshot.time_ms {
+                self.fired.push(Fired {
+                    ms: snapshot.time_ms,
+                    side: math::dot(math::sub(missile.base, eye), right),
+                    attack: missile.weapon.attack_bonus,
+                    cadence: missile.cadence_ms,
+                    damage: missile.weapon.damage_bonus,
+                    power: missile.power,
+                    shown,
+                });
+            }
+        }
+        self.last = Some(snapshot);
     }
 
     /// The player's second bar now (hundredths).
@@ -203,7 +213,7 @@ fn gaps(fired: &[Fired]) -> Vec<u64> {
 
 pub fn probes() -> Checks {
     type Case = fn() -> Result<String, String>;
-    let cases: [(&'static str, Case); 20] = [
+    let cases: [(&'static str, Case); 21] = [
         ("pair_hands_alternate", alternate),
         ("pair_hands_to_hit", to_hit),
         ("pair_two_weapon_ranks", ranks),
@@ -227,6 +237,7 @@ pub fn probes() -> Checks {
             "pair_offhand_keeps_attack_torso",
             offhand_keeps_attack_torso,
         ),
+        ("force_power_ends_in_ready_pose", power_ends_in_ready),
     ];
     cases.into_iter().map(|(name, run)| (name, run())).collect()
 }
@@ -907,4 +918,50 @@ fn offhand_keeps_attack_torso() -> Result<String, String> {
         off_ticks > 0 && kept_attack == off_ticks,
         format!("off_ticks={off_ticks} kept_attack={kept_attack}"),
     )
+}
+
+/// A Force Push made with guns drawn by the draw key ends in the guns' ready
+/// pose. Raising any gun also starts the left gun's shot timer
+/// (`Shooting::off_ms`). If nothing counted that timer down for a single gun,
+/// the push's pose stayed on the arms until the character did something else.
+fn power_ends_in_ready() -> Result<String, String> {
+    use crate::combat::force::Gesture;
+    use crate::motion::Anim;
+    /// Longer than the guns' raise, and longer than the push's hand.
+    const SETTLE_MS: u32 = 2000;
+    let mut rows = Vec::new();
+    let mut failed = false;
+    for (name, both, broken) in [
+        ("one pistol", false, false),
+        ("two pistols", true, false),
+        ("two pistols, then one", true, true),
+    ] {
+        let mut sheet = pair();
+        if !both {
+            sheet.weapons[1] = None;
+        }
+        let mut range = Range::new(sheet)?;
+        range.run(200, idle());
+        range.step(idle(), Some(Action::Holster));
+        if broken {
+            range.fighter(|_, sheet| sheet.weapons[1] = None);
+        }
+        range.run(SETTLE_MS, idle());
+        let torso = |range: &Range| {
+            let me = range.last.as_ref()?.own(Seat(0))?;
+            Some(me.player?.torso.anim)
+        };
+        let drawn = torso(&range);
+        // The push's hand, held out as `world::powers` does for its cast.
+        let until = range.tick * u64::from(MSEC) + rules::DEFAULTS.force.push.push_hand_ms;
+        range.fighter(|fighter, _| fighter.force.hand = Some((Gesture::Push, until)));
+        range.run(2 * MSEC, idle());
+        let pushed = torso(&range);
+        range.run(SETTLE_MS, idle());
+        let after = torso(&range);
+        let ready = Some(Anim::TORSO_WEAPONREADY2);
+        failed |= drawn != ready || pushed != Some(Anim::BOTH_FORCEPUSH) || after != ready;
+        rows.push(format!("{name}: {drawn:?}, {pushed:?}, {after:?}"));
+    }
+    check(!failed, rows.join("; "))
 }

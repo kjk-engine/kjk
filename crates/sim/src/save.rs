@@ -329,7 +329,15 @@ const MAGIC: &[u8; 4] = b"KJKV";
 /// loaded begins without either of them, because only its host knows its
 /// clients. Old saves: no released build saved a universe with several cells,
 /// so every older save is a save of one cell and has neither..
-pub const VERSION: u32 = 114 + crate::pending::SAVE;
+/// 115: a waiting event keeps which deferred code runs before it
+/// (`Pending::after`). Old saves: old saves read `after = 0`, so an event that
+/// waits in one runs before the deferred code, as it did before..
+/// 116: a script's effect value keeps its subtype (`Effect::Marked`), and one
+/// that names an effect on a character keeps which of the linked effects it is
+/// (`Effect::Slot::part`). Old saves: old saves have no marked effect values,
+/// and read `part = 0`, the first of the linked effects, as scripts did
+/// before..
+pub const VERSION: u32 = 116 + crate::pending::SAVE;
 /// The version this build writes, for a save's meta to name.
 pub const FORMAT: u32 = VERSION;
 

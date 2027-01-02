@@ -350,9 +350,15 @@ summary = """
 Bonuses or penalties from the same source do not stack (only the strongest
 applies); effects from different sources stack. Movement speed effects
 cannot drop you below {force_effects.lasting.speed_least} or raise you
-above {force_effects.lasting.speed_most} of normal speed.
+above {force_effects.lasting.speed_most} of normal speed. Effects add at most
+{force_effects.lasting.attacks_most:bare} extra attacks per round in all.
 """
-detail = "The movement bonus from a speed power's own script does not stack with the speed bonus the power grants while active."
+detail = """
+The movement bonus from a speed power's own script does not stack with the
+speed bonus the power grants while active. Force Enlightenment casts a speed
+power, so in combat its movement bonus is the same as Force Speed's and does
+not stack with it.
+"""
 applies = ["kind:force"]
 
 [lasting.speed_least]
@@ -372,6 +378,14 @@ range = [100, 1000]
 summary = "Movement speed effects cannot raise a character above {force_effects.lasting.speed_most} of normal speed."
 source = "ours"
 see = "sim::world::powers::Cast::upkeep"
+
+[lasting.attacks_most]
+name = "Most Extra Attacks from Effects"
+value = 2
+range = [0, 10]
+summary = "Force powers and other effects add at most {force_effects.lasting.attacks_most:bare} extra attacks per round in all."
+source = "both games' executables (the on-hand attacks of a combat round)"
+see = "sim::combat::effects::extra_attacks"
 
 [haste]
 title = "Haste"

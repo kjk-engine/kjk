@@ -1,8 +1,0 @@
-# KOTOR 2's scripted first moments of an area, and who turns in a conversation.
-sim = "a creature's first heartbeat runs right after its spawn script, a signalled event waits behind the code assigned before it, `PlayAnimation` clears its caller's actions, KOTOR 2's areas hear each placed creature enter, and `NotReorienting` no longer stops a speaker from turning."
-
-[formats]
-save = "a waiting event keeps which deferred code runs before it (`Pending::after`)."
-
-[migrations]
-save = "old saves read `after = 0`, so an event that waits in one runs before the deferred code, as it did before."

@@ -1507,6 +1507,54 @@ pub(super) fn move_actors(
                 pass_through: false,
             })
         });
+        // A body off the ground (one stuck in the level never finds it), or
+        // carried last step, may be stuck in geometry that KOTOR's walker
+        // never meets (`step_stuck_actor`).
+        let walked_out = stepped
+            .is_none()
+            .then(|| {
+                let may_be_stuck = player.0.ground.is_none()
+                    || player.0.flags & motion::motion_flags::CARRIED != 0;
+                if !may_be_stuck
+                    || floorless
+                    || active_link.is_some()
+                    || ground_nav_arc.is_some()
+                    || force_leaps.0.contains_key(&id.0.0)
+                    || !arms.fighter.alive()
+                    || level.0.nav().is_none()
+                {
+                    return None;
+                }
+                let no_way = level.0.with(states.as_deref(), |world| {
+                    let nav = level.0.nav().map(|nav| &**nav);
+                    tucked(world, nav, player.0.origin, player.0.maxs_z)
+                        && motion::stuck(&player.0, world, &level.0.anims, rulebook)
+                });
+                if !no_way {
+                    return None;
+                }
+                let held = arms.fighter.force.stunned(clock.time_ms)
+                    || arms.fighter.saber.floored()
+                    || arms.fighter.grapple.is_some();
+                let command = if held { Command::default() } else { command };
+                let doors = |index: u32| object_state(index);
+                Some(super::ground_nav::step_stuck_actor(
+                    &level.0,
+                    &player.0,
+                    arms.fighter,
+                    &command,
+                    rates(),
+                    (clock.msec, clock.time_ms),
+                    &walk::Walled {
+                        doors: &doors,
+                        walled: &made_faces.0,
+                    },
+                    rulebook,
+                ))
+            })
+            .flatten();
+        let stuck = walked_out.is_some();
+        let stepped = stepped.or(walked_out);
         // Finding 17: because `active_link.is_some()` forces `kotor = None`
         // above, gating on `kotor.is_none() && stepped.is_none()` keeps
         // scripted movers crossing a link in `JaDefault` at their true
@@ -1582,8 +1630,9 @@ pub(super) fn move_actors(
         // A Force Leap, a walker's step and a mod's nav move turn the body
         // only. The step below may turn the heading with the body (`face`),
         // so the heading's offset is put back after it. A body that a mod
-        // moves takes its player's own look as well, not its mind's.
-        let heading = (modes.ground_nav() && plays).then(|| {
+        // moves takes its player's own look as well, not its mind's. A
+        // stuck body that walks out keeps its player's heading too.
+        let heading = ((modes.ground_nav() || stuck) && plays).then(|| {
             let look = keyed
                 .and_then(|seat| inputs.0.get(seat))
                 .map(|command| command.angles);
@@ -1973,8 +2022,12 @@ pub(super) fn move_actors(
         // A body its walk carries on plays its walk or run: KOTOR's movement
         // replaces what a script or a line played on it, as reone's creature
         // takes its move clip and plays no other while it moves. A death's
-        // clip and a scene's blow play on.
+        // clip and a scene's blow play on. A body that only slides to a stop,
+        // or that something pushes, does not walk: Darth Malak kneels while
+        // his last run still carries him on.
+        let walks = routed || command.forward != 0 || command.right != 0;
         if fighting.0.alive()
+            && walks
             && math::flat_distance(before, player.0.origin) > WALKED
             && fighting.0.acting.is_some_and(|acting| {
                 acting.playing(clock.time_ms)

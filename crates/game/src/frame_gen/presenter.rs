@@ -10,7 +10,9 @@
 //! - optional `KJK_FG_DUMP_DIR` PNG capture for visual QA.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+#[cfg(any(windows, target_os = "linux"))]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -270,6 +272,7 @@ struct FgPresenterInner {
     /// 256-byte scratch buffer used by `pin_transfer_src` to guarantee
     /// `wgpu-core` transitions `slot.composed[k]` to `TRANSFER_SRC_OPTIMAL`
     /// before `Q_pres` reads it.
+    #[cfg(any(windows, target_os = "linux"))]
     layout_pin_buf: wgpu::Buffer,
     #[cfg(any(windows, target_os = "linux"))]
     gpu_timeline: Option<Arc<VkGpuTimeline>>,
@@ -352,6 +355,7 @@ impl FgPresenterInner {
 
         let stop = Arc::new(AtomicBool::new(false));
         let queue_submit_lock = Arc::new(Mutex::new(()));
+        #[cfg(any(windows, target_os = "linux"))]
         let layout_pin_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("fg_layout_pin_scratch"),
             size: u64::from(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT),
@@ -443,6 +447,7 @@ impl FgPresenterInner {
             next_slot: 0,
             last_submission: None,
             queue_submit_lock,
+            #[cfg(any(windows, target_os = "linux"))]
             layout_pin_buf,
             #[cfg(any(windows, target_os = "linux"))]
             gpu_timeline,
@@ -1371,6 +1376,7 @@ impl FgPresenterInner {
         }
 
         let latency_frame = crate::latency::render_frame();
+        #[cfg(any(windows, target_os = "linux"))]
         let slot_done_wait = self.slots[slot_idx].done_val;
         #[cfg(any(windows, target_os = "linux"))]
         let mut ready_sem: Option<(ash::vk::Semaphore, u64)> = None;

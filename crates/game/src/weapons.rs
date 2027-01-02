@@ -58,7 +58,12 @@
 //!   mod made it, its planes, core and glow with their own textures and
 //!   TXI blending, in place of JA's glow and core (`BladeSpec::meshes`). It
 //!   grows, reaches and trails as JA's would, its trail and its light in
-//!   the colour of the hilt's light. A crossguard hilt's side blades (its
+//!   the colour of the hilt's light. A mod can also give a blade a texture
+//!   that is not added to the picture (its TXI has no `blending additive`,
+//!   which every blade of both games has), as a blade with a black core
+//!   needs. Light cannot show black, so such a blade is drawn as its own
+//!   saber meshes and planes too (`BladeSpec::planes`, `blade_planes`).
+//!   A crossguard hilt's side blades (its
 //!   saber nodes that run across the hilt) are drawn too, each along its
 //!   own node, as long and as wide against the main blade as the model
 //!   has them, lit with the main blade; only the main blade cuts
@@ -84,8 +89,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use asset_ja::Bolt;
 use asset_odyssey::hooks;
-use asset_odyssey::model::{Matrix, MeshIr, ModelIr, Refusal};
-use asset_odyssey::texture::TextureIr;
+use asset_odyssey::model::{BladeShape, Matrix, MeshIr, ModelIr, Refusal};
+use asset_odyssey::texture::{TextureFacts, TextureIr};
 use bevy::prelude::*;
 use sim::combat::saber::throw::Flight;
 use sim::combat::saber::{Gun, Kit, blades};
@@ -270,12 +275,11 @@ impl Power {
             (Some(clip), _) => (change, clip, seconds),
             // Settled: a pose (length 0, the staff's `powered` and `off`)
             // or a loop.
-            (None, Some(clip)) if clip.length() <= 0.0 => (after, clip, 0.0),
             (None, Some(clip)) => {
                 let past = self.clips[change]
                     .as_ref()
                     .map_or(0.0, |clip| clip.length());
-                (after, clip, (seconds - past) % clip.length())
+                (after, clip, clip.looped(seconds - past))
             }
             // No clip to settle in: the change's last pose.
             (None, None) => match &self.clips[change] {
@@ -981,6 +985,7 @@ impl JaHilt {
                 origin,
                 dir,
                 guard: 0.0,
+                planes: moved(&spec.planes, (spec.origin, spec.dir), (origin, dir)),
                 ..spec.clone()
             })
             .collect()
@@ -1318,6 +1323,83 @@ fn texture_colour(texture: &TextureIr) -> Option<[f32; 3]> {
     (most > 0.0).then(|| sum.map(|total| (total / most) as f32))
 }
 
+/// The planes that a blade is drawn with in place of JA's glow and core,
+/// from its own (`BladeSpec::planes`) and the facts of their textures.
+///
+/// Both games add every blade texture of theirs to the picture (its TXI says
+/// `blending additive`), and JA's blade stands in for those. A mod's texture
+/// without that word covers what is behind it by its alpha. That is how the
+/// games show a black core, because added light cannot darken anything. When
+/// one of a blade's textures is such a one, the blade is all of its planes,
+/// those that add light first, so that a dark core covers its own halo.
+/// Otherwise there are none. A texture without alpha would show as a solid
+/// rectangle, so it does not count.
+pub fn blade_planes<'a, 'f>(
+    planes: &'a [MeshIr],
+    facts: impl Fn(&str) -> Option<&'f TextureFacts>,
+) -> Vec<(&'a MeshIr, bool)> {
+    let mut drawn: Vec<(&MeshIr, bool)> = (planes.iter())
+        .filter_map(|plane| {
+            let facts = facts(plane.texture.as_deref()?)?;
+            let covers = !facts.adds_light();
+            (!covers || facts.alpha).then_some((plane, covers))
+        })
+        .collect();
+    if !drawn.iter().any(|&(_, covers)| covers) {
+        return Vec::new();
+    }
+    drawn.sort_by_key(|&(_, covers)| covers);
+    drawn
+}
+
+/// How far `planes` reach from `origin` along `dir`, in metres.
+pub fn planes_reach(planes: &[(&MeshIr, bool)], origin: Vec3, dir: Vec3) -> f32 {
+    (planes.iter())
+        .flat_map(|(plane, _)| &plane.positions)
+        .map(|&p| (Vec3::from_array(p) - origin).dot(dir))
+        .fold(0.0, f32::max)
+}
+
+/// The mean colour of what a texture covers, each texel weighted by its
+/// alpha. It is the light of a blade that covers what is behind it, so a
+/// black blade gives none (`blade_planes`).
+pub fn covering_colour(texture: &TextureIr) -> [f32; 3] {
+    let decoded = texture.decoded();
+    let mut sum = [0.0f64; 4];
+    for texel in decoded
+        .mips
+        .iter()
+        .take(1)
+        .flat_map(|m| m.as_chunks::<4>().0)
+    {
+        let alpha = f64::from(texel[3]);
+        for (total, &channel) in sum.iter_mut().zip(&texel[..3]) {
+            *total += f64::from(channel) * alpha;
+        }
+        sum[3] += alpha * 255.0;
+    }
+    [0, 1, 2].map(|c| (sum[c] / sum[3].max(1.0)) as f32)
+}
+
+/// `meshes` of a blade that starts at the first of a line's `from`, along
+/// its second, moved to run from the start of `to` along it.
+fn moved(meshes: &[MeshIr], from: ([f32; 3], [f32; 3]), to: ([f32; 3], [f32; 3])) -> Vec<MeshIr> {
+    let turn = Quat::from_rotation_arc(Vec3::from_array(from.1), Vec3::from_array(to.1));
+    let place = |p: [f32; 3]| {
+        (Vec3::from_array(to.0) + turn * (Vec3::from_array(p) - Vec3::from_array(from.0)))
+            .to_array()
+    };
+    (meshes.iter())
+        .map(|mesh| MeshIr {
+            positions: mesh.positions.iter().map(|&p| place(p)).collect(),
+            normals: (mesh.normals.iter())
+                .map(|&n| (turn * Vec3::from_array(n)).to_array())
+                .collect(),
+            ..mesh.clone()
+        })
+        .collect()
+}
+
 /// How far past a main blade's raw `origin` (along `dir`, up to `limit`
 /// metres) the hilt's own metal geometry forms a closed 360-degree sleeve
 /// around the blade axis. Measuring perimeter triangle-edge coverage across
@@ -1475,6 +1557,21 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         .filter(|mesh| shipped && mesh.texture.is_some())
         .map(|mesh| in_model(&ir, mesh))
         .collect();
+    // The blade's planes as the games draw them (`BladeSpec::planes`): its
+    // saber meshes, and the planes of its textures that are no shipped mesh
+    // (`parts`), as the power clips grow them.
+    let shapes = ir.refusals.iter().filter_map(|(_, refusal)| match refusal {
+        Refusal::SaberBlade { shape, .. } => Some(&*shape.as_ref()?.0),
+        _ => None,
+    });
+    let grown = |mesh: &MeshIr| ir.folded.iter().any(|folded| folded.node == mesh.node);
+    let flat = (ir.folded.iter().filter(|_| !shipped))
+        .chain(ir.meshes.iter().filter(|mesh| !grown(mesh)))
+        .filter(|mesh| is_blade(mesh));
+    let own_planes: Vec<MeshIr> = (shapes.chain(flat))
+        .filter(|mesh| mesh.node < ir.nodes.len())
+        .map(|mesh| in_model(&ir, mesh))
+        .collect();
     let points = |mesh: &MeshIr| -> Vec<Vec3> {
         mesh.positions
             .iter()
@@ -1508,13 +1605,23 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
     // grow them too: some hilts rest with their planes shrunk to nothing.
     let boxes = ir.refusals.iter().filter_map(|(_, refusal)| {
         let Refusal::SaberBlade {
-            node, bounds: b, ..
+            node,
+            bounds: b,
+            shape,
+            ..
         } = refusal
         else {
             return None;
         };
         let node = *node;
         ir.nodes.get(node)?;
+        // Some tools write an empty box. The blade is then as long as its
+        // vertices say.
+        if *b == [0.0; 6]
+            && let Some(BladeShape(shape)) = shape
+        {
+            return Some((node, points(&in_model(&ir, shape))));
+        }
         let corners = (0..8).map(|c: usize| {
             let pick = |axis: usize| b[axis + 3 * ((c >> axis) & 1)];
             place(node, [pick(0), pick(1), pick(2)])
@@ -1662,6 +1769,10 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
         let origin = raw_origin + dir * advance;
         blades.push(BladeSpec {
             guard,
+            planes: (own_planes.iter())
+                .filter(|mesh| main(mesh.node, &points(mesh)))
+                .cloned()
+                .collect(),
             ..spec(origin, dir, raw_length, meshes, light(below))
         });
     }
@@ -1718,6 +1829,10 @@ pub fn kotor_blades(mut ir: ModelIr) -> Option<(ModelIr, Vec<BladeSpec>)> {
             length: share(span, main_span).map_or(side.length, |share| main.length * share),
             radius: main.radius * share(width, main_width).unwrap_or(1.0),
             follows: Some(follows),
+            planes: (own_planes.iter())
+                .filter(|mesh| nodes.contains(&mesh.node))
+                .cloned()
+                .collect(),
             ..side
         });
     }
@@ -1819,6 +1934,7 @@ pub fn arm(
                         trail_only: true,
                         trail_color,
                         meshes: Vec::new(),
+                        planes: Vec::new(),
                         reach: 0.0,
                         ..spec
                     });
@@ -3582,6 +3698,168 @@ fn shipped_decal_core() -> Result<String, String> {
     sim::probe::check(
         part.self_illum == [0.0; 3] && decal == [1.0; 3] && plain == [0.0; 3],
         format!("decal {decal:?}, not a decal {plain:?}"),
+    )
+}
+
+/// Lightsabers of mods whose blades have a texture that is not added to the
+/// picture (`blade_planes`).
+#[cfg(feature = "probes")]
+pub fn modded_blade_probes() -> sim::probe::Checks {
+    vec![
+        ("a dark core is drawn as its planes", dark_core_planes()),
+        ("a dark blade casts no light", dark_blade_colour()),
+        (
+            "the games' blades keep their look",
+            stock_blades_keep_look(),
+        ),
+    ]
+}
+
+/// A made-up saber mesh of `texture` whose vertices reach 0.9 up from its
+/// node, with an empty box, as some tools write it.
+#[cfg(feature = "probes")]
+fn probe_shape(texture: &str) -> fmt_odyssey::mdl::Mesh {
+    let positions = vec![[0.0; 3], [0.0, 0.0, 0.9], [0.03, 0.0, 0.9]];
+    fmt_odyssey::mdl::Mesh {
+        bounds: [0.0; 6],
+        normals: vec![[0.0, -1.0, 0.0]; positions.len()],
+        uv1: vec![[0.0; 2]; positions.len()],
+        faces: vec![fmt_odyssey::mdl::Face {
+            normal: [0.0, -1.0, 0.0],
+            distance: 0.0,
+            material: 0,
+            adjacent: [u16::MAX; 3],
+            vertices: [0, 1, 2],
+        }],
+        indices: vec![0, 1, 2],
+        positions,
+        ..probe_mesh(texture, true)
+    }
+}
+
+/// A made-up hilt with a core and a halo in one place, the core first in the
+/// file. When the core's texture covers what is behind it, the blade is
+/// drawn as both planes, the halo first. This is so for each way a TXI can
+/// say it. When both textures add light, or the core's has no alpha, the
+/// blade stays JA's. The blade is as long as its vertices, because its box is
+/// empty.
+#[cfg(feature = "probes")]
+fn dark_core_planes() -> Result<String, String> {
+    use asset_odyssey::texture::Blending;
+    let mut root = probe_node("w_lghtsbr_probe", [0.0; 3], None);
+    for texture in ["probe_core", "probe_halo"] {
+        let shape = Some(probe_shape(texture));
+        (root.children).push(probe_node(texture, [0.0, 0.0, 0.1], shape));
+    }
+    let ir = ModelIr::from_model(&probe_model(root));
+    let (_, blades) = kotor_blades(ir).ok_or("no blades")?;
+    let [blade] = blades.as_slice() else {
+        return Err(format!("{} blades, wanted 1", blades.len()));
+    };
+    let facts = |blending, odd: Option<&str>, alpha| TextureFacts {
+        blending,
+        odd_blending: odd.map(str::to_string),
+        alpha,
+        ..TextureFacts::default()
+    };
+    let halo = facts(Blending::Additive, None, true);
+    let both: &[&str] = &["probe_halo", "probe_core"];
+    let cases = [
+        (facts(Blending::PunchThrough, None, true), both),
+        (facts(Blending::Default, None, true), both),
+        (facts(Blending::Default, Some("lighten"), true), both),
+        (facts(Blending::Default, None, false), &[]),
+        (facts(Blending::Additive, None, true), &[]),
+        (facts(Blending::Default, Some("Additive"), true), &[]),
+    ];
+    let mut wrong = Vec::new();
+    let (origin, dir) = (Vec3::from_array(blade.origin), Vec3::from_array(blade.dir));
+    for (core, want) in &cases {
+        let planes = blade_planes(&blade.planes, |name| match name {
+            "probe_core" => Some(core),
+            _ => Some(&halo),
+        });
+        let names: Vec<&str> = (planes.iter())
+            .filter_map(|(plane, _)| plane.texture.as_deref())
+            .collect();
+        let reach = planes_reach(&planes, origin, dir);
+        if names != *want || !want.is_empty() && (reach - 0.9).abs() > 1e-4 {
+            wrong.push(format!("{core:?}: {names:?}, reach {reach}"));
+        }
+    }
+    let length = blade.length * asset_ja::UNIT;
+    sim::probe::check(
+        wrong.is_empty() && (length - 0.9).abs() < 1e-4,
+        format!("length {length}, wrong {wrong:?}"),
+    )
+}
+
+/// The light of a blade with a covering texture (`covering_colour`): a black
+/// core with clear texels beside it casts none, whatever colour the clear
+/// texels have. A green core casts green.
+#[cfg(feature = "probes")]
+fn dark_blade_colour() -> Result<String, String> {
+    let colour = |core: [u8; 4]| {
+        covering_colour(&TextureIr {
+            width: 2,
+            height: 1,
+            encoding: asset_odyssey::texture::Encoding::Rgba8,
+            mips: vec![[core, [255, 255, 255, 0]].concat()],
+            cube: false,
+            frames: 1,
+            facts: TextureFacts::default(),
+            faces: Vec::new(),
+            frame_mips: Vec::new(),
+        })
+    };
+    let (black, green) = (colour([0, 0, 0, 255]), colour([0, 255, 0, 255]));
+    sim::probe::check(
+        black == [0.0; 3] && green == [0.0, 1.0, 0.0],
+        format!("black {black:?}, green {green:?}"),
+    )
+}
+
+/// Every lightsaber hilt of the installed games. Each blade has planes of its
+/// own, and all their textures add light, so none is drawn in place of JA's
+/// blade.
+#[cfg(feature = "probes")]
+fn stock_blades_keep_look() -> Result<String, String> {
+    let (mut seen, mut wrong) = (0, Vec::new());
+    let discovery = crate::discover();
+    for game in [vfs::Game::Kotor1, vfs::Game::Kotor2] {
+        let Ok(install) = crate::installs::open(&discovery, game) else {
+            continue;
+        };
+        let resolver = &install.resolver(None)?;
+        let hilts = ["w_lghtsbr", "w_dblsbr", "w_shortsbr"]
+            .iter()
+            .flat_map(|kind| (1..=60).map(move |n| format!("{kind}_{n:03}")));
+        for name in hilts {
+            let Some((_, blades)) = viewer::model(resolver, &name)?.and_then(kotor_blades) else {
+                continue;
+            };
+            let mut facts = BTreeMap::new();
+            for plane in blades.iter().flat_map(|blade| &blade.planes) {
+                if let Some(texture) = plane.texture.as_deref()
+                    && let Some(loaded) = viewer::texture(resolver, texture)
+                {
+                    facts.insert(texture.to_string(), loaded.facts);
+                }
+            }
+            seen += blades.len();
+            wrong.extend(
+                (blades.iter())
+                    .filter(|blade| {
+                        blade.planes.is_empty()
+                            || !blade_planes(&blade.planes, |name| facts.get(name)).is_empty()
+                    })
+                    .map(|blade| format!("{game:?} {name}: {} planes", blade.planes.len())),
+            );
+        }
+    }
+    sim::probe::check(
+        wrong.is_empty(),
+        format!("{seen} blades of the installed games, wrong {wrong:?}"),
     )
 }
 

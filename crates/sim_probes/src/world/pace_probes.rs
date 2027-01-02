@@ -464,6 +464,7 @@ fn speed_power(put: &mut impl FnMut(&'static str, bool, String)) {
                 id: 1,
                 at: now,
                 third: 0,
+                subtype: Default::default(),
             });
         }
     }

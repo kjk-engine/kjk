@@ -383,21 +383,121 @@ pub fn probes() -> sim::probe::Checks {
         tapped(false, true),
         tapped(false, false),
     ];
-    let ok = tap == [Asked::Toggle]
+    let keys_ok = tap == [Asked::Toggle]
         && hold == [Asked::Holster]
         && draw == [Asked::DrawLow]
         && draw_low == [Asked::DrawLow]
         && quick == [Asked::Toggle]
         && taps == [(false, true), (false, true), (true, false)];
-    vec![(
+    let keys = (
         "holster key",
         check(
-            ok,
+            keys_ok,
             format!(
                 "a tap {tap:?}; a hold of {HOLD_S} s {hold:?}; with the weapon away a tap \
                  {draw:?} and a hold {draw_low:?}; a press let go at once {quick:?}; a tap \
                  in the low ready, lowered by itself and up {taps:?}"
             ),
         ),
-    )]
+    );
+    vec![keys, ("holster key in a fight", in_a_fight())]
+}
+
+/// The key pressed by a player in a fight (`holster` run frame by frame on a
+/// character with a lightsaber out). The character counts as in combat the
+/// whole time, first by the 8 seconds after a blow and then by a target.
+/// - A tap puts the weapon in the low ready, and it stays there for a whole
+///   second of frames. The next tap takes it out, and it stays out.
+/// - Holding the key puts the weapon away with one `Action::Holster`.
+/// - With the weapon away, a press draws it with one `Action::Holster`, and
+///   the low ready stays on once the weapon is out.
+/// - An attack still ends the low ready.
+///
+/// The low ready had ended on every frame of a fight, so a tap lasted one
+/// frame. A player's lightsaber then neither turned off nor stayed off.
+#[cfg(feature = "probes")]
+fn in_a_fight() -> Result<String, String> {
+    use crate::pad::Actions;
+    use crate::settings::Action as Bound;
+    use sim::combat::Sheath;
+
+    /// A second of frames.
+    const FRAMES: u64 = 60;
+
+    let start = sim::SimWorld::new(sim::WorldConfig::one_seat(), sim::Level::arena())
+        .map_err(|why| format!("{why:?}"))?
+        .snapshot();
+    let me = start
+        .standing(sim::Seat(0))
+        .copied()
+        .ok_or("no player in the arena")?;
+    let foe = sim::SimId(start.entities.iter().map(|e| e.id.0).max().unwrap_or(0) + 1);
+
+    let run = |by_target: bool| -> Result<String, String> {
+        let mut app = App::new();
+        app.insert_resource(OwnSeat(sim::Seat(0)))
+            .insert_resource(CameraAim([0; 3], 0))
+            .init_resource::<Outgoing>()
+            .init_resource::<LowReady>()
+            .init_resource::<Time>()
+            .add_systems(Update, holster);
+        let mut now = 1000;
+        // One frame of play with `bound` pressed or held, and whether the
+        // player's command then holds the low ready.
+        let mut frame = |bound: Option<(Bound, bool)>, sheath: Sheath| -> bool {
+            now += 1000 / FRAMES;
+            let mut player = me;
+            if let Some(fighter) = player.fighter.as_mut() {
+                fighter.sheath = sheath;
+                fighter.combat_until = if by_target { 0 } else { now + 8000 };
+                fighter.target = by_target.then_some(foe);
+            }
+            let mut snapshot = start.clone();
+            snapshot.time_ms = now;
+            if let Some(own) = snapshot.entities.iter_mut().find(|e| e.id == me.id) {
+                *own = player;
+            }
+            let mut actions = Actions::default();
+            if let Some((action, pressed)) = bound {
+                actions.set_held(action, true);
+                if pressed {
+                    actions.set_pressed(action);
+                }
+            }
+            app.insert_resource(PresentedSnapshot(sim::Presented::new(snapshot), Vec::new()))
+                .insert_resource(actions);
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_millis(1000 / FRAMES));
+            app.update();
+            app.world().resource::<CameraAim>().1 & sim::holds::LOWERED != 0
+        };
+        // `bound` pressed and held for `held` frames, then let go for a
+        // second. How many frames of that second had the low ready.
+        let mut press = |bound: Bound, held: u64, before: Sheath, after: Sheath| -> u64 {
+            for at in 0..held {
+                frame(Some((bound, at == 0)), before);
+            }
+            (0..FRAMES).filter(|_| frame(None, after)).count() as u64
+        };
+        let (out, away) = (Sheath::Fight, Sheath::Holstered);
+        let lowered = press(Bound::Holster, 5, out, out);
+        let raised = press(Bound::Holster, 5, out, out);
+        let held = press(Bound::Holster, FRAMES, out, away);
+        let drawn = press(Bound::Holster, 5, away, Sheath::Drawn);
+        let attacked = press(Bound::Attack, 5, Sheath::Drawn, out);
+        let sent = &app.world().resource::<Outgoing>().0;
+        sim::probe::check(
+            (lowered, raised, held, drawn, attacked) == (FRAMES, 0, 0, FRAMES, 0)
+                && sent[..] == [Action::Holster, Action::Holster],
+            format!(
+                "of {FRAMES} frames, the low ready is on for {lowered} after a tap, {raised} \
+                 after the next, {held} after a hold, {drawn} after a draw and {attacked} \
+                 after an attack; asked {sent:?}"
+            ),
+        )
+    };
+    let blow = run(false).map_err(|why| format!("after a blow: {why}"))?;
+    let target = run(true).map_err(|why| format!("with a target: {why}"))?;
+    Ok(format!("after a blow: {blow}; with a target: {target}"))
 }

@@ -2098,6 +2098,7 @@ fn wasm_tactic_hook(data: &Bleed) -> Ran {
         id: 1,
         at: now,
         third: 0,
+        subtype: Default::default(),
     });
 
     let run = |world: sim::SimWorld| -> Result<(sim::SnapshotHash, bool), String> {

@@ -468,6 +468,7 @@ pub(crate) fn build_character_scene(
             entry: Some((char_state.at, [0.0, 1.0])),
             missing_models: Vec::new(),
             rooms: Vec::new(),
+            acoustics: Vec::new(),
             own_fx: Vec::new(),
             instances: 0,
             creatures: 0,

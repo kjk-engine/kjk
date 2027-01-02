@@ -227,19 +227,6 @@ fn shade(in: Varyings) -> Shaded {
     return Shaded(vec4<f32>(colour, 1.0), clip.z / clip.w);
 }
 
-@if(LEGACY_BLEND) {
-struct LegacyOut {
-    @location(0) accum: vec4<f32>,
-    @location(1) transmittance: vec4<f32>,
-    @builtin(frag_depth) depth: f32,
-}
-
-@fragment
-fn fragment(in: Varyings) -> LegacyOut {
-    let shaded = shade(in);
-    return LegacyOut(shaded.colour, shaded.colour, shaded.depth);
-}
-} @else {
 struct DepthOut {
     @location(0) colour: vec4<f32>,
     @builtin(frag_depth) depth: f32,
@@ -249,7 +236,6 @@ struct DepthOut {
 fn fragment(in: Varyings) -> DepthOut {
     let shaded = shade(in);
     return DepthOut(shaded.colour, shaded.depth);
-}
 }
 
 // The box is the unit cube scaled to the tube (`saber_capsule::placed`). Its

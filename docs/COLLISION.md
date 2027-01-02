@@ -33,6 +33,15 @@ JA's traces through KOTOR's levels, in the sim's space (KOTOR world, metres,
 - Rooms: every drawn triangle of the room models (LYT place, node rest
   transforms) and every walkmesh face (`.wok`, world space). A drawn
   triangle on a walkmesh face takes its material; the rest have 0.
+- A damaged model or walkmesh file. A triangle with a corner more than
+  100 km out, or with a corner that is no number, makes no brush
+  (`LevelBuilder::triangle`, `collision::plausible`). The furthest corner of
+  the games' own models is 10 km out. A room's or a placeable's mesh with
+  one such corner is left out whole (`skipped N: damaged mesh`), because its
+  other corners are as wrong. The room's walkmesh and the walls along its
+  edges still keep bodies in. Before this rule, 4 KB of wrong bytes in the
+  mesh file of one room of the Taris sewers made a solid that covered the
+  whole area, and a party that came in could not move.
 - Floor clutter (`floor_clutter`) is left out: a drawn triangle on no
   walkmesh face with some part over walkable floor and no part more than
   a step (18 units) from the walkmesh right under it or, over a hole in

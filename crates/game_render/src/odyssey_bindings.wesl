@@ -377,7 +377,7 @@ const BAKED_GAIN_PROBES: f32 = 2.0;
 const HIGHLIGHT_POWER: f32 = 60.0;
 const HIGHLIGHT_GAIN: f32 = 6.0;
 // A fight's light lighting a point less than this is not traced for
-// shadows there, nor added. It would not show.
+// shadows there. It is still added.
 const FAINT: f32 = 0.002;
 // One area lamp lights a model with at most twice its colour. A room's
 // mesh keeps its lamps uncapped. `light_probes::LAMP_MOST` must match.

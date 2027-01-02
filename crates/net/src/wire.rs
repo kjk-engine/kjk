@@ -1560,8 +1560,9 @@ impl fmt::Display for Refusal {
                 // Workshop item (`workshop/<id>`, the items past the groups
                 // a handshake carries in `workshop/later`), the mod profile
                 // (`profile`), the WASM modules of the profile's mods
-                // (`wasm`), or the folders that did not fit in the groups
-                // (`more/data`).
+                // (`wasm`), what KOTOR 2 lends KOTOR's data
+                // (`kotor2-lent`), or the folders that did not fit in the
+                // groups (`more/data`).
                 let named: Vec<String> = groups
                     .iter()
                     .map(|group| match group.strip_prefix("workshop/") {
@@ -1573,6 +1574,9 @@ impl fmt::Display for Refusal {
                         }
                         None if group == "more/data" => "other game data".to_string(),
                         None if group == "profile" => "mod profile".to_string(),
+                        None if group == "kotor2-lent" => {
+                            "set of Force powers and feats from KOTOR 2".to_string()
+                        }
                         None if group.contains('.') => group.clone(),
                         None => format!("{group} folder"),
                     })
@@ -1591,6 +1595,12 @@ impl fmt::Display for Refusal {
                         format!("The {} and {last} differ.", rest.join(", "))
                     };
                     write!(f, " {list}")?;
+                }
+                if groups.iter().any(|group| group == "kotor2-lent") {
+                    write!(
+                        f,
+                        " KOTOR gets some Force powers and feats from KOTOR 2, so your active KOTOR 2 mods must match the host's too."
+                    )?;
                 }
                 write!(
                     f,

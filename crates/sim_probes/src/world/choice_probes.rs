@@ -594,6 +594,7 @@ fn run(case: &Case) -> Result<Ran, String> {
                     id: 1,
                     at: 0,
                     third: 0,
+                    subtype: Default::default(),
                 };
                 effects::add(fighter, effect, 0);
             }

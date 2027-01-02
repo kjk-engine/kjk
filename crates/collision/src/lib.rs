@@ -56,7 +56,7 @@ pub use digester::Digester;
 pub use island::Island;
 pub use level::{
     ALWAYS, BrushView, DropIndex, GONE, Level, LevelBuilder, LevelStats, Stated, TRIANGLE_DEPTH,
-    Tag,
+    Tag, plausible,
 };
 pub use rules::task_budget;
 

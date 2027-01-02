@@ -63,6 +63,9 @@ pub mod save {
     pub const M4_WORLD_STREAMING: crate::Since = crate::Since(crate::Stored::Save, 112);
     pub const CLASSIC_FORCE_PUSH: crate::Since = crate::Since(crate::Stored::Save, 113);
     pub const FEAT_M5_CELLS: crate::Since = crate::Since(crate::Stored::Save, 114);
+    pub const FIX_MISSING_SAEDHE_AND_CONVERSATION_FACING: crate::Since =
+        crate::Since(crate::Stored::Save, 115);
+    pub const EFFECT_SUBTYPES: crate::Since = crate::Since(crate::Stored::Save, 116);
     #[allow(unused_imports)]
     pub use crate::pending::since::save::*;
 }
@@ -160,6 +163,7 @@ pub mod snapshot {
     pub const SABER_POSE_SPEED: crate::Since = crate::Since(crate::Stored::Snapshot, 156);
     pub const MINE_KIT_PICK: crate::Since = crate::Since(crate::Stored::Snapshot, 157);
     pub const M4_WORLD_STREAMING: crate::Since = crate::Since(crate::Stored::Snapshot, 158);
+    pub const EFFECT_SUBTYPES: crate::Since = crate::Since(crate::Stored::Snapshot, 159);
     #[allow(unused_imports)]
     pub use crate::pending::since::snapshot::*;
 }

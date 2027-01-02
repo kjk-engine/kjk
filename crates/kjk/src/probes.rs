@@ -45,6 +45,7 @@ pub use crate::sith_bleed_probes::probes as sith_bleed;
 pub use crate::viewer::kept_probes::probes as kept_companion;
 pub use crate::viewer::undrawn_probes::probes as undrawn_creature;
 pub use crate::weather::probes as weather;
+pub use game_render::material::draw_order_probes as draw_order;
 
 /// How many particles an emitter keeps, and how a door's keyed meshes are
 /// drawn (`model_fx::limit_probes`, `fx_looks::probes`).

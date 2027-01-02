@@ -23,12 +23,16 @@ pub const EAR_SHARE: f32 = 0.5;
 const OWN_SOUND: f32 = 0.75;
 /// Volumes come in whole steps of one in this many.
 const STEPS: f32 = 255.0;
+/// Within this distance of the listener (units, half a metre) a sound comes
+/// less and less from a side, until it is in the middle of the head.
+const BESIDE: f32 = 20.0;
 
-/// Who hears: the eye, its right, and the character it belongs to.
+/// Who hears: the eye, its right, its up, and the character it belongs to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Listener {
     pub origin: Vec3,
     pub right: Vec3,
+    pub up: Vec3,
     pub entity: Option<u32>,
 }
 
@@ -37,6 +41,7 @@ impl Default for Listener {
         Listener {
             origin: Vec3::ZERO,
             right: Vec3::Y,
+            up: Vec3::Z,
             entity: None,
         }
     }
@@ -54,7 +59,7 @@ pub enum Falloff {
     Voice,
     /// A voice that fades quickly past 1.35 times as far.
     VoiceNear,
-    /// Heard alike everywhere.
+    /// Heard alike everywhere, and in both ears alike.
     Everywhere,
     /// Not placed: heard alike everywhere and in both ears alike (a
     /// conversation's voice, as reone and xoreos play it).
@@ -103,10 +108,66 @@ fn range_volume(distance: f32, near: f32, far: f32) -> f32 {
     }
 }
 
+/// How far off full volume lasts for a sound that is not a sound object's,
+/// and what it loses for each unit past it.
+fn fading(falloff: Falloff) -> (f32, f32) {
+    match falloff {
+        Falloff::Far => (FULL_RANGE * 8.0, FADE),
+        Falloff::Voice => (FULL_RANGE * 3.0, FADE),
+        Falloff::VoiceNear => (FULL_RANGE * 1.35, FADE_NEAR_VOICE),
+        Falloff::Everywhere | Falloff::Unplaced => (f32::INFINITY, 0.0),
+        Falloff::Normal | Falloff::Range { .. } => (FULL_RANGE, FADE),
+    }
+}
+
+/// Whether a sound comes to `listener` from its place in the world, over a
+/// distance and past walls. The listener's own character's do not, nor do
+/// those heard alike everywhere.
+pub fn placed(listener: &Listener, emitter: &Emitter) -> bool {
+    let own = emitter.entity.is_some() && emitter.entity == listener.entity;
+    !own && !matches!(emitter.falloff, Falloff::Everywhere | Falloff::Unplaced)
+}
+
+/// What the distance to `listener` leaves of `emitter`'s volume, 0 to 1:
+/// what `gains` shares out to the ears, not in steps.
+pub fn volume(listener: &Listener, emitter: &Emitter) -> f32 {
+    if !placed(listener, emitter) {
+        return 1.0;
+    }
+    let distance = emitter.at.distance(listener.origin);
+    if let Falloff::Range { near, far, .. } = emitter.falloff {
+        return range_volume(distance, near, far);
+    }
+    let (full, fade) = fading(emitter.falloff);
+    (1.0 - (distance - full).max(0.0) * fade).max(0.0)
+}
+
+/// Where `emitter` is for the ears of `listener`: to the right, ahead and up,
+/// 1 long, and shorter within `BESIDE`. `None` for a sound that comes from no
+/// one place.
+pub fn from(listener: &Listener, emitter: &Emitter) -> Option<Vec3> {
+    let sided = !matches!(emitter.falloff, Falloff::Range { placed: false, .. });
+    if !sided || !placed(listener, emitter) {
+        return None;
+    }
+    let offset = emitter.at - listener.origin;
+    let near = (offset.length() / BESIDE).min(1.0);
+    let right = listener.right.normalize_or(Vec3::Y);
+    let up = listener.up.normalize_or(Vec3::Z);
+    let way = offset.normalize_or_zero() * near;
+    Some(Vec3::new(
+        way.dot(right),
+        way.dot(up.cross(right)),
+        way.dot(up),
+    ))
+}
+
 /// The volumes `(left, right)` at which `listener` hears `emitter`.
 ///
 /// The listener's own character's sounds play at a fixed volume in both
-/// ears, wherever they are. An unplaced sound is half volume in each ear. A
+/// ears, wherever they are. An unplaced sound and one heard alike everywhere
+/// are half volume in each ear: thunder, for one, is nowhere, and the place it
+/// is given would put it in one ear. A
 /// sound object's range holds full volume within `near` and attenuates by
 /// normalized inverse-distance rolloff to silence at `far`, unstepped. Every
 /// other sound keeps full volume to its kind's distance, then fades, and
@@ -119,17 +180,13 @@ pub fn gains(listener: &Listener, emitter: &Emitter) -> (f32, f32) {
     let distance = offset.length();
     let side = listener.right.dot(offset.normalize_or_zero());
     let (full, fade) = match emitter.falloff {
-        Falloff::Unplaced => return (ear(-1.0, 0.0), ear(1.0, 0.0)),
+        Falloff::Everywhere | Falloff::Unplaced => return (ear(-1.0, 0.0), ear(1.0, 0.0)),
         Falloff::Range { near, far, placed } => {
             let volume = range_volume(distance, near, far);
             let side = if placed { side } else { 0.0 };
             return (ear(-1.0, side) * volume, ear(1.0, side) * volume);
         }
-        Falloff::Normal => (FULL_RANGE, FADE),
-        Falloff::Far => (FULL_RANGE * 8.0, FADE),
-        Falloff::Voice => (FULL_RANGE * 3.0, FADE),
-        Falloff::VoiceNear => (FULL_RANGE * 1.35, FADE_NEAR_VOICE),
-        Falloff::Everywhere => (f32::INFINITY, 0.0),
+        falloff => fading(falloff),
     };
     let lost = (distance - full).max(0.0) * fade;
     (

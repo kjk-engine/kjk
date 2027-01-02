@@ -657,6 +657,24 @@ fn old_unpause_snapshot_loads() {
                 let slot_start = pos4 + 8 + slot * 61;
                 strip_ranges.push((slot_start + 19, slot_start + 35));
             }
+
+            // Strip each lasting effect slot's subtype (its last byte, added in
+            // `EFFECT_SUBTYPES`). A filled first slot changes the slot's flag,
+            // so the first difference is where the slots start.
+            use sim::combat::effects::{LASTING_SLOTS, Lasting};
+            let mut p5 = paused.clone();
+            let lasting = &mut p5.entities[idx].fighter.as_mut().unwrap().effects.lasting;
+            assert_eq!(lasting[0], None);
+            lasting[0] = Some(Lasting::BLANK);
+            let pos5 = current
+                .iter()
+                .zip(&p5.encode())
+                .position(|(a, b)| a != b)
+                .expect("lasting effects offset");
+            for slot in 0..LASTING_SLOTS {
+                let subtype_at = pos5 + slot * 36 + 35;
+                strip_ranges.push((subtype_at, subtype_at + 1));
+            }
         }
         if paused.entities[idx].sheet.is_some() {
             let mut p = paused.clone();

@@ -345,6 +345,12 @@ fn validate_node(node: &Node, report: &mut CheckReport, seen_textures: &mut BTre
         );
     }
 
+    // The reader makes a lightsaber blade's faces, and the games draw them
+    // from both sides, so their winding says nothing about the file.
+    if mesh.saber {
+        return;
+    }
+
     // Check faces: bounds, degenerate triangles, and outward normal consistency.
     let mut degen_count = 0usize;
     let mut inward_faces = 0usize;

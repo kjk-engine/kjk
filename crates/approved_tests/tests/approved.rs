@@ -137,11 +137,12 @@ fn collision_probes() {
 /// list of large faces, bytes that are not a grid refused, and the cells
 /// near a long edge), a mesh stored in the format before refused, and a
 /// floor whose edges run diagonally for 5.5 km (`diagonal_edge_nav`) were
-/// proposed and approved 2026-12-22.
+/// proposed and approved 2026-12-22. A room's mesh from a damaged file, left
+/// out of the level (`damaged_mesh_left_out`), was proposed and approved 2026-12-29.
 #[test]
 fn surface_probes() {
     approved_tests::init_stage_plugins();
-    probed("surfaces", &collision_odyssey::probes::probes(), 26);
+    probed("surfaces", &collision_odyssey::probes::probes(), 27);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound
@@ -401,18 +402,21 @@ fn foot_planting() {
 
 /// 3D head and neck look toward speakers and nearby players
 /// (`kjk_game::head_look_probes::probes`). Needs `--features rig`;
-/// install-free checks run without game files.
+/// install-free checks run without game files. The check that a conversation
+/// with a `StuntList` stops the talking animation and the head's look only
+/// for a body that the shown line poses on a stunt clip
+/// (`stunt_lines`, Kreia in the Peragus morgue) was approved 2026-12-29.
 #[test]
 fn head_looking() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("head_looking skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("head look", &kjk_game::head_look_probes::probes(), 15);
+    probed("head look", &kjk_game::head_look_probes::probes(), 16);
 }
 
-/// Gait catch-up, scripted fade-in/out blending, and conversation root turns
-/// (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
+/// Gait catch-up, scripted fade-in/out blending, still poses, and conversation
+/// root turns (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
 /// checks run without game files.
 #[test]
 fn transition_blends() {
@@ -423,7 +427,7 @@ fn transition_blends() {
     probed(
         "transition snaps",
         &kjk_game::transition_probes::probes(),
-        12,
+        13,
     );
 }
 
@@ -627,6 +631,22 @@ fn input_devices() {
     probed("input devices", &kjk_game::input_devices::probes(), 7);
 }
 
+/// The draw or holster key (`kjk_game::holster_view::probes`, also `kjk sim
+/// probes --only "holster key"`). A tap asks for the low ready, holding the
+/// key puts the weapon away, and a press with the weapon away draws it. The
+/// same holds in a fight, both in the 8 seconds after a blow and with a
+/// target. There a tap leaves the weapon in the low ready for every frame of
+/// the next second, the next tap takes it out, and an attack ends it. The low
+/// ready had ended on every frame of a fight, so a lightsaber did not turn
+/// off. Needs `--features rig`; no installs (proposed and approved 2026-12-29).
+#[test]
+fn holster_key() {
+    #[cfg(not(feature = "rig"))]
+    println!("holster_key skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("holster key", &kjk_game::holster_view::probes(), 2);
+}
+
 /// The movement keys with Always Face Forward off
 /// (`kjk_game::camera_tune::orbit_probes`). The player turns the camera
 /// around the standing character, then picks an object and the character
@@ -645,6 +665,27 @@ fn orbit_after_walk() {
         "orbit after a walk",
         &kjk_game::camera_tune::orbit_probes(),
         3,
+    );
+}
+
+/// The mouse in a turret game and a swoop race with Always Face Forward off
+/// (`kjk_game::camera_tune::minigame_probes`). The mouse aims the turret
+/// while no key is held, and it turns no camera around the character. A
+/// held movement key reaches the minigame unchanged. A camera that turned
+/// around the character on the frame before the minigame does not take the
+/// mouse either. Outside a minigame the same mouse still turns the camera
+/// around the standing character. The test needs `--features rig` and no
+/// game installs (proposed 2026-12-29, approved 2026-12-29).
+#[test]
+fn minigame_mouse() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("minigame_mouse skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "minigame mouse",
+        &kjk_game::camera_tune::minigame_probes(),
+        4,
     );
 }
 
@@ -689,6 +730,32 @@ fn double_blades_sharing_a_name() {
     );
     #[cfg(feature = "rig")]
     probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
+}
+
+/// Lightsaber blades of mods with a texture that is not added to the picture
+/// (`kjk_game::weapons::modded_blade_probes`,
+/// `game_render::spawn::blade_plane_probes`; issue 1409). kjk drew a blade
+/// with a black core as a solid white one. A made-up hilt with a dark core
+/// and a halo is drawn as its own planes, the halo first and the core over
+/// it, for each way that a texture's TXI can say that it covers what is
+/// behind it. The blade is as long as its vertices when its box is empty. A
+/// black blade casts no light. With the games installed, every lightsaber of
+/// theirs keeps its look. Needs `--features rig`, no graphics card (proposed
+/// 2026-12-28, approved 2026-12-29).
+#[test]
+fn modded_saber_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("modded_saber_blades skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    {
+        probed(
+            "modded blades",
+            &kjk_game::weapons::modded_blade_probes(),
+            3,
+        );
+        probed("blade planes", &game_render::spawn::blade_plane_probes(), 1);
+    }
 }
 
 /// How a holstered lightsaber hangs from its belt loop
@@ -1242,6 +1309,22 @@ fn undrawn_creature_named() {
         &kjk::probes::undrawn_creature(),
         2,
     );
+}
+
+/// The order see-through surfaces are drawn in (`kjk::probes::draw_order`),
+/// on materials made in the test. A room's see-through surfaces, such as
+/// water and glass, come after everything solid and before every other
+/// see-through surface, such as a lightsaber's blade and smoke, however near
+/// the middle of the room's mesh is. Before the fix a pool was drawn over the
+/// blades in front of it. Needs `--features rig`; no installs.
+/// (proposed 2026-12-28, approved 2026-12-29)
+#[test]
+fn rooms_drawn_before_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("rooms_drawn_before_blades skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("draw order", &kjk::probes::draw_order(), 3);
 }
 
 /// The rooms a fight's light reaches (`kjk::probes::fight_rooms`), on rooms
@@ -4695,14 +4778,17 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 
 /// The formats conversations read, from bytes made here: a DLG written as
 /// a GFF and read back, a LIP's shapes held and blended, a PCM WAV's and
-/// KOTOR's MP3-behind-a-RIFF voice file's lengths.
+/// KOTOR's MP3-behind-a-RIFF voice file's lengths. Samples that start like
+/// an MP3 frame stay samples (`wav_samples_like_mp3`), and an MP3 behind a
+/// RIFF that declares its length stays an MP3 (`wav_mp3_with_length`), both
+/// proposed 2026-12-27 and awaiting approval.
 #[test]
 fn dialogue_formats() {
     approved_tests::init_stage_plugins();
     passed(
         "dialogue format",
         &sim_probes::script::dialogue_probes::formats(),
-        4,
+        6,
     );
 }
 
@@ -5516,11 +5602,14 @@ fn blows_on_a_bystander() {
 /// as the swing ends; an attack lights it again; a weapon taken out is out;
 /// a saber a script holds lit stays lit; a foe's saber is lit as it closes
 /// in; a gun away is raised before it fires; the action reads back; two runs end the same. The sim alone.
+/// With every kind of weapon, the legs step as soon as the character moves
+/// off, also when the weapon was still being drawn or put away (added
+/// 2026-12-29, approved 2026-12-29).
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
     approved_tests::init_stage_plugins();
-    probed("sheath", &sim_probes::strikes::sheath_probes(), 12);
+    probed("sheath", &sim_probes::strikes::sheath_probes(), 24);
 }
 
 /// A pistol in each hand (KOTOR's two pistols, `combat::pair`): the guns
@@ -5534,11 +5623,14 @@ fn holster_weapon() {
 /// the feats only fires plain shots with [Feat attack]; a hostile creature with a pair fires
 /// both, oftener than with one; the pair's state comes back whole from a
 /// snapshot mid-burst; two runs end the same. The sim alone.
+/// With one pistol, two pistols, and one left of two, a character who has
+/// used a Force power stands ready with the gun again (added 2026-12-29,
+/// approved 2026-12-29).
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
     approved_tests::init_stage_plugins();
-    probed("dual pistols", &sim_probes::pair_probes::probes(), 18);
+    probed("dual pistols", &sim_probes::pair_probes::probes(), 21);
 }
 
 /// Hold to aim (`sim_probes::aim_probes`). A player's shots go where the middle of
@@ -5744,15 +5836,15 @@ fn duel_rules() {
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
 /// power's cost by alignment and the room's Force rating, Force point
-/// regeneration, and the powers each class is granted. Five checks of the
+/// regeneration, and the powers each class is granted. Six checks of the
 /// Force rebalance's powers join them: single lightning and drain strikes,
-/// one charge for a scripted grip, the ranges, Speed's damage and a scripted
-/// Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
+/// one charge for a scripted grip, the ranges, Speed's damage, Speed beside
+/// Force Enlightenment and a scripted Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
 /// rebalance's checks proposed 2026-11-29).
 #[test]
 fn tsl_force() {
     approved_tests::init_stage_plugins();
-    probed("tsl force", &sim_probes::force_probes::probes(), 24);
+    probed("tsl force", &sim_probes::force_probes::probes(), 25);
 }
 
 /// Force powers in Classic combat (`kjk sim probes --only "classic force"`).
@@ -6597,7 +6689,8 @@ fn medpac_hits() {
 /// 2's costs, names, icons and levels, KOTOR 1's own data and rules unchanged, a
 /// mod's row 132 with KOTOR 2's rows lent after it, and a KOTOR 1 Jedi casting
 /// Force Barrier, Battle Meditation and Force Scream through KOTOR 2's
-/// script. Needs `--features rig` and both installs.
+/// script. A KOTOR 2 Jedi casts Force Enlightenment and Force Speed in every
+/// order and never has more than 2 extra attacks. Needs `--features rig` and both installs.
 /// (proposed 2026-11-17, awaiting approval)
 #[test]
 fn kotor2_powers_in_kotor1() {
@@ -6605,7 +6698,7 @@ fn kotor2_powers_in_kotor1() {
     #[cfg(not(feature = "rig"))]
     println!("kotor2_powers_in_kotor1 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kotor2 powers", &kjk::probes::kotor2_powers(), 11);
+    probed("kotor2 powers", &kjk::probes::kotor2_powers(), 12);
 }
 
 /// KOTOR 2's feats in KOTOR 1 (`kjk::probes::kotor2_feats`, `kjk sim
@@ -7046,11 +7139,13 @@ fn dialogue_coop() {
 /// script of that conversation hands the lead back from the companion who
 /// started it, and that the screen the script blacked out clears again
 /// (`lead_handed_back_in_talk`, Canderous in the Taris cantina, issue
-/// 1210), awaits approval.
+/// 1210), awaits approval. The check that a body that slides without walking
+/// plays a script's animation on (`loop_survives_a_slide`) was approved
+/// 2026-12-29.
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim_probes::scene_probes::all(), 167);
+    probed("scene", &sim_probes::scene_probes::all(), 168);
 }
 
 /// The party's calls (I31): `sim_probes::party::probes`, among them in combat,
@@ -11427,10 +11522,9 @@ const PREPASS_READS: [&str; 6] = [
     "ViewPrepassTextures",
 ];
 
-/// Proposed 2026-11-18, awaiting approval.
-#[test]
-fn prepass_readers_declared() {
-    approved_tests::init_stage_plugins();
+/// The `src` folders of the game's rendering crates (`game` and `game_*`),
+/// and every Rust and WESL file in them.
+fn game_sources() -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("the game's sources") {
             let path = entry.expect("an entry").path();
@@ -11461,6 +11555,15 @@ fn prepass_readers_declared() {
     for root in &roots {
         walk(root, &mut files);
     }
+    assert!(files.len() > 100, "the game's sources found at {roots:?}");
+    (roots, files)
+}
+
+/// Proposed 2026-11-18, awaiting approval.
+#[test]
+fn prepass_readers_declared() {
+    approved_tests::init_stage_plugins();
+    let (roots, files) = game_sources();
     let mut readers: Vec<String> = files
         .iter()
         .filter(|path| {
@@ -11483,12 +11586,39 @@ fn prepass_readers_declared() {
         .map(|(file, _)| file.to_string())
         .collect();
     listed.sort();
-    assert!(files.len() > 100, "the game's sources found at {roots:?}");
     assert_eq!(
         readers, listed,
         "the files reading a prepass's texture, against PREPASS_READERS"
     );
     println!("{} prepass readers, each declared", readers.len());
+}
+
+/// Proposed 2026-12-29, approved 2026-12-29. No pass of the game attaches a
+/// depth texture read only. wgpu 30 stores such a depth on Vulkan, which is a
+/// write, and its next barrier waits only for reads.
+#[test]
+fn depth_attachments_are_not_read_only() {
+    approved_tests::init_stage_plugins();
+    let (_, files) = game_sources();
+    let mut found = 0;
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("a source file");
+        for (at, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let Some((_, ops)) = code.split_once("depth_ops:") else {
+                continue;
+            };
+            found += 1;
+            assert!(
+                ops.trim_start().starts_with("Some("),
+                "{}:{} attaches its depth read only",
+                path.display(),
+                at + 1
+            );
+        }
+    }
+    assert!(found > 3, "the game's depth attachments, found {found}");
+    println!("{found} depth attachments, none read only");
 }
 
 /// GH #823: TSL's `dialogfont10x10` (used by `mipc28x6_p`'s `LBL_NAME`

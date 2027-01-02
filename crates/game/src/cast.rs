@@ -3413,10 +3413,11 @@ struct Body {
     /// Its hung head's face, posed by its clips (`face`).
     face: Option<crate::face::Face>,
     /// For a body whose emitters or lights its clips key (`own_fx`), the
-    /// KOTOR clips it was posed in last and how far into each (seconds): a
+    /// KOTOR clips it was posed in last, how far into each (seconds) and
+    /// each one's weight over those before it: a
     /// droid's or beast's own and a script's over it, a humanoid's
     /// scripted and gait clips; empty when it was not posed.
-    playing: Option<Vec<(Arc<AnimationIr>, f32)>>,
+    playing: Option<Vec<(Arc<AnimationIr>, f32, f32)>>,
     /// Its robes and capes, where the solver moves them (`loose_parts`).
     loose: Option<crate::loose_parts::Wearer>,
     /// The KOTOR clips its gait and its paired combat exchange drew over it
@@ -4054,10 +4055,11 @@ pub struct Cast {
     talking: Vec<Talking>,
     #[cfg(feature = "probes")]
     talking_pinned: bool,
-    /// The KOTOR clips each body posed plays this frame and how far into
-    /// each (seconds), by its model: what keys its emitters and lights
+    /// The KOTOR clips each body posed plays this frame, how far into each
+    /// (seconds) and each one's weight over those before it, by its model:
+    /// what keys its emitters, lights and glow
     /// (`scene::BodyClips`).
-    pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32)>>,
+    pub body_clips: BTreeMap<usize, Vec<(Arc<AnimationIr>, f32, f32)>>,
     /// Posed `[left, right]` foot lifts (normalized by leg length) per living
     /// humanoid, used as fallback footsteps (`ambience::PosedFeet`) when a clip
     /// lacks `snd_Footstep` events.
@@ -5826,33 +5828,26 @@ impl Cast {
         self.talking_pinned = true;
     }
 
-    /// Notes each conversation's speaker in `snapshot` (but an animated
-    /// cut's or a staged one's, its bodies on their stunt clips): since its
-    /// first line of those it says running, so its talk loops on through
+    /// Notes each conversation's speaker in `snapshot` (`speakers`): since
+    /// its first line of those it says running, so its talk loops on through
     /// them; forgets those of a conversation that has ended.
     fn note_talking(&mut self, snapshot: Option<&Snapshot>, level: &sim::Level) {
         #[cfg(feature = "probes")]
         if self.talking_pinned {
             return;
         }
-        let talks = snapshot.map_or(&[][..], |snapshot| &snapshot.talk.conversations[..]);
-        let scripts = level.scripts();
-        let talking = talks.iter().filter_map(|talk| {
-            let dlg = scripts?.dialogue(&talk.dialog)?;
-            let who = SimId(talk.speaker.0);
-            if dlg.staged() || talk.speaker == ObjectId::INVALID {
-                return None;
-            }
+        let speakers = snapshot.map_or_else(Vec::new, |snapshot| speakers(snapshot, level));
+        let talking = speakers.into_iter().map(|(talk, who)| {
             let since = self
                 .talking
                 .iter()
                 .find(|kept| kept.id == talk.id && kept.who == who)
                 .map_or(talk.shown_ms, |kept| kept.since);
-            Some(Talking {
+            Talking {
                 id: talk.id,
                 who,
                 since,
-            })
+            }
         });
         self.talking = talking.collect();
     }
@@ -5913,6 +5908,14 @@ impl Cast {
         let odyssey_native = rig_mode == crate::odyssey_anim::AnimationRigMode::OdysseyNative;
         self.note_unequipped(newest, level);
         self.note_talking(newest, level);
+        let on_stunt = newest
+            .filter(|newest| !newest.talk.conversations.is_empty())
+            .map_or_else(Vec::new, |newest| {
+                let objects = Instances::in_snapshot(level, newest);
+                (newest.talk.conversations.iter())
+                    .flat_map(|talk| on_stunts(newest, level, &objects, talk))
+                    .collect()
+            });
         let head_look = head_look::enabled();
         let looks = if head_look {
             history
@@ -6212,7 +6215,8 @@ impl Cast {
                     crate::aim_pose::sighted((level, states.as_deref()), newest, id, &player)
                 });
             let staged = newest.is_some_and(|newest| {
-                entity(newest, id).is_some_and(|e| staged_cut_for(newest, level, e))
+                on_stunt.contains(&id)
+                    || entity(newest, id).is_some_and(|e| in_animated_cut(newest, level, e))
             });
             let odyssey = newest
                 .filter(|_| odyssey_native)
@@ -6668,8 +6672,8 @@ fn actor_catalog(member: &Member) -> crate::odyssey_anim::OdysseyClipCatalog {
         Look::Ja => return crate::odyssey_anim::OdysseyClipCatalog::default(),
     };
     let mut catalog = crate::odyssey_anim::OdysseyClipCatalog::default();
-    for &(row, ref clip) in acted {
-        catalog.insert_row(row, clip.clip().name.as_str());
+    for &(animation, ref clip) in acted {
+        catalog.insert_animation(animation, clip.clip().name.as_str());
     }
     catalog
 }
@@ -7028,19 +7032,65 @@ pub fn line_pair(snapshot: &Snapshot, talk: &Conversation) -> LinePair {
     }
 }
 
-/// Whether `entity` participates in a staged conversation or animated cut under
-/// way in `snapshot` (its body on stunt clips' marks), leaving other co-op
-/// characters in the level unaffected.
-fn staged_cut_for(snapshot: &Snapshot, level: &sim::Level, entity: &EntityState) -> bool {
+/// Whom the shown line of `talk` poses on a stunt clip (`stage_stunts`): the
+/// participants on its DLG's `StuntList` that the line has a clip for. The
+/// conversation's other lines leave them standing in the level.
+pub(crate) fn on_stunts(
+    snapshot: &Snapshot,
+    level: &sim::Level,
+    objects: &Instances,
+    talk: &Conversation,
+) -> Vec<SimId> {
+    let dlg = (level.scripts()).and_then(|scripts| scripts.dialogue(&talk.dialog));
+    let Some((dlg, line)) = dlg.and_then(|dlg| Some((dlg, dlg.entries.get(talk.entry as usize)?)))
+    else {
+        return Vec::new();
+    };
+    dlg.stunts
+        .iter()
+        .filter(|(tag, _)| sim::script::dialogue::stunt_clip(line, tag).is_some())
+        .filter_map(|(tag, _)| {
+            sim::script::dialogue::participant(
+                tag,
+                (SimId(talk.owner.0), SimId(talk.pc.0)),
+                |tag| tagged(snapshot, objects, tag),
+            )
+        })
+        .collect()
+}
+
+/// Each conversation under way in `snapshot` with its speaker, who plays the
+/// talking animation (`talking`): not in an animated cut, and not on a line
+/// that poses the speaker on a stunt clip (`on_stunts`).
+pub(crate) fn speakers<'a>(
+    snapshot: &'a Snapshot,
+    level: &sim::Level,
+) -> Vec<(&'a Conversation, SimId)> {
+    let talks = &snapshot.talk.conversations;
+    let Some(scripts) = level.scripts().filter(|_| !talks.is_empty()) else {
+        return Vec::new();
+    };
+    let objects = Instances::in_snapshot(level, snapshot);
+    talks
+        .iter()
+        .filter(|talk| talk.speaker != ObjectId::INVALID)
+        .filter(|talk| (scripts.dialogue(&talk.dialog)).is_some_and(|dlg| !dlg.animated_cut))
+        .map(|talk| (talk, SimId(talk.speaker.0)))
+        .filter(|(talk, who)| !on_stunts(snapshot, level, &objects, talk).contains(who))
+        .collect()
+}
+
+/// Whether `entity` participates in an animated cut under way in `snapshot`,
+/// leaving other co-op characters in the level unaffected.
+fn in_animated_cut(snapshot: &Snapshot, level: &sim::Level, entity: &EntityState) -> bool {
     let Some(scripts) = level.scripts() else {
         return false;
     };
     let who = ObjectId(entity.id.0);
     (snapshot.talk.conversations.iter()).any(|talk| {
-        let staged = scripts
+        scripts
             .dialogue(&talk.dialog)
-            .is_some_and(|dlg| dlg.animated_cut || dlg.staged());
-        staged
+            .is_some_and(|dlg| dlg.animated_cut)
             && (talk.holds(who)
                 || talk.speaker == who
                 || talk.owner == who
@@ -9957,9 +10007,6 @@ fn place<T: Transforms>(
     // Guns in hand or on their way to or from the holsters (`draw_anim`)
     // keep the arms the pose's.
     let readying = drawn.is_some_and(|drawn| drawn.in_hand || drawn.stow > 0.0);
-    // An item's use (`sim::combat::items::clips`) plays over a drawn
-    // weapon too: a shield's band is switched on in the middle of a fight.
-    let using = at.fighter.as_ref().is_some_and(|f| f.pack.using.is_some());
     let moving = (x * x + y * y).sqrt() >= STILL_SPEED;
     let acting = at
         .fighter
@@ -9967,13 +10014,11 @@ fn place<T: Transforms>(
         .and_then(|f| drawn_acting(f, moving, ms, ja_body));
     // A speaker talks standing (`acting::or_talk`); a character has none.
     let talk = talking.filter(|_| !moving && at.alive && at.fighter.is_some());
-    // One that hides the equipped items (Security, a mine's) puts the gun
-    // away as it begins: the gun going does not break it off.
-    let hiding = acting.is_some_and(|acting| acting::hides_items(&acting, ms));
     let still = held.is_some()
-        || (x * x + y * y).sqrt() < STILL_SPEED
-            && at.alive
-            && (hiding || using || !armed && !readying);
+        || at
+            .fighter
+            .as_ref()
+            .is_none_or(|f| acting::undisturbed(f, acting.as_ref(), moving, ms));
     if let Some(playing) = &mut body.playing {
         playing.clear();
     }
@@ -10194,7 +10239,9 @@ fn place<T: Transforms>(
                 }
             };
             if let Some(playing) = &mut body.playing {
-                let shown = shown.iter().map(|&(clip, at, _)| (clip.clip().clone(), at));
+                let shown = shown
+                    .iter()
+                    .map(|&(clip, at, weight)| (clip.clip().clone(), at, weight));
                 playing.extend(shown);
             }
             // The model's space: the body faces +Y, turned a quarter back.
@@ -10972,7 +11019,7 @@ impl Clips {
         (odyssey_native, paired, acting): (bool, Option<&PairedClip>, Option<Acting>),
         fall: Option<Fall>,
         transforms: &mut impl Transforms,
-        mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32)>>,
+        mut playing: Option<&mut Vec<(Arc<AnimationIr>, f32, f32)>>,
         face: Option<&crate::face::Face>,
         heard: &mut Vec<crate::clip_events::Heard>,
     ) {
@@ -10987,7 +11034,7 @@ impl Clips {
             }
         }
         if let (Some(playing), Some((own, at))) = (playing.as_deref_mut(), own) {
-            playing.push((own.clip().clone(), at));
+            playing.push((own.clip().clone(), at, 1.0));
         }
         let wield = figure.breath.wield;
         let [x, y, _] = at.state.velocity;
@@ -11064,7 +11111,7 @@ impl Clips {
                 face.follow(clip, (seconds, weight), transforms);
             }
             if let Some(playing) = playing.as_deref_mut() {
-                playing.push((clip.clip().clone(), seconds));
+                playing.push((clip.clip().clone(), seconds, weight));
             }
         }
     }

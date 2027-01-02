@@ -6,11 +6,13 @@
 //! - VRR (`R - R^2 / 3600`) and Fixed-Refresh (`R / 2k`) pacing regimes with
 //!   empirical `VK_KHR_present_wait` VRR detection and `KJK_VRR=auto|on|off`.
 
+#[cfg(any(windows, target_os = "linux"))]
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 /// Player/env override for VRR pacing detection (`KJK_VRR=auto|on|off`).
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum VrrOverride {
     Auto,
@@ -18,6 +20,7 @@ pub(crate) enum VrrOverride {
     Off,
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn vrr_override() -> VrrOverride {
     static OVERRIDE: OnceLock<VrrOverride> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
@@ -218,6 +221,7 @@ impl TrimmedPacer {
 /// On a fixed-refresh `Fifo` display, consecutive present completions quantize
 /// onto integer multiples of `T_vblank` (`±0.45 ms`). On a VRR display
 /// (G-Sync / FreeSync), completions land continuously off the fixed grid.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) struct VrrDetector {
     override_mode: VrrOverride,
     last_completed: Option<Instant>,
@@ -227,6 +231,7 @@ pub(crate) struct VrrDetector {
     detected: Option<bool>,
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 impl VrrDetector {
     pub(crate) fn new() -> Self {
         let override_mode = vrr_override();
