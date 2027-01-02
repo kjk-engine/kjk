@@ -234,6 +234,15 @@ of them. The three stages of space, `move.space_frames`,
 `post.space_crossings` and `story.space_travel`, do not have this condition,
 because a traveller may be on foot.
 
+The stage `story.mod_events` also runs under `state::has_mod_work`. The
+condition is true when a mod has something to hear or to do in this tick: an
+event, a request, a hook that works in every tick, an open screen of a mod, a
+trade that waits for its answer, or money that waits for a character who is
+away. It is also true while the campaign has anything about factions, while a
+move of two characters holds somebody, while somebody is unconscious, and in a
+project whose rule for a defeat is not to load a save. In a game without mods
+it is false in almost every tick, and then the stage does nothing.
+
 The core has one system in each of these twelve stages. Nine of them do
 something:
 

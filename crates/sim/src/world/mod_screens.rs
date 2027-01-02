@@ -93,9 +93,20 @@ pub(super) fn close_all(world: &mut World) {
 
 /// Whether a player did something on the screen of a mod in this tick.
 pub(super) fn is_used(world: &World) -> bool {
-    let actions = &world.resource::<super::Inputs>().0;
+    uses_screen(world.resource::<super::Inputs>())
+}
+
+fn uses_screen(inputs: &super::Inputs) -> bool {
     let is_use = |(_, action): &(Seat, Action)| matches!(action.bare(), Action::UseScreen(_));
-    actions.actions().iter().any(is_use)
+    inputs.0.actions().iter().any(is_use)
+}
+
+/// Whether [`obey`] has something to do in this tick.
+pub(super) fn has_work(scripts: &Scripts, inputs: &super::Inputs, sent: &Sent) -> bool {
+    !sent.0.is_empty()
+        || !scripts.screens.is_empty()
+        || !scripts.state.mods.screens.is_empty()
+        || uses_screen(inputs)
 }
 
 /// Carries out what the players did on screens of mods in this tick. The mods hear of it in the

@@ -30,6 +30,7 @@ use crate::events::Told;
 use crate::hooks::Hooks;
 use crate::input::Seat;
 use crate::module::{Adjustments, Repute, Side, Standing, relation};
+use crate::script::State;
 use crate::script::factions::{
     Asked, FactionBook, FactionLedger, Mark, Present, Running, day_of, pair,
 };
@@ -103,9 +104,8 @@ fn name_of(world: &World, faction: InternId) -> String {
 }
 
 /// Whether the players talk while the others play on, and somebody here talks now.
-fn has_private_talks(world: &World) -> bool {
-    world.resource::<Hooks>().session.conversations == Conversations::Private
-        && !world.resource::<Talking>().0.conversations.is_empty()
+fn has_private_talks(hooks: &Hooks, talking: &Talking) -> bool {
+    hooks.session.conversations == Conversations::Private && !talking.0.conversations.is_empty()
 }
 
 /// Whether the place or the story protects somebody who is here (the first rule of
@@ -115,11 +115,11 @@ fn is_safe(world: &World, reader: &Reader<'_>, who: SimId) -> bool {
     if ledger.protected.contains(&who.0) {
         return true;
     }
-    if has_private_talks(world) {
-        let talking = &world.resource::<Talking>().0;
-        if world.resource::<Held>().talks(talking, who) {
-            return true;
-        }
+    let talking = world.resource::<Talking>();
+    if has_private_talks(world.resource::<Hooks>(), talking)
+        && world.resource::<Held>().talks(&talking.0, who)
+    {
+        return true;
     }
     let Some(own) = reader.condition(who) else {
         return false;
@@ -172,11 +172,20 @@ fn present(world: &World) -> Vec<Present> {
 /// Whether the area has to do anything with factions.
 fn has_work(world: &World) -> bool {
     let state = &world.resource::<Scripts>().state;
+    has_work_with(
+        state,
+        world.resource::<Hooks>(),
+        world.resource::<Talking>(),
+    )
+}
+
+/// [`has_work`] for a system that has these parts of the area already.
+pub(super) fn has_work_with(state: &State, hooks: &Hooks, talking: &Talking) -> bool {
     !state.mods.factions.is_blank()
         || state.reputation.allegiances.is_some()
-        || world.resource::<Hooks>().session.attack_mark_ms.is_some()
-        || world.resource::<Hooks>().players.is_some()
-        || has_private_talks(world)
+        || hooks.session.attack_mark_ms.is_some()
+        || hooks.players.is_some()
+        || has_private_talks(hooks, talking)
 }
 
 /// Works it out again when the universe changed what the campaign knows about factions, so that

@@ -10,7 +10,7 @@ use bevy_ecs::query::Allow;
 use bevy_ecs::schedule::ScheduleConfigs;
 use bevy_ecs::system::ScheduleSystem;
 use sim_core::CellIds;
-use sim_core::campaign::AbsentRule;
+use sim_core::campaign::{AbsentRule, DefeatRule};
 use sim_world::craft::CraftBody;
 use sim_world::party::Pauses;
 use sim_world::{Absence, Absent, Silent};
@@ -2186,7 +2186,7 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::SimPlugin>]) -> Sched
         staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
         staged(bars::settle, Stage::StoryBars),
         staged(super::mod_systems::mod_systems, Stage::ModSystems),
-        staged(mod_events, Stage::ModEvents),
+        staged(mod_events, Stage::ModEvents).run_if(has_mod_work),
         staged(mod_mirror, Stage::ModMirror),
     ));
 
@@ -2249,8 +2249,45 @@ pub(super) fn moment(world: &World) -> sim_core::cold_cx::Moment {
     }
 }
 
+/// Whether [`mod_events`] has something to do in this tick. In a game without mods there is
+/// nearly never anything, and then the stage reads only what is here. Each part of the stage has
+/// its reasons to run in this list, so a new part needs its own reasons in it too.
+#[allow(clippy::type_complexity)]
+fn has_mod_work(
+    (hooks, scripts, inputs, talking): (
+        Res<Hooks>,
+        Res<scripts::Scripts>,
+        Res<Inputs>,
+        Res<Talking>,
+    ),
+    (events, news, requests, attacks, sent): (
+        Res<crate::kv::DeferredModEvents>,
+        Res<super::craft_news::CraftNews>,
+        Res<super::mod_campaign::ModRequests>,
+        Res<super::mod_factions::CraftAttacks>,
+        Res<super::mod_screens::Sent>,
+    ),
+    people: Query<&Fighting>,
+) -> bool {
+    let has_events = !scripts.told.is_empty() || !events.0.is_empty() || news.is_heard();
+    let has_hooks = !hooks.craft_parts.is_empty()
+        || !hooks.craft_planners.is_empty()
+        || !hooks.actors.is_empty()
+        || !hooks.prices.is_empty();
+    has_events
+        || has_hooks
+        || !requests.0.is_empty()
+        || super::mod_screens::has_work(&scripts, &inputs, &sent)
+        || scripts.state.mods.waits_for_somebody()
+        || !attacks.0.is_empty()
+        || super::mod_factions::has_work_with(&scripts.state, &hooks, &talking)
+        || hooks.session.defeat != DefeatRule::LoadSave
+        || (people.iter()).any(|of| of.0.lock.is_some() || of.0.faint.is_some())
+}
+
 /// Authority-only lossless `ModEventBus` dispatch stage (`Stage::ModEvents`, PR 4.5). At its end
-/// the changes happen that the hooks of the tick asked for.
+/// the changes happen that the hooks of the tick asked for. It runs only when there is something
+/// to do ([`has_mod_work`]).
 fn mod_events(world: &mut World) {
     super::mod_screens::obey(world);
     super::craft_hooks::run(world);

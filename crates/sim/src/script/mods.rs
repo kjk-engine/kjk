@@ -409,6 +409,11 @@ impl ModCampaign {
         })
     }
 
+    /// Whether money waits for a character who was somewhere else, or a trade for its answer.
+    pub(crate) fn waits_for_somebody(&self) -> bool {
+        !self.trades.is_empty() || self.waiting().next().is_some()
+    }
+
     pub fn encode(&self, out: &mut Writer) {
         out.u8(u8::from(!self.is_blank()));
         if self.is_blank() {

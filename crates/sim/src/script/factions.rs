@@ -115,8 +115,37 @@ pub fn pair(a: InternId, b: InternId) -> (InternId, InternId) {
 }
 
 impl FactionLedger {
+    /// Whether it says nothing. Every area asks this in every tick.
     pub fn is_blank(&self) -> bool {
-        *self == Self::default()
+        let Self {
+            reputations,
+            faded_day,
+            relations,
+            members,
+            wanted,
+            agreements,
+            next_agreement,
+            groups,
+            made,
+            marks,
+            asked,
+            safe_zones,
+            protected,
+            disguises,
+        } = self;
+        (*faded_day, *next_agreement) == (0, 0)
+            && reputations.is_empty()
+            && relations.is_empty()
+            && members.is_empty()
+            && wanted.is_empty()
+            && agreements.is_empty()
+            && groups.is_empty()
+            && made.is_empty()
+            && marks.is_empty()
+            && asked.is_empty()
+            && safe_zones.is_empty()
+            && protected.is_empty()
+            && disguises.is_empty()
     }
 
     pub fn rank(&self, who: SimId, faction: InternId) -> Option<i16> {
