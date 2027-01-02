@@ -711,6 +711,10 @@ const ZOOM_STEP: f32 = 0.05;
 /// back to.
 pub(crate) const NEAREST: &str = "0.00";
 
+/// How long the sim may take to undo a turn asked of the character
+/// (`Orbit::asked`, seconds).
+const ASKED_FOR: f32 = 0.25;
+
 /// The camera turned around the character while the orbit key is held
 /// (degrees over the view: yaw to the left, pitch down), easing back
 /// behind it once let go, or while the character stands (`standing`),
@@ -764,6 +768,10 @@ pub struct Orbit {
     /// meanwhile, and the orbit takes the camera's real turn from it
     /// (`play_view::settle_orbit`).
     pub(crate) settles: bool,
+    /// The turns to where the camera looks asked of the character while it
+    /// attacks, blocks or aims (`facing`) and not undone by the sim: how long
+    /// ago (seconds) and how far (degrees: yaw to the left, pitch down).
+    asked: Vec<(f32, Vec2)>,
     /// The orbit's turn belongs to standing or running (`may_stand`), and
     /// goes to the character once it may stand no longer.
     pub(crate) loose: bool,
@@ -863,6 +871,30 @@ impl Orbit {
         }
         self.yaw = 0.0;
         self.pitch = 0.0;
+    }
+
+    /// How much of `back` (degrees: yaw to the left, pitch down) the sim took
+    /// from the turns asked of a character that attacks, blocks or aims
+    /// (`asked`). This frame's turn is asked first. What is taken back is asked
+    /// no longer.
+    pub(crate) fn undone(&mut self, back: Vec2) -> Vec2 {
+        if !self.facing {
+            self.asked.clear();
+            return Vec2::ZERO;
+        }
+        let now = Vec2::new(-self.hand.x - self.turned.x, self.hand.y + self.turned.y);
+        if now != Vec2::ZERO {
+            self.asked.push((0.0, now));
+        }
+        let mut left = back;
+        for (_, asked) in &mut self.asked {
+            let taken = Vec2::from_array(std::array::from_fn(|i| {
+                left[i].clamp(asked[i].min(0.0), asked[i].max(0.0))
+            }));
+            *asked -= taken;
+            left -= taken;
+        }
+        back - left
     }
 
     /// Drops the camera's turn around the character as the view cuts to the
@@ -1007,6 +1039,11 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     orbit.turned = Vec2::ZERO;
     orbit.walking = false;
     orbit.settles = false;
+    let passed = time.delta_secs();
+    orbit.asked.retain_mut(|(ago, _)| {
+        *ago += passed;
+        *ago < ASKED_FOR
+    });
     orbit.facing = false;
     orbit.piloted = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some())
         && (input.actions.as_deref()).is_none_or(|actions| going(actions).is_none());

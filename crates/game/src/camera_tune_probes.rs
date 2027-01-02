@@ -43,6 +43,8 @@ struct Input {
     walk: Option<f32>,
     /// The orbit key held.
     orbit: bool,
+    /// [Attack] held.
+    attack: bool,
     /// The sim holds the character's facing, as in a saber lock.
     locked: bool,
 }
@@ -83,6 +85,7 @@ impl Scene {
         actions.look = Vec2::new(input.look, 0.0);
         actions.set_held(Action::Forward, input.forward);
         actions.set_held(Action::Orbit, input.orbit);
+        actions.set_held(Action::Attack, input.attack);
         self.world.insert_resource(actions);
         self.world.resource_mut::<Autopilot>().command =
             input.walk.map(|_| sim::Command::default());
@@ -99,11 +102,13 @@ impl Scene {
         // walk's turn replaces the turn handed to the character.
         match input.walk.filter(|_| !input.forward) {
             Some(to) => self.view += around(to - self.view).clamp(-WALK_TURN, WALK_TURN),
-            None if input.locked => {
-                let undone = orbit.hand.x;
-                crate::play_view::keep_camera(&mut orbit, undone);
+            None => {
+                let mouse = if orbit.facing { orbit.turned.x } else { 0.0 };
+                let turn = -orbit.hand.x - mouse;
+                let undone = if input.locked { -turn } else { 0.0 };
+                self.view = around(self.view + turn + undone);
+                crate::play_view::keep_camera(&mut orbit, [undone, 0.0]);
             }
-            None => self.view = around(self.view - orbit.hand.x),
         }
         crate::play_view::settle_orbit(&mut orbit, self.free_orbit);
         self.heading = around(self.heading - orbit.turned.x);
@@ -185,10 +190,11 @@ fn turn_then_run() -> Result<String, String> {
     )
 }
 
-/// The camera turned 90 degrees aside, then [Forward] held through a saber
-/// lock that holds the character's facing. When the lock ends the character
-/// must run where the camera looks.
-fn lock_then_run() -> Result<String, String> {
+/// The camera turned 90 degrees aside, then [Forward], or [Attack] with the
+/// camera still turning (`attack`), held through a saber lock that holds the
+/// character's facing. When the lock ends the character must face where the
+/// camera looks.
+fn held_through_lock(attack: bool) -> Result<String, String> {
     let mut scene = Scene::new();
     let look = Input {
         look: 10.0,
@@ -196,20 +202,23 @@ fn lock_then_run() -> Result<String, String> {
     };
     scene.run(9, look)?;
     let lock = Input {
-        forward: true,
+        forward: !attack,
+        attack,
+        look: if attack { 1.0 } else { 0.0 },
         locked: true,
         ..Input::default()
     };
     scene.run(30, lock)?;
     let held = scene.off();
-    let forward = Input {
-        forward: true,
-        ..Input::default()
+    let after = Input {
+        look: 0.0,
+        locked: false,
+        ..lock
     };
-    scene.run(2, forward)?;
+    scene.run(2, after)?;
     let off = scene.off();
     check(
-        (held - 90.0).abs() < NEAR && off.abs() < NEAR,
+        (held - if attack { 120.0 } else { 90.0 }).abs() < NEAR && off.abs() < NEAR,
         format!("{held:.1} degrees from the camera in the lock, {off:.1} after it"),
     )
 }
@@ -240,7 +249,11 @@ pub fn orbit_probes() -> Checks {
         ),
         (
             "forward held through a saber lock runs where the camera looks",
-            lock_then_run(),
+            held_through_lock(false),
+        ),
+        (
+            "an attack held through a saber lock turns the character to the camera",
+            held_through_lock(true),
         ),
     ]
 }

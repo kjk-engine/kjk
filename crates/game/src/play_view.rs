@@ -257,6 +257,10 @@ const VIEW_SETTLE_MS: f32 = 70.0;
 /// eye and cuts the body away near it (`first_person`).
 const VIEW_HEAD_CLEAR: f32 = 0.3;
 
+/// Below this pitch, up or down (degrees), the character is not at the limit
+/// the sim sets to its look.
+const PITCH_FREE: f32 = 85.0;
+
 /// Where a view glide takes the camera (`ViewGlide`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Toward {
@@ -1119,8 +1123,9 @@ pub struct View {
     /// The camera's shot last frame, where a glide starts from.
     last_shot: Option<TalkShot>,
     /// The own character in the newest snapshot, and what the sim added to
-    /// its look there (yaw, `MotionState::view_offset`).
-    view_offset: Option<(SimId, i16)>,
+    /// its look there (`MotionState::view_offset`), with the pitch it looks
+    /// at.
+    view_offset: Option<(SimId, [i16; 3], f32)>,
     /// The player looked through the own eyes last frame. The orbit key
     /// then turns the head alone (`camera_tune::Orbit::first`).
     own_eyes: bool,
@@ -2959,16 +2964,31 @@ pub(crate) fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Op
     }
 }
 
-/// The sim turned the running character by `turn` degrees (to the left above
-/// 0) without being asked to, or undid that much of a turn it was asked for:
-/// a saber lock, a grab and some lightsaber moves hold the character's
-/// facing. The orbit takes the same turn the other way, as the camera stays
-/// put. The next `camera_tune::steer` then asks for the lost turn again, and
-/// the character runs the way the keys point once the sim lets it turn.
-pub(crate) fn keep_camera(orbit: &mut crate::camera_tune::Orbit, turn: f32) {
-    if orbit.may_stand && orbit.running {
-        orbit.yaw = crate::camera_tune::around(orbit.yaw - turn);
+/// The sim turned the character by `turn` (degrees: yaw to the left above 0,
+/// pitch down) without being asked to, or undid that much of a turn it was
+/// asked for: a saber lock, a grab and some lightsaber moves hold the
+/// character's facing. The camera stays put, so the orbit takes the same turn
+/// the other way, and the next `camera_tune::steer` asks for the lost turn
+/// again until the sim lets the character turn.
+/// A running character always turns back to the way the keys point. One that
+/// attacks or blocks is asked again only for what the sim undid of its turn to
+/// the camera (`camera_tune::Orbit::asked`), as some attacks turn the character
+/// themselves.
+pub(crate) fn keep_camera(orbit: &mut crate::camera_tune::Orbit, turn: [f32; 2]) {
+    if !orbit.may_stand {
+        return;
     }
+    let lost = if orbit.running {
+        Vec2::from_array(turn)
+    } else {
+        -orbit.undone(-Vec2::from_array(turn))
+    };
+    if lost == Vec2::ZERO {
+        return;
+    }
+    orbit.yaw = crate::camera_tune::around(orbit.yaw - lost.x);
+    orbit.pitch -= lost.y;
+    orbit.loose = true;
 }
 
 /// Keeps that the player looks through the own eyes, or not (`first`), in
@@ -3086,12 +3106,20 @@ fn view_keys(
         // turns the character or holds its facing.
         let offset = (view.history.last())
             .and_then(|newest| newest.body(view.cast.seat))
-            .and_then(|body| Some((body.id, body.player?.view_offset[1])));
-        if let (Some((was, before)), Some((now, after))) = (view.view_offset, offset)
+            .and_then(|body| {
+                let player = body.player?;
+                Some((body.id, player.view_offset, player.view[0]))
+            });
+        if let (Some((was, before, _)), Some((now, after, pitch))) = (view.view_offset, offset)
             && was == now
         {
-            let turn = sim::math::short_to_degrees(after.wrapping_sub(before));
-            keep_camera(orbit, turn);
+            let [down, left] = std::array::from_fn(|i| {
+                sim::math::short_to_degrees(after[i].wrapping_sub(before[i]))
+            });
+            // At the limit of its pitch the character cannot look where the
+            // camera does, and is not asked to again.
+            let down = if pitch.abs() < PITCH_FREE { down } else { 0.0 };
+            keep_camera(orbit, [left, down]);
         }
         view.view_offset = offset;
         view.piloted = orbit.piloted;
@@ -3164,6 +3192,10 @@ fn view_keys(
         view.unarmed_view = match (view.entered, kind) {
             (_, crate::camera_tune::Kind::Default) => None,
             (Some(crate::camera_tune::Kind::Default), _) => Some(heading),
+            // Loaded with a weapon out: the default camera's own view is the
+            // one the settings have.
+            (None, _) => (view.unarmed_view)
+                .or_else(|| settings.kept_view(crate::camera_tune::Kind::Default)),
             _ => view.unarmed_view,
         };
         // A run started with a view of its own (`--camera`) keeps it in its
