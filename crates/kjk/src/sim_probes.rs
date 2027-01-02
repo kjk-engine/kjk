@@ -212,6 +212,7 @@ const GROUPS: &[Group] = &[
     ("floor items", ::sim_probes::floor_probes::probes),
     ("reputation", ::sim_probes::reputation_probes::probes),
     ("tsl", ::sim_probes::tsl_probes::probes),
+    ("area walk", ::sim_probes::area_walk_probes::probes),
     ("tsl party", ::sim_probes::tsl_probes::party_probes),
     ("mod routines", ::sim_probes::routine_probes::probes),
     ("regeneration", ::sim_probes::regen_probes::probes),

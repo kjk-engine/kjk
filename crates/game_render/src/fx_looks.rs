@@ -221,11 +221,7 @@ pub(crate) fn own_materials(
     (fx, ir, nodes): (&ModelFx, &ModelIr, &[Entity]),
     glows: &[usize],
     children: &Query<&Children>,
-    (mesh_materials, materials, mut moving): (
-        &mut Query<&mut MeshMaterial3d<OdysseyMaterial>>,
-        &mut Assets<OdysseyMaterial>,
-        Option<&mut crate::spawn::AnimatedMaterials>,
-    ),
+    (mesh_materials, materials, moving): MaterialStores,
 ) -> Option<Vec<Lit>> {
     let mut keyed: BTreeMap<usize, bool> = BTreeMap::new();
     for surfaces in fx.surfaces.values() {
@@ -237,8 +233,57 @@ pub(crate) fn own_materials(
             *keyed.entry(index).or_insert(false) |= !surface.alpha.is_empty();
         }
     }
+    copied_materials(
+        &keyed,
+        (ir, nodes),
+        glows,
+        children,
+        (mesh_materials, materials, moving),
+    )
+}
+
+/// As `own_materials`, for a creature's body, whose clips key the
+/// self-illumination of its meshes and not their alpha. A mesh with a decal
+/// texture glows at full light whatever a clip keys, as in the executable
+/// (`surface::decal_glow`), so it keeps the material it has. `None` until
+/// one of its meshes is spawned.
+pub(crate) fn glow_materials(
+    (fx, ir, nodes): (&ModelFx, &ModelIr, &[Entity]),
+    textures: &BTreeMap<String, TextureIr>,
+    children: &Query<&Children>,
+    stores: MaterialStores,
+) -> Option<Vec<Lit>> {
+    let decal = |node: usize| {
+        (ir.meshes.iter().find(|mesh| mesh.node == node))
+            .and_then(|mesh| textures.get(mesh.texture.as_ref()?))
+            .is_some_and(|texture| texture.facts.decal)
+    };
+    let keyed: BTreeMap<usize, bool> = (fx.surfaces.values().flatten())
+        .filter(|(node, surface)| !surface.illum.is_empty() && !decal(**node))
+        .map(|(&node, _)| (node, false))
+        .collect();
+    copied_materials(&keyed, (ir, nodes), &[], children, stores)
+        .filter(|lit| keyed.is_empty() || !lit.is_empty())
+}
+
+/// The meshes' materials, the materials and those that scroll and flip.
+type MaterialStores<'a, 'w, 's, 'q> = (
+    &'a mut Query<'w, 's, &'q mut MeshMaterial3d<OdysseyMaterial>>,
+    &'a mut Assets<OdysseyMaterial>,
+    Option<&'a mut crate::spawn::AnimatedMaterials>,
+);
+
+/// A material of its own for each mesh of the `keyed` nodes, each with
+/// whether a clip keys its alpha.
+fn copied_materials(
+    keyed: &BTreeMap<usize, bool>,
+    (ir, nodes): (&ModelIr, &[Entity]),
+    glows: &[usize],
+    children: &Query<&Children>,
+    (mesh_materials, materials, mut moving): MaterialStores,
+) -> Option<Vec<Lit>> {
     let mut lit = Vec::new();
-    for (&node, &fades) in &keyed {
+    for (&node, &fades) in keyed {
         let Some(mesh) = ir.meshes.iter().find(|mesh| mesh.node == node) else {
             continue;
         };
