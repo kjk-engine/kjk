@@ -39,7 +39,15 @@ pub fn shared(settings: &Settings, number: usize) -> Result<SharedPreset, String
     let quoted = |words: &str| serde_json::Value::from(words).to_string();
     let table = |name: &str, binds: &[(String, String)]| {
         let lines: String = (binds.iter())
-            .map(|(control, bound)| format!("{control} = {}\n", quoted(bound)))
+            .map(|(control, bound)| {
+                // A mod's input may have a dot in its ID, which would be a table.
+                let control = if control.contains('.') {
+                    quoted(control)
+                } else {
+                    control.clone()
+                };
+                format!("{control} = {}\n", quoted(bound))
+            })
             .collect();
         format!("\n[controls.presets.{name}]\n{lines}")
     };
@@ -101,14 +109,18 @@ pub fn mistakes(manifest: &record::ModManifest, sets: &[ui::vm::PadSet]) -> Vec<
             if manifest.requires_mods.contains(&preset.mode) {
                 continue;
             }
-            if preset.mode.contains(['.', '-']) {
+            if preset.mode == manifest.id {
+                found.push(format!(
+                    "{of} names this mod's own ID as its `mode`: a combat mode's own preset has no `mode`"
+                ));
+            } else if preset.mode.contains(['.', '-']) {
                 found.push(format!(
                     "{of} is for the combat mode of the mod {0:?}: add `mods = [{0:?}]` to `[requires]`, so that the launcher tells a player who does not have that mod",
                     preset.mode
                 ));
             } else {
                 found.push(format!(
-                    "{of} is for the mode {:?}, which kjk does not have: use {:?}, {:?} or the ID of a mod's combat mode",
+                    "{of} is for the mode {0:?}, which kjk does not have: use {1:?} or {2:?}. If {0:?} is the ID of a mod with a combat mode, add `mods = [{0:?}]` to `[requires]`",
                     preset.mode,
                     record::CONTROL_MODE_JA,
                     record::CONTROL_MODE_CLASSIC
@@ -441,7 +453,16 @@ pub(crate) fn probe() -> Result<String, String> {
         && said(&["jmp", "no control"])
         && said(&["crouch", "Fire", "no button"])
         && said(&["jump", "kick", "South"])
-        && said(&["clasic", "does not have"]);
+        && said(&["clasic", "does not have", "[requires]"]);
+    // A mode's own preset, which names its own ID.
+    let own = read(&preset("Mine", "mode = \"me.controls\"", "jump = \"LS\""))?;
+    let own_id = own.id.clone();
+    let mut named = own;
+    for preset in &mut named.controls.as_mut().expect("its controls").presets {
+        preset.mode.clone_from(&own_id);
+    }
+    let own = mistakes(&named, &sets);
+    let ok = ok && own.len() == 1 && own[0].contains("own ID");
     // For another mod's mode: what it needs is asked for once.
     let other = "mode = \"zed.duels\"";
     let unsaid = read(&preset("Duelist", other, "jump = \"LS\""))?;
@@ -461,7 +482,8 @@ pub(crate) fn probe() -> Result<String, String> {
 
 /// A preset saved in the combat mode of a mod, shared:
 /// - it binds the same for a player who has that mod, a control of the game's,
-///   one of the mod's own and a button for guns alike;
+///   one of the mod's own and a button for guns alike; one with `-` or `.` in
+///   its ID too, and one with the name of a control of the game's beside it;
 /// - it requires that mod, and one for Jedi Academy or Classic requires none;
 /// - with that mod it loads after it. Without it, it alone is paused, for the
 ///   missing mod, and changes nothing two players must agree on;
@@ -490,6 +512,21 @@ name = "Taunt"
 kind = "action"
 tag = 1
 
+[inputs.force-push]
+name = "Push"
+kind = "action"
+tag = 2
+
+[inputs."stance.low"]
+name = "Low stance"
+kind = "action"
+tag = 3
+
+[inputs.kick]
+name = "Flying kick"
+kind = "action"
+tag = 4
+
 [controls]
 set = "Duels"
 leaves_out = []
@@ -517,6 +554,10 @@ guns = true
     settings.apply("pad.stealth", "none");
     settings.apply("pad.lock_on", "none");
     settings.apply("pad_gun.aim", "DPadUp");
+    settings.apply("modpad.zed.duels.force-push", "LB+DPadLeft:Hold");
+    settings.apply("modpad.zed.duels.stance.low", "LB+DPadRight:Hold");
+    settings.apply("modpad.zed.duels.kick", "LB+LeftThumb:Hold");
+    settings.apply("pad.kick", "LB+RightThumb:Hold");
     settings.apply(PAD_PRESET_SAVE, "custom_2");
     let made = round_trip(&settings, 2, &inputs, &[])?;
     for bind in [
@@ -525,6 +566,10 @@ guns = true
         "taunt = \"RightThumb\"",
         "[controls.presets.gamepad_guns]",
         "aim = \"DPadUp\"",
+        "\nforce-push = \"LB+DPadLeft:Hold\"",
+        "\n\"stance.low\" = \"LB+DPadRight:Hold\"",
+        "\n\"inputs.kick\" = \"LB+LeftThumb:Hold\"",
+        "\nkick = \"LB+RightThumb:Hold\"",
     ] {
         if !made.contains(bind) {
             return Err(format!("no {bind} in {made}"));

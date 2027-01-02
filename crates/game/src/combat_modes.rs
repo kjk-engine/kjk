@@ -1566,6 +1566,17 @@ fn own_defaults(own: &session::mod_hooks::ResolvedControlSet, keys: bool) -> Vec
         .collect()
 }
 
+/// The control that `name` is in the tables of the set of controls `set`, as
+/// the settings name it: one of the game's, or one of the set's `inputs`
+/// (`settings::own_input`).
+fn named_control(set: &str, name: &str, inputs: impl Fn(&str) -> bool) -> Option<String> {
+    if crate::settings::games_control(name) {
+        return Some(name.to_string());
+    }
+    crate::settings::own_input(name, inputs)
+        .map(|id| format!("{}{set}.{id}", ui::screens::control_sets::MOD_PAD))
+}
+
 /// The buttons the mod `id` gives the game's own controls with a gun
 /// (`gamepad_guns`), as the settings name them; `none` for its button with any
 /// weapon alone. One that is no control or no button is left out, and the log
@@ -1577,12 +1588,7 @@ fn own_guns(
 ) -> Vec<(String, String)> {
     (given.iter())
         .filter_map(|(name, bound)| {
-            let known = (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name);
-            let own = if known {
-                Some(name.clone())
-            } else {
-                inputs(name).then(|| format!("{}{id}.{name}", ui::screens::control_sets::MOD_PAD))
-            };
+            let own = named_control(id, name, &inputs);
             let chord = if bound == crate::settings::UNBOUND {
                 Some(crate::settings::GUN_SAME.to_string())
             } else {
@@ -1615,11 +1621,7 @@ fn own_presets(
             }
             return found;
         }
-        let key = if (crate::settings::ACTIONS.iter()).any(|(_, own, ..)| own == name) {
-            Some(name.clone())
-        } else {
-            inputs(name).then(|| format!("{}{set}.{name}", ui::screens::control_sets::MOD_PAD))
-        };
+        let key = named_control(set, name, &inputs);
         let chord = if bound == crate::settings::UNBOUND {
             Some(bound.clone())
         } else {

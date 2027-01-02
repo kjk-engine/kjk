@@ -2755,16 +2755,11 @@ pub(super) fn modified() -> Vec<Check> {
                 built_in == wanted()
                     && custom_name == "Custom bindings"
                     && in_place == wanted()
-                    && elsewhere
-                        == (
-                            pad_presets::NAME,
-                            0,
-                            [vec![setting("pad.preset", "default")], wanted()].concat(),
-                        )
+                    && elsewhere == (question::REPLACE_YOURS, 0, Vec::new())
                     && aside_first == "Default"
                     && asked_aside.0 == question::REPLACE_YOURS,
             )
-            .map(|()| "an edit on the Custom bindings changes them in use, one elsewhere applies that preset first, and one over Custom bindings kept aside asks".into()),
+            .map(|()| "an edit on the Custom bindings changes them in use, one on another page, or over Custom bindings kept aside, asks".into()),
         ),
     ]
 }
@@ -3268,14 +3263,17 @@ pub(super) fn questions_start_on_no() -> Vec<Check> {
 ///   choosing it sets nothing and leaves the box open.
 /// - With a slot empty, it saves them there, and then makes the edit.
 /// - Replace lets them go, and then makes the edit, either way.
+/// - On another preset's page that preset is applied first, which keeps aside
+///   the Custom bindings in use, and then the answer and the edit.
 pub(super) fn replace_box_slots() -> Vec<Check> {
     use crate::screens::key_mapping::{PAD_CUSTOM_MAX, PAD_YOURS_DROP, PAD_YOURS_SAVE};
     let mut assets = Fake::new();
     if let Err(why) = layouts(&mut assets) {
         return vec![check("pad_replace_box_slots", Err(why))];
     }
-    let word = question::replace_word(None, &[("pad.jump".into(), "none".into())]);
-    let mut chosen = |saved: usize, ups: usize| {
+    let change = [("pad.jump".to_string(), "none".to_string())];
+    let mut chosen = |saved: usize, ups: usize, page: Option<&str>| {
+        let word = question::replace_word(page, &change);
         let mut vm = view("default");
         vm.pad_yours = Some(("lt_block".into(), vm.pad_presets[1].1.clone()));
         vm.pad_customs = vec![vm.pad_presets[1].1.clone(); saved];
@@ -3299,17 +3297,30 @@ pub(super) fn replace_box_slots() -> Vec<Check> {
             ("pad.jump".to_string(), "none".to_string()),
         ]
     };
-    let full_save = chosen(PAD_CUSTOM_MAX, 2);
-    let full_replace = chosen(PAD_CUSTOM_MAX, 1);
-    let save = chosen(1, 2);
+    let full_save = chosen(PAD_CUSTOM_MAX, 2, None);
+    let full_replace = chosen(PAD_CUSTOM_MAX, 1, None);
+    let save = chosen(1, 2, None);
+    let paged = [2, 1].map(|ups| chosen(1, ups, Some("lt_block")).1);
+    let first = |answer| {
+        [
+            vec![("pad.preset".to_string(), "lt_block".to_string())],
+            edit(answer),
+        ]
+        .concat()
+    };
     let ok = full_save == (Some(true), Vec::new(), true)
         && full_replace == (Some(true), edit((PAD_YOURS_DROP, "")), false)
-        && save == (Some(false), edit((PAD_YOURS_SAVE, "custom_2")), false);
+        && save == (Some(false), edit((PAD_YOURS_SAVE, "custom_2")), false)
+        && paged
+            == [
+                first((PAD_YOURS_SAVE, "custom_2")),
+                first((PAD_YOURS_DROP, "")),
+            ];
     vec![check(
         "pad_replace_box_slots",
         expect(
             &format!(
-                "(greyed, set, open): full, Save {full_save:?}; full, Replace {full_replace:?}; one saved, Save {save:?}"
+                "(greyed, set, open): full, Save {full_save:?}; full, Replace {full_replace:?}; one saved, Save {save:?}; on a page {paged:?}"
             ),
             ok,
         )
@@ -6977,5 +6988,222 @@ pub(super) fn set_acts() -> Vec<Check> {
             good,
         )
         .map(|()| "a mode's own buttons and lines named, and the rest left out".into()),
+    )]
+}
+
+/// Edits that would lose Custom bindings, by the ways the picker does not go:
+/// - Unbound in the Bindings list's entry, with Custom bindings kept aside, the
+///   question stays open, and sets nothing by itself.
+/// - Replace on the page of the preset that the Custom bindings in use come
+///   from asks about them too: it never writes that page's changes over them.
+/// - Once such an edit is made, the Layout tab shows the Custom bindings' page,
+///   which the game says is both tabs' (`ViewModel::pad_page`).
+pub(super) fn edits_keep_yours() -> Vec<Check> {
+    use crate::screens::{bind_more, key_mapping::PAD_YOURS};
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_edits_keep_yours", Err(why))];
+    }
+    let mut aside = view("default");
+    aside.pad_yours = Some(("default".into(), aside.pad_keys.clone()));
+    let mut unbound = |name: &str| {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_menu::BINDINGS, &aside);
+        stack.open("key_entry:pad.jump", &aside);
+        stack.step(&mut assets, &aside, &keys(&[]));
+        let raw = UiInput {
+            raw: vec![name.to_string()],
+            ..keys(&[])
+        };
+        let sets = set(&stack.step(&mut assets, &aside, &raw).intents);
+        (top(&stack), sets)
+    };
+    let unbinds = ["Backspace", "Delete"].map(&mut unbound);
+    let mut live = view("");
+    live.pad_base = "default".into();
+    let word = "Jump is on A\nsays\n1\ndefault\nA\tpad.jump\tnone";
+    let replaces = bind_more::ask(word, &live).is_some_and(|mut asked| {
+        let mut out = Vec::new();
+        crate::screen::Screen::press(&mut asked, "BTN_CANCEL", &live, &mut out);
+        let asks = |intent: &Intent| matches!(intent, Intent::OpenFor(name, _) if *name == question::REPLACE_YOURS);
+        out.iter().any(asks) && !out.iter().any(|intent| matches!(intent, Intent::Setting(..)))
+    });
+    let mut stack = Stack::new(crate::screens::open);
+    live.pad_page = "default".into();
+    stack.open(pad_presets::NAME, &live);
+    stack.step(&mut assets, &live, &keys(&[]));
+    let before = words(&stack, "LBL_NAME", &live);
+    live.pad_page = PAD_YOURS.into();
+    stack.step(&mut assets, &live, &keys(&[]));
+    stack.step(&mut assets, &live, &keys(&[]));
+    let after = words(&stack, "LBL_NAME", &live);
+    vec![check(
+        "pad_edits_keep_yours",
+        expect(
+            &format!(
+                "unbound {unbinds:?}; Replace asks {replaces}; page {before:?}, then {after:?}"
+            ),
+            unbinds
+                .iter()
+                .all(|(top, sets)| *top == question::REPLACE_YOURS && sets.is_empty())
+                && replaces
+                && before == "Default"
+                && after == "Custom bindings",
+        )
+        .map(|()| {
+            "unbinding and Replace ask about Custom bindings, and their page shows after an edit"
+                .into()
+        }),
+    )]
+}
+
+/// The key entry and the Layout tab's picker at their edges:
+/// - Both sticks clicked in one frame and held unbind, as one after the other.
+/// - With the chord modifier on a stick, an unbind let go early leaves it up: a
+///   button pressed after binds alone.
+/// - No swap moves Second set onto a face button, which its slots are on.
+/// - None on the chord modifier's button unbinds nothing, as it names no Block.
+/// - In the "Guns" view the rows that open an entry are those with a button for
+///   guns of their own, in a set that leaves out an action before them.
+pub(super) fn entry_edges() -> Vec<Check> {
+    use crate::screens::key_mapping::{Asking, At, Device};
+    let mut assets = Fake::new();
+    if let Err(why) = layouts(&mut assets) {
+        return vec![check("pad_entry_edges", Err(why))];
+    }
+    let raw = |names: &[&str]| UiInput {
+        raw: names.iter().map(|name| name.to_string()).collect(),
+        ..keys(&[])
+    };
+    let mut entered = |vm: &ViewModel, frames: &[&[&str]]| {
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_menu::BINDINGS, vm);
+        stack.open("key_entry:pad.jump", vm);
+        stack.step(&mut assets, vm, &keys(&[]));
+        let mut sets = Vec::new();
+        for frame in frames {
+            sets.extend(set(&stack.step(&mut assets, vm, &raw(frame)).intents));
+        }
+        sets
+    };
+    let vm = view("default");
+    let both = entered(
+        &vm,
+        &[
+            &["Pad:LeftThumb", "Pad:RightThumb"],
+            &["Held:Pad:LeftThumb"],
+        ],
+    );
+    let mut on_stick = vm.clone();
+    for row in &mut on_stick.pad_keys {
+        if row.action == "modifier" {
+            row.key = "LeftThumb".into();
+        }
+    }
+    let early = entered(
+        &on_stick,
+        &[
+            &["Pad:LeftThumb"],
+            &["Pad:RightThumb"],
+            &["Released:Pad:LeftThumb"],
+            &["Released:Pad:RightThumb"],
+            &["Pad:DPadLeft"],
+            &["Held:Pad:DPadLeft"],
+            &["Released:Pad:DPadLeft"],
+        ],
+    );
+    let second = [
+        row("jump", "Jump", "South"),
+        row("second_set", "Second set", "LB+RightTrigger:Hold"),
+    ];
+    let unbinds = |current: &str| {
+        Asking {
+            device: Device::Pad,
+            action: "jump",
+            current,
+            rows: &[row("jump", "Jump", current), second[1].clone()],
+            gun: false,
+            at: At::Box(0),
+        }
+        .swap_unbinds("LB+RightTrigger:Hold", &second[1..])
+    };
+    let swaps = ["South", "LB+West:Hold", "DPadUp"].map(unbinds);
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open(pad_presets::NAME, &vm);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    stack.press("BTN_PAD_LeftTrigger");
+    stack.step(&mut assets, &vm, &keys(&[]));
+    stack.step(&mut assets, &vm, &keys(&[]));
+    stack.click_row(pad_presets::SLOTS, 0);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let picker = (stack.state_of(pad_presets::PICKS, &vm))
+        .and_then(|state| state.list)
+        .and_then(|list| {
+            Some((
+                list.rows.first()?.text.clone(),
+                list.rows.first()?.look.greyed,
+            ))
+        });
+    stack.click_row(pad_presets::PICKS, 0);
+    let none = set(&stack.step(&mut assets, &vm, &keys(&[])).intents);
+    let mut guns = vm.clone();
+    guns.gun_view = true;
+    for row in &mut guns.pad_keys {
+        // The rest have their button with any weapon, which opens nothing here.
+        if ["kick", "crouch"].contains(&row.action.as_str()) {
+            row.gun = Some("LB+DPadUp".into());
+            row.gun_key = Some("LB+DPadUp".into());
+        }
+    }
+    guns.pad_set = "zed".into();
+    guns.pad_sets = vec![crate::vm::PadSet {
+        id: "zed".into(),
+        name: "Zed".into(),
+        binds: true,
+        off: vec!["jump".into(), "modifier".into()],
+        ..Default::default()
+    }];
+    let mut stack = Stack::new(crate::screens::open);
+    stack.open(pad_menu::BINDINGS, &guns);
+    stack.step(&mut assets, &guns, &keys(&[]));
+    let list = (stack.state_of("LST_EventList", &guns))
+        .and_then(|state| state.list)
+        .map_or_else(Vec::new, |list| list.rows);
+    let mut opened = Vec::new();
+    for (at, shown) in list.iter().enumerate() {
+        let label = fmt_odyssey::code_page(&shown.text);
+        let Some(own) = guns.pad_keys.iter().find(|row| row.label == label) else {
+            continue;
+        };
+        let mut stack = Stack::new(crate::screens::open);
+        stack.open(pad_menu::BINDINGS, &guns);
+        stack.step(&mut assets, &guns, &keys(&[]));
+        stack.click_row("LST_EventList", at);
+        stack.step(&mut assets, &guns, &keys(&[]));
+        stack.step(&mut assets, &guns, &keys(&[]));
+        if top(&stack) == "key_entry" {
+            opened.push((own.label.clone(), own.key.clone()));
+        }
+    }
+    let mut own: Vec<&str> = (opened.iter())
+        .filter(|(_, key)| !key.is_empty())
+        .map(|(label, _)| label.as_str())
+        .collect();
+    own.sort_unstable();
+    vec![check(
+        "pad_entry_edges",
+        expect(
+            &format!(
+                "both sticks at once {both:?}; after an unbind let go {early:?}; swaps that unbind {swaps:?}; None on LB {picker:?} {none:?}; rows with guns that open {own:?}"
+            ),
+            both == [("pad.jump".to_string(), "none".to_string())]
+                && early == [("pad.jump".to_string(), "DPadLeft:Hold".to_string())]
+                && swaps == [true, true, false]
+                && picker == Some((b"None".to_vec(), true))
+                && none.is_empty()
+                && own == ["Crouch (hold)", "Kick"],
+        )
+        .map(|()| "sticks at once, a stick as the modifier, Second set's swap, None on LB, rows with guns".into()),
     )]
 }

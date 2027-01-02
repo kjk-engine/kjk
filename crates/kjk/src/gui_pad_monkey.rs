@@ -763,9 +763,12 @@ impl Run<'_> {
         if !allowed {
             self.breaks.push(format!("{when}: stack {screens:?}"));
         }
-        // The question about Custom bindings kept aside opens only while
-        // there are some.
-        if top == question::REPLACE_YOURS && self.staged.vm().pad_yours.is_none() {
+        // The question about Custom bindings opens only while there are some,
+        // kept aside or in use.
+        if top == question::REPLACE_YOURS
+            && self.staged.vm().pad_yours.is_none()
+            && !pad_presets::yours_live(self.staged.vm())
+        {
             self.breaks
                 .push(format!("{when}: asked to replace no Custom bindings"));
         }

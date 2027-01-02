@@ -300,12 +300,42 @@ pub fn mod_pad_chord(raw: &str) -> Option<crate::pad::Chord> {
 /// Whether `name` is a control a preset for the set of controls `set` may bind:
 /// the game's own, the set's, or the chord modifier.
 pub(crate) fn set_has_control(set: &ui::vm::PadSet, name: &str) -> bool {
-    let own = format!("{MODPAD_PREFIX}{}.{name}", set.id);
     name == record::CONTROL_MODIFIER
         || (ACTIONS.iter()).any(|(action, known, ..)| {
             known == &name && !STICK.contains(action) && !PAD_UNSHOWN.contains(action)
         })
-        || set.own.iter().any(|(key, _)| *key == own)
+        || own_input(name, set_inputs(set)).is_some()
+}
+
+/// Before the ID of a mod's input that has the name of one of the game's
+/// controls, in a mod's own tables: `"inputs.jump"` is the mod's, `jump` the
+/// game's.
+pub(crate) const OWN_INPUT: &str = "inputs.";
+
+/// The mod's input that `name` means in the mod's own tables, where `inputs`
+/// says which it has. None for one of the game's controls, which a name both
+/// have is (`OWN_INPUT`), and for a name neither has.
+pub(crate) fn own_input(name: &str, inputs: impl Fn(&str) -> bool) -> Option<&str> {
+    if games_control(name) {
+        return None;
+    }
+    if inputs(name) {
+        return Some(name);
+    }
+    name.strip_prefix(OWN_INPUT).filter(|id| inputs(id))
+}
+
+/// Whether `name` is one of the game's controls.
+pub(crate) fn games_control(name: &str) -> bool {
+    ACTIONS.iter().any(|(_, own, ..)| *own == name)
+}
+
+/// Which inputs the set of controls `set` has of its own.
+fn set_inputs(set: &ui::vm::PadSet) -> impl Fn(&str) -> bool + '_ {
+    let prefix = format!("{MODPAD_PREFIX}{}.", set.id);
+    move |id| {
+        (set.own.iter()).any(|(key, _)| key.strip_prefix(&prefix).is_some_and(|own| own == id))
+    }
 }
 
 /// Whether a preset may bind `name` to `bound`: a button, several, or none.
@@ -333,16 +363,11 @@ pub(crate) fn preset_clashes(
             if name == record::CONTROL_MODIFIER {
                 values
                     .extend(preset_modifier(bound).map(|(name, value)| (preset_key(&name), value)));
-            } else if let Some(chords) = mod_pad_chords(bound) {
-                let own = format!("{prefix}{name}");
-                let of_set = set.own.iter().any(|(key, _)| *key == own);
-                let key = if of_set { own } else { preset_key(name) };
-                values.insert(key, chords_name(&chords));
             } else {
-                let own = format!("{prefix}{name}");
-                let of_set = set.own.iter().any(|(key, _)| *key == own);
-                let key = if of_set { own } else { preset_key(name) };
-                values.insert(key, UNBOUND.into());
+                let key = own_input(name, set_inputs(set))
+                    .map_or_else(|| preset_key(name), |id| format!("{prefix}{id}"));
+                let bound = mod_pad_chords(bound).map(|chords| chords_name(&chords));
+                values.insert(key, bound.unwrap_or_else(|| UNBOUND.into()));
             }
         }
         let pads = Settings::defaults_with(&values).pads();
@@ -2864,7 +2889,10 @@ impl Settings {
         // An edit that makes new Custom bindings replaces the ones kept
         // aside: there is only ever one set (the menu asks first,
         // `pad_presets::ask_replace_yours`).
-        if matched.is_empty() && pad_binding(key) && self.yours_kept() {
+        let binding = pad_binding(key)
+            || (self.own_mod_prefix())
+                .is_some_and(|own| mod_pad_name(key).is_some_and(|name| name.starts_with(&own)));
+        if matched.is_empty() && binding && self.yours_kept() {
             self.drop_yours();
         }
         // An edit that makes Custom bindings of the preset whose page both
@@ -2872,7 +2900,7 @@ impl Settings {
         // tabs show the bindings just changed, in use, and not that preset
         // as one to apply.
         if matched.is_empty()
-            && pad_binding(key)
+            && binding
             && (self.pad_edits.shown.is_empty() || self.pad_edits.shown == before)
         {
             self.pad_edits.shown = PAD_YOURS.to_string();
@@ -4241,7 +4269,13 @@ impl Settings {
                 Some(name) => (true, name),
                 None => (false, key.strip_prefix("pad.").unwrap_or(key)),
             };
-            let name = name.strip_prefix(&own).unwrap_or(name);
+            // The mode's own input with the name of one of the game's controls
+            // says whose it is.
+            let name = match name.strip_prefix(&own) {
+                Some(id) if games_control(id) => format!("{OWN_INPUT}{id}"),
+                Some(id) => id.to_string(),
+                None => name.to_string(),
+            };
             let before = was.get(key).map_or("", String::as_str);
             // With the chord modifier moved, all it binds: a default's chord is
             // read otherwise then.
@@ -4255,7 +4289,7 @@ impl Settings {
             } else {
                 &mut shared.gamepad
             };
-            table.push((name.to_string(), bound.to_string()));
+            table.push((name, bound.to_string()));
         }
         if let Some(button) = modifier {
             (shared.gamepad).push((record::CONTROL_MODIFIER.into(), button.to_string()));
@@ -4301,9 +4335,17 @@ impl Settings {
     }
 
     /// The bindings in use kept aside as Custom bindings, with the preset
-    /// they come from, over any kept before. A mod's binding is not kept:
-    /// it belongs to no preset.
+    /// they come from. Any kept before are saved as a preset of their own in
+    /// the first empty slot: the preset in use deleted, or its mod taken out,
+    /// makes its buttons Custom bindings beside them. A mod's binding is not
+    /// kept: it belongs to no preset.
     fn keep_yours(&mut self) {
+        if self.yours_kept()
+            && let Some(free) = (1..=PAD_CUSTOM_MAX).find(|number| !self.pad_custom_saved(*number))
+        {
+            let kept = self.yours_bindings();
+            self.set_pad_custom(free, &kept);
+        }
         let base = self.pad_base_name();
         let bindings = self.pad_bindings();
         let own = self.own_mod_prefix();
@@ -4513,7 +4555,7 @@ impl Settings {
                 Some((*action, Some(chords)))
             })
             .collect();
-        let named = second_set_kept(&self.values, named);
+        let named = second_set_kept(named);
         crate::pad::PadMap::with_modifier_held(
             self.modifier_button(),
             !self.modifier_unbound(),
@@ -5822,6 +5864,17 @@ fn pad_unshown(read: &mut BTreeMap<String, String>) -> bool {
         let named: Vec<String> = chords.into_iter().map(crate::pad::Chord::name).collect();
         read.insert(orbit_name, named.join(&GUN_SEPARATOR.to_string()));
     }
+    // A player who crouched with Crouch (toggle) alone keeps its buttons, on the
+    // one Crouch, which "Toggle crouch" then makes toggle.
+    if read.get("pad.crouch").is_some_and(|hold| hold == UNBOUND)
+        && let Some(toggle) =
+            (read.get("pad.crouch_toggle")).filter(|toggle| pad_chords_named(toggle).is_some())
+    {
+        let toggle = toggle.clone();
+        read.insert("pad.crouch".into(), toggle);
+        let on = ui::screens::options::CROUCH_TOGGLE;
+        read.insert(on.into(), "true".into());
+    }
     for (action, name, ..) in ACTIONS {
         if PAD_UNSHOWN.contains(&action) {
             dropped |= read.remove(&format!("pad.{name}")).is_some();
@@ -6663,8 +6716,14 @@ impl Settings {
         let with = |rows: &mut Vec<KeyRow>, preset: BTreeMap<String, String>| {
             let mut settings = Settings::defaults();
             settings.values.extend(self.preset_leaves());
-            (settings.values)
-                .extend((preset.into_iter()).filter(|(name, _)| mod_pad_name(name).is_some()));
+            // With the preset's chord modifier, whose button the mods' follow,
+            // and the sets, which say whose each is (`mod_shared`).
+            settings.pad_sets.clone_from(&self.pad_sets);
+            (settings.values).insert(PAD_LIVE.into(), self.pad_set().to_string());
+            (settings.values).extend(
+                (preset.into_iter())
+                    .filter(|(name, _)| name == PAD_MODIFIER || mod_pad_name(name).is_some()),
+            );
             let made = settings.pad_rows_with_mods(inputs);
             let mods = made.iter().position(|row| row.action.is_empty());
             rows.extend(made.into_iter().skip(mods.unwrap_or(usize::MAX)));
@@ -7631,18 +7690,17 @@ pub(crate) fn gun_setting_checks() -> sim::probe::Checks {
 }
 
 /// The controller's bindings a file names (`Settings::pads_kept`), with
-/// Second set left unbound where the file is older than it (names no
-/// `pad.second_set`) and binds another action to Second set's default
+/// Second set left unbound where the file names no button for it (it is older
+/// than Second set, or names one Second set cannot be on) and binds another action to Second set's default
 /// chord (LB with RB held): that action keeps the chord, and the action
 /// bar's second set (slots 5 to 8) is unreached until Second set is bound
 /// again. Done as the file is read, every time, so the file itself is never
 /// changed for it.
 fn second_set_kept(
-    values: &BTreeMap<String, String>,
     mut named: Vec<(Action, Option<Vec<crate::pad::Chord>>)>,
 ) -> Vec<(Action, Option<Vec<crate::pad::Chord>>)> {
     let set = crate::pad::PadMap::defaults().chord(Action::SecondSet);
-    let taken = !values.contains_key(&format!("pad.{}", ui::screens::key_mapping::SECOND_SET))
+    let taken = !(named.iter()).any(|(action, _)| *action == Action::SecondSet)
         && named.iter().any(|(action, chords)| {
             *action != Action::SecondSet
                 && chords

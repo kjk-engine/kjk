@@ -1258,6 +1258,7 @@ pub(super) fn file_checks() -> sim::probe::Checks {
         ),
         ("camera_defaults", camera_defaults()),
         ("edit_shows_custom_page", edit_shows_custom_page()),
+        ("custom_never_lost", custom_never_lost()),
         ("new presets count up as they are saved", presets_count_up()),
         (
             "controller bindings kept per set of controls",
@@ -1271,7 +1272,8 @@ pub(super) fn file_checks() -> sim::probe::Checks {
 /// in use makes Custom bindings, and both tabs then show them: the page
 /// shown moves to the Custom bindings' page (`PAD_YOURS`), so the tabs
 /// never show the preset left behind as one to apply, with its old
-/// bindings. A page shown of another preset (browsed) stays as it is.
+/// bindings. A page shown of another preset (browsed) stays as it is. A
+/// control of the mode's own (Classic's Queue clear) does the same.
 fn edit_shows_custom_page() -> Result<String, String> {
     use ui::screens::key_mapping::{PAD_PAGE, PAD_YOURS};
     let mut settings = Settings::defaults();
@@ -1282,9 +1284,67 @@ fn edit_shows_custom_page() -> Result<String, String> {
     browsing.apply(PAD_PAGE, "lt_block");
     browsing.apply("pad.crouch", "North");
     let kept = browsing.pad_saved().1;
+    let mut classic = Settings::defaults();
+    classic.apply(PAD_LIVE, "kjk.kotor.classic_rtwp");
+    classic.apply(PAD_PAGE, "default");
+    classic.apply("modpad.kjk.kotor.classic_rtwp.queue_clear", "LB+East");
+    let own = classic.pad_saved().1;
     check(
-        moved == PAD_YOURS && kept == "lt_block",
-        format!("page after an edit on Default's page: {moved:?}; on LT Block's: {kept:?}"),
+        moved == PAD_YOURS && kept == "lt_block" && own == PAD_YOURS,
+        format!(
+            "page after an edit on Default's page: {moved:?}; on LT Block's: {kept:?}; of Classic's own control: {own:?}"
+        ),
+    )
+}
+
+/// Custom bindings are never lost unasked:
+/// - In use, with an edit made on another preset's page: what Save as new
+///   preset in the question does (`question::replace_yours`) saves them, and
+///   the edit is then made on that preset.
+/// - Kept aside, with the preset in use deleted and another applied: they are
+///   saved as a preset, and the deleted one's buttons are the ones kept.
+fn custom_never_lost() -> Result<String, String> {
+    use ui::screens::key_mapping::{PAD_PRESET_DELETE, PAD_YOURS, PAD_YOURS_SAVE};
+    let lt_block = PAD_PRESETS[1].0;
+    let value = |settings: &Settings, key: &str| settings.value(key).unwrap_or("").to_string();
+    let mut edited = Settings::defaults();
+    edited.apply("pad.jump", "North");
+    edited.apply(PAD_PRESET, lt_block);
+    edited.apply(PAD_YOURS_SAVE, "custom_1");
+    edited.apply("pad.kick", "DPadUp");
+    let on_page = (
+        value(&edited, "pad.jump") != "North",
+        value(&edited, "pad.kick"),
+        edited.pad_base_name(),
+    );
+    edited.apply(PAD_PRESET, "custom_1");
+    let saved = value(&edited, "pad.jump");
+    let mut deleted = Settings::defaults();
+    deleted.apply("pad.crouch", "none");
+    deleted.apply(PAD_PRESET_SAVE, "custom_1");
+    deleted.apply(PAD_PRESET, "default");
+    deleted.apply("pad.jump", "North");
+    deleted.apply(PAD_PRESET, "custom_1");
+    deleted.apply(PAD_PRESET_DELETE, "custom_1");
+    deleted.apply(PAD_PRESET, "default");
+    let now = deleted.pad_preset_name();
+    let mut theirs = deleted.clone();
+    theirs.apply(PAD_PRESET, "custom_1");
+    let rescued = value(&theirs, "pad.jump");
+    deleted.apply(PAD_PRESET, PAD_YOURS);
+    let kept = (
+        value(&deleted, "pad.jump") != "North",
+        value(&deleted, "pad.crouch"),
+    );
+    check(
+        on_page == (true, "DPadUp".to_string(), lt_block.to_string())
+            && saved == "North"
+            && now == "default"
+            && rescued == "North"
+            && kept == (true, "none".to_string()),
+        format!(
+            "edited on LT Block's page {on_page:?}, saved Jump on {saved:?}; deleted, {now:?} in use, Jump saved on {rescued:?}, kept {kept:?}"
+        ),
     )
 }
 
@@ -2042,6 +2102,18 @@ fn next_feat_style() -> Result<String, String> {
 /// the file no longer has it. A Crouch (toggle) chosen for the controller
 /// later is refused.
 fn pad_one_crouch() -> Result<String, String> {
+    // Crouch (toggle) alone bound: its button is the one Crouch's, toggling.
+    let mut alone: BTreeMap<String, String> =
+        [("pad.crouch", UNBOUND), ("pad.crouch_toggle", "North")]
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .into();
+    pad_unshown(&mut alone);
+    let toggles = alone.get(ui::screens::options::CROUCH_TOGGLE);
+    if alone.get("pad.crouch").map(String::as_str) != Some("North")
+        || toggles.map(String::as_str) != Some("true")
+    {
+        return Err(format!("Crouch (toggle) alone: {alone:?}"));
+    }
     let folder = std::env::temp_dir().join(format!("kjk-one-crouch-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;

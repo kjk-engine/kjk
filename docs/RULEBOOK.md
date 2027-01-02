@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `4452931cabc2e0db`.
+Edition `6f734d64345ada3b`.
 
 ## Contents
 
@@ -411,6 +411,10 @@ it plays. A lightsaber taken in hand from away comes out unlit, with no
 flourish. Any other melee weapon in the low ready stays in the hand.
 Aiming, an attack, a block or a feat attack also ends the low ready. An
 attack or a block lights a lightsaber at once, with no flourish.
+On a controller the action can be on a hold of its button, as it is by
+default (D-pad down held). That hold takes the weapon in hand in the low
+ready, or puts a weapon in hand away at once. It does not put a weapon in
+hand in the low ready. Bind the action to a press of a button for that.
 [Switch weapons] changes to the other weapon set. [Right hand] and
 [Left hand] choose which hand to use.
 

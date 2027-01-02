@@ -465,13 +465,9 @@ fn only_words(source: &crate::pkg::ModSource) -> bool {
         crate::pkg::ModSource::Archive(archive) => {
             archive.entries().iter().all(|entry| words(&entry.path))
         }
-        crate::pkg::ModSource::Dir(root) if root.exists() => {
-            fs::read_dir(root).is_ok_and(|files| {
-                files.flatten().all(|file| {
-                    file.path().is_file() && file.file_name().to_str().is_some_and(words)
-                })
-            })
-        }
+        // Without what its package leaves out (`vfs::not_part_of_mod`).
+        crate::pkg::ModSource::Dir(root) if root.exists() => vfs::DirIndex::of_mod_folder(root)
+            .is_ok_and(|files| files.iter().all(|(name, _)| words(name))),
         crate::pkg::ModSource::Dir(_) => true,
     }
 }
@@ -2292,7 +2288,11 @@ impl ModManifest {
                 && own
                     .presets
                     .iter()
-                    .all(|preset| !preset.mode.is_empty() || preset.gamepad_guns.is_empty()))
+                    .all(|preset| !preset.mode.is_empty() || preset.gamepad_guns.is_empty())
+                && !(sim.as_ref().is_some_and(|sim| sim.switchable)
+                    && inputs
+                        .iter()
+                        .any(|input| input.default_gamepad_guns.is_some())))
         {
             return Err(
                 "mod.toml has buttons for guns (`gamepad_guns` or `default_gamepad_guns`), which need `guns = true` in `[controls]`"
@@ -3087,10 +3087,13 @@ fn controls_section(item: &Item) -> Result<ControlsSection, String> {
     })
 }
 
-/// Whether `name` may be a control's settings name (`jump`, `quick_save`).
+/// Whether `name` may be a control's settings name (`jump`, `quick_save`), or
+/// the ID of one of the mod's inputs, which may have `-` and `.` too
+/// (`validate_mod_id`).
 fn control_name(name: &str) -> bool {
     !name.is_empty()
-        && (name.chars()).all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+        && (name.chars())
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '_' | '-' | '.'))
 }
 
 /// `[controls.gamepad]` or `[controls.keys]`: each control's name with the

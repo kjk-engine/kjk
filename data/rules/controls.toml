@@ -46,6 +46,10 @@ it plays. A lightsaber taken in hand from away comes out unlit, with no
 flourish. Any other melee weapon in the low ready stays in the hand.
 Aiming, an attack, a block or a feat attack also ends the low ready. An
 attack or a block lights a lightsaber at once, with no flourish.
+On a controller the action can be on a hold of its button, as it is by
+default (D-pad down held). That hold takes the weapon in hand in the low
+ready, or puts a weapon in hand away at once. It does not put a weapon in
+hand in the low ready. Bind the action to a press of a button for that.
 [Switch weapons] changes to the other weapon set. [Right hand] and
 [Left hand] choose which hand to use.
 

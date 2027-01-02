@@ -588,16 +588,19 @@ impl Page for ActionBar {
                     .map(|(content, ..)| content);
                 // With the keys or a controller, the focus goes straight to
                 // the slots. It goes to the first empty slot shown, or to
-                // slot 1 when every slot is full.
+                // the first shown when every slot is full.
                 if self.held.is_some() && (self.keyed || vm.pad_playing) {
-                    let empty = view.and_then(|view| {
-                        (view.contents.iter().enumerate())
-                            .filter(|(slot, _)| slot_shown(view, *slot, vm.pad_playing))
-                            .find(|(_, content)| content.is_none())
+                    let to = view.and_then(|view| {
+                        let shown = || {
+                            (view.contents.iter().enumerate())
+                                .filter(|(slot, _)| slot_shown(view, *slot, vm.pad_playing))
+                        };
+                        (shown().find(|(_, content)| content.is_none()))
+                            .or_else(|| shown().next())
                             .map(|(slot, _)| slot)
                     });
                     self.from = Some(tag.to_string());
-                    self.jump = Some(format!("{SLOT}{}", empty.unwrap_or(0)));
+                    self.jump = to.map(|slot| format!("{SLOT}{slot}"));
                 }
             }
             Some(SetupFocus::Slot(slot)) => {
@@ -634,9 +637,12 @@ impl Page for ActionBar {
             pad,
             reached: view.filter(|_| pad).map_or(0, reached),
         };
-        // With no icons yet, the first slot, which every shape has.
+        // With no icons yet, the first slot shown.
+        let slot = (0..SETUP_SLOTS as usize)
+            .find(|slot| view.is_some_and(|view| slot_shown(view, *slot, pad)))
+            .unwrap_or(0);
         self.first = (self.now.counts.iter().position(|count| *count > 0))
-            .map_or(format!("{SLOT}0"), |group| format!("{PICK}{group}_0"));
+            .map_or(format!("{SLOT}{slot}"), |group| format!("{PICK}{group}_0"));
         let who = view.map(|view| view.who);
         if self.who.is_some() && self.who != who {
             self.held = None;
@@ -1090,7 +1096,6 @@ fn moved(control: &mut Control, up: i32, grow: i32) {
     }
 }
 
-/// The room the page lays its slots and its grid out in, and their sizes,
 /// How many slot gaps apart the two sets stand.
 const GROUPS_APART: i32 = 2;
 
@@ -1257,6 +1262,7 @@ pub fn first_label_top(reached: u16) -> Option<i32> {
         .map(|(_, rect)| rect.top)
 }
 
+/// The room the page lays its slots and its grid out in, and their sizes,
 /// in the pixels of the layout as it is shaped or as it is drawn.
 struct Grid {
     /// The shared left edge of the slots and the grid, and the slots' top.

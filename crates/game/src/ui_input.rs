@@ -63,6 +63,13 @@ impl Repeat {
     }
 }
 
+/// The buttons a screen times a hold of, by their names in the settings: Y (the
+/// controller menu's Discard changes) and A (Replace, `question`).
+const HOLDABLE: [(GamepadButton, &str); 2] = [
+    (GamepadButton::North, "North"),
+    (GamepadButton::South, "South"),
+];
+
 /// Both sticks' repeats, and the moves of the last moment, for telling a
 /// press from its echo (`input_devices::Echoes`).
 #[derive(Default)]
@@ -75,8 +82,9 @@ pub(crate) struct Held {
     /// down, so that a hold of the hold time (`PadMap::hold_ms`) is sent
     /// once (`HELD_RAW`).
     pad_down: std::collections::HashMap<GamepadButton, f32>,
-    /// Y was down on a pad, the window focused, at the last frame.
-    north: bool,
+    /// Whether each of `HOLDABLE` was down on a pad, the window focused, at the
+    /// last frame.
+    holdable: [bool; HOLDABLE.len()],
     echoes: Echoes<Key>,
 }
 
@@ -383,23 +391,24 @@ pub(crate) fn gather(
             input.turn = triggers;
         }
     }
-    // Y held down ends without a press let go where its pad is unplugged
+    // Y or A held down ends without a press let go where its pad is unplugged
     // or the window loses the focus: the screens are told it was let go,
     // so that a hold of it (the controller menu's Discard changes, its
-    // rumble with it) stops at once.
+    // rumble with it; Replace's) stops at once.
     let focused = window.is_none_or(|window| window.focused);
-    let north_raw = format!("{}North", ui::screens::key_mapping::PAD_RAW);
-    let north_up = format!("{}{north_raw}", ui::screens::key_mapping::RELEASED_RAW);
-    let north = focused
-        && (gamepads.into_iter().flatten())
-            .any(|(_, gamepad, _)| gamepad.pressed(GamepadButton::North));
-    if held.north && !north && !input.raw.contains(&north_up) {
-        input.raw.push(north_up);
+    for ((button, name), was) in HOLDABLE.iter().zip(&mut held.holdable) {
+        let press = format!("{}{name}", ui::screens::key_mapping::PAD_RAW);
+        let let_go = format!("{}{press}", ui::screens::key_mapping::RELEASED_RAW);
+        let down = focused
+            && (gamepads.into_iter().flatten()).any(|(_, gamepad, _)| gamepad.pressed(*button));
+        if *was && !down && !input.raw.contains(&let_go) {
+            input.raw.push(let_go);
+        }
+        if !focused {
+            input.raw.retain(|raw| *raw != press);
+        }
+        *was = down;
     }
-    if !focused {
-        input.raw.retain(|raw| *raw != north_raw);
-    }
-    held.north = north;
     let (moving, mover) = match dpad {
         Some((key, pad)) => (Some(key), Some(pad)),
         None => (stick_key(stick), stick_pad),

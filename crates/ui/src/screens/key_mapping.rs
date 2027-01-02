@@ -227,9 +227,9 @@ fn pad_row_tint(vm: &ViewModel, action: &str, key: &str) -> Option<[f32; 3]> {
 /// What sets `changes` to the controller's bindings: every edit is made
 /// to the bindings in use at once, and nothing waits for a save. An edit
 /// on another preset's page (`browsed`) applies that preset first, so that
-/// the edit starts from it. Bindings saved in no preset are asked about
-/// before that loses them (`pad_presets::apply_preset`), and the edit
-/// waits for the player to make it again once the preset is in use.
+/// the edit starts from it. Custom bindings the edit would lose, in use or
+/// kept aside, are asked about first (`pad_presets::ask_replace_yours`), and
+/// the answer makes the edit.
 pub(super) fn pad_changes(vm: &ViewModel, changes: Vec<(String, String)>) -> Vec<Intent> {
     pad_changes_on(vm, browsed(vm), changes)
 }
@@ -242,9 +242,11 @@ pub(super) fn pad_changes_on(
     changes: Vec<(String, String)>,
 ) -> Vec<Intent> {
     let mut out = Vec::new();
-    // New Custom bindings would replace the ones kept aside: asked first
+    // New Custom bindings would replace the ones kept aside, or the ones in
+    // use, which another preset applied keeps aside: asked first
     // (`pad_presets::ask_replace_yours`), with the edit made after.
-    if vm.pad_yours.is_some() && page != Some(PAD_YOURS) {
+    let moves = page.is_some() && super::pad_presets::yours_live(vm);
+    if (vm.pad_yours.is_some() || moves) && page != Some(PAD_YOURS) {
         out.push(super::pad_presets::ask_replace_yours(page, &changes));
         return out;
     }
@@ -633,7 +635,7 @@ impl KeyMapping {
     fn shown_lines<R>(&self, vm: &ViewModel, with: impl FnOnce(&[Line<'_>]) -> R) -> R {
         if self.tab != Tab::Mouse && vm.gun_view && !vm.gun_layer {
             let rows = gun_rows(self.device().rows(vm));
-            with(&sectioned(&rows))
+            with(&self.lines_of(&rows, vm))
         } else {
             with(&self.lines(vm))
         }
@@ -876,11 +878,15 @@ impl KeyMapping {
     /// devices' bindings follow under the same headings (`sectioned`). The
     /// Settings tab has no list.
     fn lines<'a>(&self, vm: &'a ViewModel) -> Vec<Line<'a>> {
-        let mut lines = Vec::new();
         if self.tab == Tab::Mouse {
-            return lines;
+            return Vec::new();
         }
-        lines.extend(sectioned(self.device().rows(vm)));
+        self.lines_of(self.device().rows(vm), vm)
+    }
+
+    /// The lines of `rows`, the device's, as the set of controls shown has them.
+    fn lines_of<'a>(&self, rows: &'a [KeyRow], vm: &'a ViewModel) -> Vec<Line<'a>> {
+        let lines = sectioned(rows);
         // Without any set (the game told none), every binding, to be bound
         // before its mode is on.
         if vm.pad_sets.is_empty() {
@@ -3576,7 +3582,7 @@ pub fn pad_shown_of(
     if !long_hold(action) {
         return (words, badge);
     }
-    let words = words.map(|words| strings::bytes(&long_words(&String::from_utf8_lossy(&words))));
+    let words = words.map(|words| strings::bytes(&long_words(&fmt_odyssey::code_page(&words))));
     (words, badge)
 }
 
@@ -3634,6 +3640,8 @@ pub struct KeyEntry {
     /// Whether both sticks' clicks went down together, to unbind, and one
     /// is still down. Nothing binds meanwhile.
     unbinding: bool,
+    /// Whether the frame's last press only waits (`Screen::raw_more`).
+    more: bool,
     /// The pad binding pressed and not yet let go (`LB+South`), with the
     /// button whose release binds it (`South`), and whether that button has
     /// been held for the hold time.
@@ -3864,6 +3872,7 @@ impl KeyEntry {
             pad_waits: false,
             sticks: [false; 2],
             unbinding: false,
+            more: false,
             pending: None,
             lines: Vec::new(),
             reshape: false,
@@ -4194,8 +4203,14 @@ impl Asking<'_> {
     /// Whether an action that stays on the binding this one leaves
     /// (`current`) may not share it with `moved`. Such a moved action is
     /// left unbound instead. For example, Aim bound onto E would move Use to
-    /// the right mouse button, where Block and the alternate attack stay.
+    /// the right mouse button, where Block and the alternate attack stay. So is
+    /// Second set moved onto a face button, which its slots are on.
     pub fn refused_at_current(&self, moved: &KeyRow) -> bool {
+        let button = (self.current.strip_suffix(HOLD_SUFFIX)).unwrap_or(self.current);
+        let button = button.rsplit('+').next().unwrap_or(button);
+        if moved.action == SECOND_SET && SET_BUTTONS.contains(&button) {
+            return true;
+        }
         !self.current.is_empty()
             && self.rows.iter().any(|row| {
                 !row.action.is_empty()
@@ -4820,11 +4835,16 @@ impl Screen for KeyEntry {
         widen(gui, ENTRY_WIDEN);
     }
 
+    fn raw_more(&self) -> bool {
+        self.more
+    }
+
     /// Every key or button pressed is the entry's (none presses the page's
     /// own buttons); one of the other device is let be. A modifier key
     /// pressed, or any key let go, is noted and passed on.
     fn raw(&mut self, key: &str, vm: &ViewModel, out: &mut Vec<Intent>) -> bool {
         let pad = key.strip_prefix(PAD_RAW);
+        self.more = false;
         if key == "Escape" || (pad == Some(PAD_CANCEL) && !self.modifier_held) {
             out.push(Intent::Close);
             return true;
@@ -4847,9 +4867,14 @@ impl Screen for KeyEntry {
             if self.sticks == [true; 2] {
                 self.unbinding = true;
                 self.pending = None;
+                // The chord modifier may be one of them, and its release below
+                // is no more than a stick's.
+                self.modifier_held = false;
+                self.pad_waits = false;
                 if stick(HELD_RAW).is_some() && self.unbinds() {
-                    out.extend(self.changes(self.unbound(vm), vm));
+                    // Closed first: the changes may open a question.
                     out.push(Intent::Close);
+                    out.extend(self.changes(self.unbound(vm), vm));
                 }
                 return true;
             }
@@ -4865,8 +4890,8 @@ impl Screen for KeyEntry {
         // player does not want, such as Lock-On. Never the chord modifier.
         if matches!(key, "Backspace" | "Delete") {
             if self.unbinds() {
-                out.extend(self.changes(self.unbound(vm), vm));
                 out.push(Intent::Close);
+                out.extend(self.changes(self.unbound(vm), vm));
             }
             return true;
         }
@@ -4895,7 +4920,10 @@ impl Screen for KeyEntry {
                     }
                     // The modifier waiting, or a button let go that binds
                     // nothing.
-                    None => return pad.is_some(),
+                    None => {
+                        self.more = pad.is_some();
+                        return self.more;
+                    }
                 }
             }
             _ => return true,
@@ -6001,7 +6029,7 @@ pub(super) fn pictured_aside(mut row: Row, vm: &ViewModel) -> Row {
     let mut buttons = Vec::new();
     row.aside = (row.aside.iter())
         .map(|words| {
-            let (marked, pictures) = button_words(&String::from_utf8_lossy(words), vm);
+            let (marked, pictures) = button_words(&fmt_odyssey::code_page(words), vm);
             if pictures.len() > buttons.len() {
                 buttons = pictures;
             }

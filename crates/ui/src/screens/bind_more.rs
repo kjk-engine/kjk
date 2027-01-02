@@ -517,10 +517,9 @@ fn made_via(via: &str, changes: &[(String, String)], vm: &ViewModel) -> Vec<Inte
         // The Layout tab's page: in use at once, its preset applied
         // first where it is another than the one in use.
         preset => {
-            let modified = vm.pad_preset.is_empty() && vm.pad_matched.is_empty();
-            let own = vm.pad_preset == preset
-                || vm.pad_matched.iter().any(|name| name == preset)
-                || (modified && vm.pad_base == preset);
+            // The preset the Custom bindings in use come from is another: its
+            // page shows its own buttons, which the changes are made of.
+            let own = vm.pad_preset == preset || vm.pad_matched.iter().any(|name| name == preset);
             super::key_mapping::pad_changes_on(vm, (!own).then_some(preset), changes)
         }
     }

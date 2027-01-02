@@ -1801,8 +1801,6 @@ impl GuiAssets {
         Some((rgba.width(), rgba.height(), rgba.into_raw()))
     }
 
-    /// The datapad's bodies let go. Each is a few megabytes, made for one
-    /// window height, and the game draws none once the options pages close.
     /// The controller menu's pictures let go, and those made ahead
     /// (`pad_diagram::release`): about 12 MB for each kind of pad shown.
     /// The game lets them go once the menu and the page it opens from close.
@@ -1811,13 +1809,13 @@ impl GuiAssets {
         crate::components::pad_diagram::release();
     }
 
+    /// The datapad's bodies let go. Each is a few megabytes, made for one
+    /// window height, and the game draws none once the options pages close.
     pub fn release_datapad(&mut self) {
         self.release_made(is_datapad_sized);
         self.datapad.release();
     }
 
-    /// The datapad's bodies made so far let go, as `release_datapad` does,
-    /// with the render they are made from kept.
     /// Whether the texture `id` is drawn at its own size and never smaller,
     /// so it needs no mipmaps: the datapad's body, made for the window's
     /// height.
@@ -1825,6 +1823,8 @@ impl GuiAssets {
         (self.names.iter()).any(|((.., name), known)| *known == Some(id) && is_datapad_body(name))
     }
 
+    /// The datapad's bodies made so far let go, as `release_datapad` does,
+    /// with the render they are made from kept.
     fn release_datapad_bodies(&mut self) {
         self.release_made(is_datapad_body);
     }
@@ -2740,13 +2740,13 @@ pub const PICTURE_PREFIX: &str = "kjkshot/now/";
 /// A save's screenshot, in its folder.
 pub const SHOT_FILE: &str = "screen.png";
 
-/// Whether the texture `name` is a save's screenshot, read from its folder.
 /// Whether the texture `name` is a picture of the controller menu's
 /// drawing (`components::pad_diagram`).
 fn is_pad_art(name: &str) -> bool {
     name.starts_with(crate::components::pad_diagram::PREFIX)
 }
 
+/// Whether the texture `name` is a save's screenshot, read from its folder.
 fn is_save_shot(name: &str) -> bool {
     name.starts_with(SHOT_PREFIX) && !name.starts_with(PICTURE_PREFIX)
 }

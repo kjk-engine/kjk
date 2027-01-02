@@ -223,6 +223,10 @@ kind = "held"
 ```
 
 In a combat mode this needs `guns = true` in `[controls]` (below).
+
+An input on a hold begins once its button has been down for the player's Hold
+Time. A `held` one then stays on until the button is let go. A tap of the button
+does what the game, or another input of the mod, has on its click.
 `[controls.gamepad]`, `[controls.gamepad_guns]` and the presets' take several
 buttons the same way, and the presets' name the mod's own keys too.
 
@@ -375,7 +379,9 @@ about = [
 ```
 
 `gamepad` has what the preset binds otherwise than Default: the game's own
-controls by their settings names and the mod's `[inputs.<id>]` by theirs. It
+controls by their settings names and the mod's `[inputs.<id>]` by theirs. Where an
+input has the ID of one of the game's controls, as `[inputs.jump]` has, `jump` is the
+game's and `"inputs.jump"` is the mod's. An ID with a dot goes in quotes. The table
 replaces nothing else, so a preset that puts one control on another's button
 should move that one too.
 

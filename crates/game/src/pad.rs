@@ -2103,6 +2103,9 @@ pub enum Device {
 pub struct Actions {
     held: Bits,
     pressed: Bits,
+    /// Pressed this frame by a pad's click that waited for its button to be
+    /// let go, as a hold shares it: on for this one frame (`TapLatch`).
+    tapped: Bits,
     /// The left stick, rested (`rest`): x right, y forward.
     pub stick: Vec2,
     /// Degrees the right stick turns the view this frame (x to the right,
@@ -2199,8 +2202,9 @@ impl Actions {
 }
 
 /// The actions a pad's tap can press for one drawn frame alone (RB tapped:
-/// Kick; Saber style; Next feat, which is Saber style with a single blade),
-/// kept until a simulation step takes them. A tap acts as its button is let
+/// Kick; Saber style; Next feat, which is Saber style with a single blade; and
+/// any other whose button a hold shares, `Actions::tapped`), kept until a
+/// simulation step takes them. A tap acts as its button is let
 /// go, for that frame, and a frame may have no step: at 240 frames a second,
 /// or in the slow motion after a perfect block, many have none. The
 /// stealth button keeps its click so too (`combat_modes::StealthToggleLatch`).
@@ -2210,11 +2214,12 @@ pub struct TapLatch {
 }
 
 impl TapLatch {
-    /// The actions a tap may press for a single frame.
+    /// The actions a tap may press for a single frame, whatever their button.
     pub const ACTIONS: [Action; 3] = [Action::Kick, Action::SaberStyle, Action::NextFeat];
 
-    /// Keeps this frame's presses of the actions (`ACTIONS`).
+    /// Keeps this frame's presses of the actions (`ACTIONS`), and its taps.
     pub fn note(&mut self, actions: &Actions) {
+        self.pending |= actions.tapped & actions.held;
         for action in Self::ACTIONS {
             if actions.pressed(action) {
                 self.pending |= bit(action);
@@ -3516,14 +3521,16 @@ pub(crate) fn sample(
                 active_mod_pad_chords.push(chord);
             }
             let pad_modifier = pad_map.modifier();
-            // In KOTOR's controls a click beside a hold, and a hold, wait as
-            // the game's own do: the click acts as its button is let go before
-            // the hold's time, by the frame before's timing (`Down`).
+            // A click beside a hold, and a hold, wait as the game's own do: the
+            // click acts as its button is let go before the hold's time, by the
+            // frame before's timing (`Down`). The game's holds are beside it in
+            // KOTOR's controls alone: elsewhere a mod's click has its button
+            // whole, and they do nothing.
             let beside = !chord.held
-                && (pad_map.played().map(|(_, own)| own))
+                && (pad_map.played().filter(|_| kotor).map(|(_, own)| own))
                     .chain(own.iter().map(|(.., own)| own))
                     .any(|own| own.held && own.clicked() == chord.clicked());
-            let waits = kotor && (beside || chord.held);
+            let waits = beside || chord.held;
             // Beside long holds alone it acts let go at any time before
             // theirs, as the game's own does (`PadMap::long_beside`).
             let long_beside = (pad_map.long_beside(chord)).filter(|_| {
@@ -3555,6 +3562,15 @@ pub(crate) fn sample(
                     false
                 } else if slot {
                     let_go(entity, gp)
+                } else if chord.held {
+                    // On from the hold's time until its button is let go.
+                    waited(entity, gp)
+                        || gp.pressed(chord.button)
+                            && pressed.layers.get(&(entity, chord.button))
+                                == Some(&Some(chord.modifier))
+                            && pressed
+                                .down(entity, chord.button)
+                                .is_some_and(|down| down.long)
                 } else if waits {
                     waited(entity, gp)
                 } else {
@@ -3741,6 +3757,12 @@ pub(crate) fn sample(
         // other devices' until their echoes are dropped.
         let mut pad_pressed: Bits = 0;
         let layer = |button| pressed.layer(entity, pad, button, wheeling, pad_map);
+        let mod_claims = |chord: Chord| {
+            active_mod_pad_chords.iter().any(|claimed| {
+                claimed.clicked() == chord.clicked()
+                    && (claimed.held == chord.held || !kotor && !claimed.held)
+            })
+        };
         for (map, gunned) in maps.iter().take(if gun_pad.is_some() { 2 } else { 1 }) {
             for (action, chord) in map.played() {
                 // Only a button down, or let go this frame, does anything.
@@ -3759,8 +3781,9 @@ pub(crate) fn sample(
                 // While a switchable combat mode (e.g. Classic KOTOR RTwP) is on
                 // during play, suppress conflicting JA gamepad combat bindings and
                 // any stock chord claimed by an active mod's gamepad binding. A
-                // mod that claims buttons claims both their click and their hold
-                // (RB's Lock-On and power wheel).
+                // mod that claims a click claims both the buttons' click and
+                // their hold (RB's Lock-On and power wheel); one that claims
+                // their hold leaves the click.
                 // A chord an active mod's input has (Classic's targets on LT and
                 // RT, its cancel on B) is that input's alone, clicked and held;
                 // in KOTOR's controls clicked alone, where the input waits for a
@@ -3769,13 +3792,7 @@ pub(crate) fn sample(
                 // to act on then.
                 let watches =
                     watching.is_some() && SPECTATING_ONLY.iter().any(|(only, _)| only == action);
-                if !menus
-                    && !watches
-                    && active_mod_pad_chords.iter().any(|claimed| {
-                        claimed.clicked() == chord.clicked()
-                            && (!kotor || claimed.held == chord.held)
-                    })
-                {
+                if !menus && !watches && mod_claims(*chord) {
                     continue;
                 }
                 // A join request's answers (`ANSWERS`) act only while one
@@ -3868,8 +3885,8 @@ pub(crate) fn sample(
                     && pressed.lock_of(entity, chord.button, lock_offered);
                 let beside = map.held_beside(*chord)
                     || lock_beside
-                    // One of the mode's own holds on it.
-                    || (kotor
+                    // A mod's hold on it, the mode's own or another's.
+                    || (!menus
                         && !chord.held
                         && (active_mod_pad_chords.iter())
                             .any(|own| own.held && own.clicked() == *chord))
@@ -3905,7 +3922,10 @@ pub(crate) fn sample(
                     (on, went)
                 } else if chord.held {
                     let on = pad.pressed(chord.button) && long;
-                    (on, on && down.is_some_and(|down| down.crossed))
+                    (
+                        on,
+                        on && !on_release && down.is_some_and(|down| down.crossed),
+                    )
                 } else if beside {
                     // Let go on the very frame the hold time is reached, the
                     // hold never acted (it wants the button down): a click, as
@@ -3917,6 +3937,7 @@ pub(crate) fn sample(
                                 || down.crossed
                                 || long_beside.is_some_and(|ms| !down.longer(ms).0)
                         });
+                    next.tapped |= Bits::from(click) * bit(action);
                     (click, click)
                 } else {
                     (
@@ -3932,11 +3953,18 @@ pub(crate) fn sample(
                 next.load_tapped |= went && !chord.held && action == Action::QuickLoad;
             }
             // Use's button held on a lock does Security (`SECURITY_HOLD`),
-            // by the map of the mode it went down in.
+            // by the map of the mode it went down in. A mod's input on that
+            // hold, or on the button itself, has it alone, and so does a button
+            // that chose what a mode's slot has.
             if !menus
                 && let Some(chord) = map.security_hold()
                 && (gun_pad.is_none() || pressed.gun_of(entity, chord.button, gun_now) == *gunned)
                 && pressed.lock_of(entity, chord.button, lock_offered)
+                && !mod_claims(Chord {
+                    held: true,
+                    ..chord
+                })
+                && !pressed.picked.contains(&(entity, chord.button))
                 && layer(chord.button) == Some(chord.modifier)
                 && pad.pressed(chord.button)
                 && let Some(down) = pressed.down(entity, chord.button).filter(|down| down.long)
@@ -3958,6 +3986,8 @@ pub(crate) fn sample(
             *turned |= pad.pressed(orbit.button) && rest(right, pushed_past) != Vec2::ZERO;
             if Some(orbit.modifier) == layer(orbit.button)
                 && pad.just_released(orbit.button)
+                // A hold that turns the camera: a tap there is another's.
+                && (!orbit.held || pressed.down(entity, orbit.button).is_some_and(|down| down.long))
                 && !*turned
             {
                 next.pressed |= fresh_actions(&mut echoes, bit(TAP_ON_ORBIT), source);

@@ -1110,6 +1110,58 @@ fn pack_stops_on_link_loops_and_depth() {
     }
 }
 
+/// A mod with nothing but controller presets stays out of saves and co-op with
+/// what its package leaves out beside it (git's files, earlier packages), and
+/// a file that the game would mount counts.
+#[test]
+fn a_controls_preset_folder_counts_what_it_packs() {
+    use record::ModSimImpact::{ClientOnly, SimAffecting};
+    let toml = br#"
+[mod]
+id = "me.pre"
+name = "Pre"
+version = "1.0.0"
+game = "both"
+engine_api = "0.5"
+
+[[controls.presets]]
+name = "Pre"
+about = "Jump on LS."
+mode = "jedi_academy"
+gamepad = { jump = "LS" }
+"#;
+    let scratch = Scratch::new("preset-impact");
+    let manifest = record::ModManifest::from_toml(std::str::from_utf8(toml).unwrap()).unwrap();
+    for (name, path, expected) in [
+        ("words", "README.md", ClientOnly),
+        ("git", ".gitignore", ClientOnly),
+        ("repository", ".git/HEAD", ClientOnly),
+        ("packed", "dist/me.pre-1.0.0.kjkmod", ClientOnly),
+        ("asset", "override/appearance.2da", SimAffecting),
+    ] {
+        let files: [(&str, &[u8]); 2] = [("mod.toml", toml), (path, b"x")];
+        let folder = scratch.folder(name, &files);
+        let impact = record::classify_mod_sim_impact(&manifest, &folder, None);
+        assert_eq!(impact, expected, "{path}");
+    }
+}
+
+/// A combat mode's input has buttons for guns only where the mode has
+/// `guns = true`.
+#[test]
+fn an_inputs_gun_buttons_need_guns() {
+    let manifest = |guns: &str| {
+        record::ModManifest::from_toml(&format!(
+            "[mod]\nid = \"me.mode\"\nname = \"Mode\"\nversion = \"1.0.0\"\ngame = \"k1\"\nengine_api = \"0.5\"\n\n[capabilities]\ninputs = true\nsim_replace = true\n\n[sim]\nreplaces = [\"combat.action\"]\nswitchable = true\n\n[controls]\nset = \"Mode\"\nleaves_out = []\n{guns}\n[inputs.fire]\nname = \"Fire\"\nkind = \"action\"\ntag = 1\ndefault_gamepad = \"RT\"\ndefault_gamepad_guns = \"LB+RB\"\n"
+        ))
+    };
+    for without in ["", "guns = false\n"] {
+        let error = manifest(without).expect_err("no guns");
+        assert!(error.contains("guns = true"), "{error}");
+    }
+    manifest("guns = true\n").expect("with guns");
+}
+
 /// A mod folder and its packed archive count the same files as simulation
 /// files (`vfs::sim_entry`). Both get the same simulation impact from
 /// `record::classify_mod_sim_impact` and the same simulation digest of the

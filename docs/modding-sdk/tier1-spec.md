@@ -37,7 +37,7 @@ Some files in a mod folder are never part of the mod. Section 13 lists them.
 id = "author.my_mod"         # Required: ASCII [a-z0-9._-] (normalized to lowercase; cannot start/end with `.` or `-`)
 name = "My Mod"              # Required display name
 version = "0.1.0"            # Required version string
-game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only)
+game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only) | "both" (only for a mod with nothing but `[[controls.presets]]` that each name a `mode`)
 tier = 1                     # Optional (defaults to 1, must be 1)
 engine_api = "0.5"           # Required: "0.1", "0.2", "0.3", "0.4" or "0.5"
 authors = ["Author"]         # Optional string array with the names of the makers as other players see them

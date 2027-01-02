@@ -914,17 +914,18 @@ pub fn replace_word(page: Option<&str>, changes: &[(String, String)]) -> String 
 /// ones would lose those kept aside (`key_mapping::pad_changes_on`). "Save as
 /// new preset" keeps them as a preset in the first empty slot (greyed with
 /// none), Replace lets them go, and either then makes the edit, on its page's
-/// preset applied first. Cancel makes none, and has the focus first, so that
-/// a quick press loses nothing.
+/// preset applied first. That also keeps aside the Custom bindings in use, so
+/// that the answer saves them or lets them go. Cancel makes none, and has the
+/// focus first, so that a quick press loses nothing.
 pub(super) fn replace_yours(word: &str, vm: &ViewModel) -> Question {
     let (page, changes) = word.split_once(PAGE_END).unwrap_or(("", word));
     let page = (!page.is_empty()).then_some((PAD_PRESET, page));
     let changes = (changes.split(CHANGE_END)).filter_map(|change| change.split_once(VALUE_START));
-    let edit: Vec<Intent> = (page.into_iter().chain(changes))
-        .map(|(key, value)| Intent::Setting(key.into(), value.into()))
-        .collect();
+    let set = |(key, value): (&str, &str)| Intent::Setting(key.into(), value.into());
+    let edit: Vec<Intent> = changes.map(set).collect();
     let then_edit = |key: &str, value: String| {
-        let mut makes = vec![Intent::Setting(key.into(), value)];
+        let mut makes: Vec<Intent> = page.into_iter().map(set).collect();
+        makes.push(Intent::Setting(key.into(), value));
         makes.extend(edit.iter().cloned());
         makes
     };

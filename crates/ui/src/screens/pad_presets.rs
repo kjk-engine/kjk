@@ -1463,7 +1463,7 @@ fn pages(vm: &ViewModel) -> Vec<Page> {
 
 /// Whether the bindings in use match no preset: they are the Custom
 /// bindings, in use.
-pub(super) fn yours_live(vm: &ViewModel) -> bool {
+pub fn yours_live(vm: &ViewModel) -> bool {
     vm.pad_preset.is_empty() && vm.pad_matched.is_empty()
 }
 
@@ -2128,6 +2128,10 @@ pub struct PadPresets {
     /// Bindings tab shows too.
     page_name: String,
     page_told: Option<String>,
+    /// The page the game says both tabs show, as of the last frame
+    /// (`ViewModel::pad_page`): it moves to the Custom bindings' by itself
+    /// after an edit on another preset's page.
+    page_heard: String,
     /// Whether Save as new shows (`save_new`), as of this frame's view: the
     /// buttons stand otherwise then (`fit_drawn`).
     save_new_shown: bool,
@@ -2223,6 +2227,7 @@ impl PadPresets {
             kind: vm.pad_kind.clone(),
             page_name: String::new(),
             page_told: None,
+            page_heard: vm.pad_page.clone(),
             save_new_shown: false,
             foot: Vec::new(),
             foot_fit: Vec::new(),
@@ -2765,6 +2770,11 @@ impl PadPresets {
                     .filter(|row| !row.action.is_empty() && bound_key(row) == binding)
                     .filter(|row| in_wheel(row) == slot.wheel)
                     .collect();
+                // The chord modifier cannot be unbound, and its button's others
+                // (Block) are not named here, so none of them is.
+                if on.iter().any(|row| row.action == PAD_MODIFIER) {
+                    return;
+                }
                 let shown_apart = on.iter().any(|row| !aside(row));
                 on.into_iter()
                     .filter(|row| !shown_apart || !aside(row))
@@ -3111,6 +3121,13 @@ impl PadPresets {
                     value: current(!rows.iter().any(|row| {
                         !row.action.is_empty() && in_wheel(row) == slot.wheel && has(row)
                     })),
+                    // It does nothing on the chord modifier's button (`pick`).
+                    look: crate::paint::Look {
+                        greyed: rows
+                            .iter()
+                            .any(|row| row.action == PAD_MODIFIER && has(row)),
+                        ..Default::default()
+                    },
                     ..Row::default()
                 },
                 Pick::Heading(words) => super::key_mapping::heading(&words),
@@ -4103,7 +4120,9 @@ impl Screen for PadPresets {
         }
         let pages = pages(vm);
         let find = |name: &str| pages.iter().position(|page| page.name() == name);
-        let at = if live && !self.working {
+        let moved = vm.pad_page == PAD_YOURS && self.page_heard != PAD_YOURS;
+        self.page_heard.clone_from(&vm.pad_page);
+        let at = if live && (!self.working || moved) {
             find(PAD_YOURS)
         } else if !live && self.working && self.page_name == PAD_YOURS {
             find(&vm.pad_preset).or_else(|| find(PAD_YOURS))

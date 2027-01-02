@@ -1516,8 +1516,9 @@ Running and checking:
     change on the Bindings list does (`pad_presets::PadPresets::commit`);
     nothing waits for a save. On the page of a preset that is not in use
     that preset is applied first, so that the edit is made to its
-    bindings (with the bindings matching no preset and coming from none,
-    the save box asks first, as an Apply does). The page is then
+    bindings. Where that would lose Custom bindings, in use or kept aside, a
+    box asks first whether to save them as a new preset or let them go
+    (`question::REPLACE_YOURS`), and its answer makes the edit. The page is then
     "Custom bindings", its changed buttons in the accent colour, with no
     Rename, and Restore where Delete stands. Edits changed back to what
     the preset holds (an action unbound and bound again, or Default's
@@ -1620,7 +1621,7 @@ Running and checking:
     attack, `PadMap::kata_too`), LT+RT the perfect block. Quick Saber
     Style Swap and its (Alt) were removed: a file whose bindings were one
     of them keeps them, saved in the first empty custom slot as "Quick
-    Saber Swap" or "Quick Saber Swap Alt" (a preset's name holds 20
+    Saber Swap" or "Quick Saber Swap Alt" (a preset's name holds 32
     letters) and in use (`settings::carry_removed`); a file on the old
     Default takes the new one.
     A file of main's layout before this overhaul (layout 15 or older)
@@ -1645,7 +1646,7 @@ Running and checking:
     says "An empty slot. Save your current controller bindings here.", and
     draws the controller faintly with no callouts, so nothing is edited
     there. Its button says Save current
-    bindings here: it asks "Save as a new preset?" and, on Yes, saves
+    bindings here: it saves at once
     every binding of the game's own actions as that slot's preset (`pad.preset_save`):
     clicks, holds, chords, the chord modifier and what is unbound. The
     page then shows the saved preset. A saved preset is applied as a

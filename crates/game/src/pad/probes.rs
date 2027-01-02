@@ -196,6 +196,10 @@ pub(super) fn checks() -> sim::probe::Checks {
             lt_block_commands(),
         ),
         ("RB taps at 240 frames a second all kick", rb_taps_kick()),
+        (
+            "taps beside a hold at 240 frames a second all act",
+            taps_beside_holds_act(),
+        ),
         ("X held on a lock is Security", security_hold()),
         ("Security ticks the pad as Use does", security_ticks()),
         (
@@ -912,7 +916,8 @@ fn feat_chord() -> Result<String, String> {
 /// stick did not turn the camera meanwhile, the saber style is pressed on
 /// that frame, so that the pistol grip key switches the grip (`grip_view`).
 /// When the stick turned the camera while the chord was down, letting go
-/// presses nothing.
+/// presses nothing. On a hold of that chord it is pressed once too, as the
+/// button is let go, and a tap there presses nothing.
 fn style_on_orbit_chord() -> Result<String, String> {
     use GamepadButton::DPadLeft;
     let (mut world, pad) = PadWorld::sampling();
@@ -936,6 +941,23 @@ fn style_on_orbit_chord() -> Result<String, String> {
     world.button(pad, DPadLeft, false);
     let turned = world.actions();
     world.button(pad, SHIFT, false);
+    let on_hold = |ms: f32| {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadMap::with([
+            (Action::SaberStyle, Chord::named("LB+DPadLeft:Hold")),
+            (Action::Orbit, Chord::named("LB+DPadLeft:Hold")),
+        ]));
+        world.button(pad, SHIFT, true);
+        world.button(pad, DPadLeft, true);
+        let mut before = 0;
+        for _ in 0..8 {
+            world.wait(ms / 8.0);
+            before += usize::from(world.actions().pressed(Action::SaberStyle));
+        }
+        world.button(pad, DPadLeft, false);
+        (before, world.actions().pressed(Action::SaberStyle))
+    };
+    let holds = [60.0, HOLD_MS + 200.0].map(on_hold);
     let seen = [
         down.held(Action::SaberStyle),
         down.pressed(Action::SaberStyle),
@@ -943,9 +965,9 @@ fn style_on_orbit_chord() -> Result<String, String> {
         turned.pressed(Action::SaberStyle),
     ];
     check(
-        seen == [true, false, true, false],
+        seen == [true, false, true, false] && holds == [(0, false), (0, true)],
         format!(
-            "held and pressed with LB and the D-pad's left down, pressed as the D-pad is let go, \
+            "a hold's chord tapped and held (pressed before, as it is let go) {holds:?}; held and pressed with LB and the D-pad's left down, pressed as the D-pad is let go, \
              pressed as it is let go after turning the camera: {seen:?}"
         ),
     )
@@ -4271,7 +4293,9 @@ fn classic_mode_gamepad_routing() -> Result<String, String> {
 /// (`[controls.gamepad]`), a preset (`[[controls.presets]]`) and Jump left out:
 /// in its Default and in its preset, with the chord modifier on LB and on LT,
 /// each of its controls begins once on its button, and nothing of the game's
-/// begins there with it; and the default moved acts where it was put.
+/// begins there with it; and the default moved acts where it was put. One on a
+/// hold stays on until its button is let go, and a tap of that button is the
+/// game's own click there alone.
 fn modded_mode_acts() -> Result<String, String> {
     use crate::combat_modes::{ActiveCombatModes, ActiveModeCapabilities, CombatModeIds, pad_sets};
     use crate::settings::{ACTIONS, ActiveModInputs, PAD_LIVE, PAD_PRESET, Settings};
@@ -4382,6 +4406,36 @@ fn modded_mode_acts() -> Result<String, String> {
                 if begun != [name.clone()] {
                     wrong.push(format!(
                         "{preset}, the modifier on {modifier}: {name} on {} begins {begun:?}",
+                        chord.name()
+                    ));
+                }
+                if !chord.held || chord.modifier.is_some() || name == "journal" {
+                    continue;
+                }
+                let (mut began, mut on) = (Vec::new(), Vec::new());
+                world.wait(16.0);
+                for ms in [60.0, HOLD_MS + 200.0] {
+                    let mut seen = (0, false);
+                    let mut note = |world: &PadWorld| {
+                        let own = world.0.world().resource::<ModActions>();
+                        seen.0 += own.pressed.len();
+                        seen.1 |= world.actions().pressed(Action::Use);
+                    };
+                    world.button(pad, chord.button, true);
+                    note(&world);
+                    for _ in 0..8 {
+                        world.wait(ms / 8.0);
+                        note(&world);
+                    }
+                    on.push(!world.0.world().resource::<ModActions>().held.is_empty());
+                    world.button(pad, chord.button, false);
+                    note(&world);
+                    world.wait(16.0);
+                    began.push(seen);
+                }
+                if began != [(0, true), (1, false)] || on != [false, true] {
+                    wrong.push(format!(
+                        "{name} on {}: a tap and a hold begin {began:?}, on at their end {on:?}",
                         chord.name()
                     ));
                 }
@@ -7763,6 +7817,82 @@ fn rb_taps_kick() -> Result<String, String> {
     )
 }
 
+/// A tap of a button that a hold shares acts for one drawn frame alone, as
+/// RB's does (`rb_taps_kick`): at 240 frames a second each still reaches one
+/// step (`Actions::tapped`), for Jump, Crouch and the attacks.
+fn taps_beside_holds_act() -> Result<String, String> {
+    use GamepadButton::South;
+    type Sent = fn(&sim::Command) -> bool;
+    let acts: [(Action, Sent); 4] = [
+        (Action::Jump, |sent| sent.up > 0),
+        (Action::Crouch, |sent| sent.up < 0),
+        (Action::Attack, |sent| {
+            sent.buttons & sim::buttons::ATTACK != 0
+        }),
+        (Action::AltAttack, |sent| {
+            sent.buttons & sim::buttons::ALT_ATTACK != 0
+        }),
+    ];
+    let frame_ms = 1000.0 / 240.0;
+    let mut wrong = Vec::new();
+    for (action, sends) in acts {
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(PadMap::with([
+            (Action::Jump, None),
+            (action, Chord::named("South")),
+            (Action::Map, Chord::named("South:Hold")),
+        ]));
+        let mut latch = TapLatch::default();
+        let (mut clock, mut next_tick) = (0.0, 8.0);
+        for tap in 0..40 {
+            let mut sent = 0;
+            let frames = [Some(true), Some(false)]
+                .into_iter()
+                .chain(std::iter::repeat_n(None, 3 + tap % 7));
+            for press in frames {
+                world
+                    .0
+                    .world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_secs_f64(frame_ms / 1000.0));
+                match press {
+                    Some(down) => world.button(pad, South, down),
+                    None => world.0.update(),
+                }
+                let actions = world.actions();
+                latch.note(&actions);
+                clock += frame_ms;
+                while clock >= next_tick {
+                    next_tick += 8.0;
+                    let taken = latch.take(&actions);
+                    let command = crate::sim_host::player_command(
+                        taken.as_ref().unwrap_or(&actions),
+                        crate::sim_host::Look {
+                            pitch: 0.0,
+                            yaw: 0.0,
+                        },
+                        (&Default::default(), &Default::default()),
+                        || crate::sim_host::InHand {
+                            rules: sim::combat::saber::SaberRules::DuelAdvanced,
+                            blade: true,
+                            saber: true,
+                            blaster: false,
+                            off_blaster: false,
+                            bare: false,
+                            single_blade: true,
+                        },
+                    );
+                    sent += usize::from(sends(&command));
+                }
+            }
+            if sent != 1 {
+                wrong.push(format!("{action:?}, tap {tap}: {sent} steps"));
+            }
+        }
+    }
+    check(wrong.is_empty(), format!("each tap once; wrong: {wrong:?}"))
+}
+
 /// LT Block's commands with a lightsaber (`gun_sent`): LT blocks; LT with
 /// RT held blocks and attacks both, the perfect block, as LB with RT does
 /// on Default; LB with RT is the kata, the alternate attack and the attack
@@ -8483,8 +8613,33 @@ fn security_hold() -> Result<String, String> {
     own.button(pad, DPadLeft, true);
     let own_pressed = own.actions().pressed(Action::Security);
     let default_chord = PadMap::defaults().chord(Action::Security);
+    // A mod's input on X, clicked or held, has its hold alone.
+    let claimed = ["X", "X:Hold"].map(|on| {
+        let inputs = crate::settings::ActiveModInputs(session::mod_hooks::ModInputs {
+            entries: vec![session::mod_hooks::ResolvedModInput {
+                mod_id: "zed.horn".into(),
+                mod_name: "Horn".into(),
+                mod_index: 0,
+                input_id: "horn".into(),
+                name: "Horn".into(),
+                setting_key: "modkey.zed.horn.horn".into(),
+                default_key: None,
+                default_gamepad: Some(on.into()),
+                default_gamepad_guns: None,
+                kind: session::mod_hooks::ResolvedModInputKind::View { tag: 0 },
+            }],
+            ..Default::default()
+        });
+        let settings = crate::settings::Settings::defaults();
+        let (mut world, pad) = PadWorld::sampling();
+        world.0.insert_resource(lock_target(true));
+        world.0.insert_resource(settings.mod_pads(&inputs.0));
+        world.0.insert_resource(settings.mod_keys(&inputs.0));
+        count(&use_hold(&mut world, pad, West, 400.0)).1
+    });
     check(
-        count(&held) == (0, 1)
+        claimed == [0, 0]
+            && count(&held) == (0, 1)
             && count(&tapped) == (1, 0)
             && tapped.last() == Some(&(true, false))
             && count(&open) == (1, 0)
@@ -8494,7 +8649,7 @@ fn security_hold() -> Result<String, String> {
             && own_pressed
             && default_chord.is_none(),
         format!(
-            "(use, security) presses on a lock held {:?}, tapped {:?} (last frame {:?}); no lock held {:?} (first frame {:?}); Use on Y, Y held {:?}, X held {:?}; Security's own chord {own_pressed}; default {default_chord:?}",
+            "Security with a mod's input on X {claimed:?}; (use, security) presses on a lock held {:?}, tapped {:?} (last frame {:?}); no lock held {:?} (first frame {:?}); Use on Y, Y held {:?}, X held {:?}; Security's own chord {own_pressed}; default {default_chord:?}",
             count(&held),
             count(&tapped),
             tapped.last(),

@@ -334,6 +334,11 @@ pub trait Screen: Send + Sync {
     fn raw(&mut self, _key: &str, _vm: &ViewModel, _out: &mut Vec<Intent>) -> bool {
         false
     }
+    /// Whether the press `raw` just took leaves the frame's others to it too: the
+    /// key entry's button waiting, which both sticks clicked at once are.
+    fn raw_more(&self) -> bool {
+        false
+    }
     /// The edit box that takes typing whatever is focused (KOTOR's
     /// `EDITBOX` is a label).
     fn typing(&self) -> Option<&str> {
@@ -1637,7 +1642,11 @@ impl Stack {
     /// Closes the screens named `name`, wherever they are in the stack;
     /// those over them stay.
     pub fn close(&mut self, name: &str) {
+        let open = self.entries.len();
         self.entries.retain(|entry| entry.screen.id().0 != name);
+        if self.entries.len() != open {
+            self.rest.end();
+        }
         self.forget_if_closed();
     }
 
@@ -1658,6 +1667,7 @@ impl Stack {
     pub fn rewind(&mut self, name: &str) {
         for entry in &mut self.entries {
             if entry.screen.id().0 == name {
+                self.rest.end();
                 entry.focus = None;
                 entry.hovered = None;
                 entry.nav = true;
@@ -3061,7 +3071,14 @@ impl Entry {
             .raw
             .iter()
             .filter(|key| !(key.as_str() == LEFT_CLICK && under.is_some()));
-        if raw.into_iter().any(|key| self.screen.raw(key, vm, out)) {
+        let mut took = false;
+        for key in raw {
+            took |= self.screen.raw(key, vm, out);
+            if took && !self.screen.raw_more() {
+                break;
+            }
+        }
+        if took {
             return presses.len();
         }
         if input.moved && self.dragged.is_none() && self.held_arrow.is_none() {
