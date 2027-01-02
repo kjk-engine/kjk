@@ -791,6 +791,10 @@ pub struct Orbit {
     /// mouse turns the character, also while the orbit key is held, so the
     /// glide ends looking where the camera looked.
     pub(crate) entering: bool,
+    /// The orbit key is held while the camera glides into the own eyes
+    /// (`entering`). The right stick's push up or down was zooming the camera
+    /// in, so it does not turn the character's view up or down.
+    pub(crate) zooming_in: bool,
     /// Seconds left in which a swing, a shot or a Force power keeps the
     /// character facing where the camera looks while it may stand
     /// (`ATTACK_FACING`).
@@ -871,6 +875,16 @@ impl Orbit {
         }
         self.yaw = 0.0;
         self.pitch = 0.0;
+    }
+
+    /// What the right stick's `turn` (degrees) turns the view or the camera by
+    /// (`zooming_in`).
+    pub(crate) fn pad_turn(&self, turn: Vec2) -> Vec2 {
+        if self.zooming_in {
+            Vec2::new(turn.x, 0.0)
+        } else {
+            turn
+        }
     }
 
     /// How much of `back` (degrees: yaw to the left, pitch down) the sim took
@@ -1039,6 +1053,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     orbit.turned = Vec2::ZERO;
     orbit.walking = false;
     orbit.settles = false;
+    orbit.zooming_in = false;
     let passed = time.delta_secs();
     orbit.asked.retain_mut(|(ago, _)| {
         *ago += passed;
@@ -1119,6 +1134,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         orbit.zoom += wheel;
     }
     orbit.held = (orbit.free || orbit.first) && key && !orbit.entering;
+    orbit.zooming_in = key && orbit.entering;
     let mouse = || {
         crate::sim_host::mouse_look(
             input.motion.as_deref(),
@@ -1184,7 +1200,7 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
     orbit.turned = if locked {
         Vec2::ZERO
     } else {
-        mouse() + actions.turn + actions.look
+        mouse() + orbit.pad_turn(actions.turn) + actions.look
     };
     orbit.running = false;
     // A swing, a shot, a block, a gun aimed, or a Force power or the wrist

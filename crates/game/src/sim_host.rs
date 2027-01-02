@@ -1956,6 +1956,7 @@ impl PlayerInput<'_, '_> {
         });
         let mouse = mouse_look(self.motion.as_deref(), self.feel.as_deref(), grabbed);
         let pad = actions.map_or(Vec2::ZERO, |actions| actions.turn);
+        let pad = (self.orbit.as_deref()).map_or(pad, |orbit| orbit.pad_turn(pad));
         let pad = if headless || pad == Vec2::ZERO {
             pad
         } else {

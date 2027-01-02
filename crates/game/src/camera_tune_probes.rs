@@ -276,6 +276,24 @@ struct Steered {
 /// false leaves out `steer` and keeps the orbit of a character standing
 /// still, as it was on the frame before the minigame began.
 fn steered(minigame: bool, right: bool, steered: bool) -> Result<Steered, String> {
+    let mut actions = Actions::default();
+    actions.set_held(Action::Right, right);
+    let orbit = Orbit {
+        free: true,
+        may_stand: true,
+        standing: !steered,
+        ..default()
+    };
+    read_frame(minigame, actions, orbit, steered)
+}
+
+/// `steered`'s frame with the input `actions` and the orbit `orbit`.
+fn read_frame(
+    minigame: bool,
+    actions: Actions,
+    orbit: Orbit,
+    steered: bool,
+) -> Result<Steered, String> {
     use crate::sim_host::{Look, PlayerInput, PresentedSnapshot};
     use bevy::input::mouse::AccumulatedMouseMotion;
     use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
@@ -305,15 +323,8 @@ fn steered(minigame: bool, right: bool, steered: bool) -> Result<Steered, String
             ..default()
         },
     ));
-    let mut actions = Actions::default();
-    actions.set_held(Action::Right, right);
     world.insert_resource(actions);
-    world.insert_resource(Orbit {
-        free: true,
-        may_stand: true,
-        standing: !steered,
-        ..default()
-    });
+    world.insert_resource(orbit);
     let failed = |error| format!("a system did not run: {error}");
     if steered {
         world.run_system_once(steer).map_err(failed)?;
@@ -338,6 +349,25 @@ fn minigame_frame(right: bool, steer: bool) -> Result<String, String> {
             "the mouse turned the view {:?} and the camera {:.1} degrees, and [Right] reads as held: {}",
             frame.turn, frame.camera, frame.right
         ),
+    )
+}
+
+/// The right stick is pushed up while the camera glides into the own eyes.
+/// With the orbit key held (`key`) the push was zooming, and must not turn the
+/// character's view up. Without the key it turns the view up as always.
+fn push_while_entering(key: bool) -> Result<String, String> {
+    let mut actions = Actions::default();
+    actions.set_held(Action::Orbit, key);
+    actions.turn = Vec2::new(0.0, -5.0);
+    let orbit = Orbit {
+        free: true,
+        entering: true,
+        ..default()
+    };
+    let turn = read_frame(false, actions, orbit, true)?.turn;
+    check(
+        turn.is_some_and(|turn| turn.x > 0.0 && (turn.y == 0.0) == key),
+        format!("the mouse and the stick turned the view {turn:?}"),
     )
 }
 
@@ -616,6 +646,14 @@ pub fn turn_probes() -> Checks {
         (
             "an attack turns the character to the camera",
             turned_frame((&[Action::Attack], (0, 0)), (true, false)).and_then(handed),
+        ),
+        (
+            "a push of the stick that zoomed into the eyes does not tilt the view",
+            push_while_entering(true),
+        ),
+        (
+            "a push of the stick on a glide into the eyes tilts the view",
+            push_while_entering(false),
         ),
         (
             "a Force power turns the character to the camera",
