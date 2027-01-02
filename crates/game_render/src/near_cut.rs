@@ -20,6 +20,9 @@ impl Plugin for NearCutPlugin {
             PostUpdate,
             near_cut_tags
                 .after(kjk_game::play_view::Drawn)
+                // A droid's glow copies the materials it keys there, and
+                // must not copy one cut near the eye.
+                .after(kjk_game::scene::OwnFxPosed)
                 .before(crate::motion_proxy::ProxiesSynced)
                 .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
         );
