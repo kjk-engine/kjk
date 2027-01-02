@@ -299,18 +299,20 @@ walker going round a body it overlapped stopped and started step by step). `moti
   `camera_tune::Glide`) has three choices: Steady (`steady`, the
   default), Quick (`true`) and Off (`false`).
 - With Camera Glide Quick, the camera glides at v0.25.0's speeds. When the
-  watched character readies a weapon whose camera has its own settings,
-  the camera glides to that camera's framing over 0.3 seconds. When the
-  weapon is put away, the camera glides back to the default camera over
-  1.2 seconds. Whenever Steady counts a weapon as still out, Quick keeps
-  the camera where it is: during a swap between two weapons, and while a
-  weapon is only tucked away for a grenade, an item in use, Security on a
-  lock or a mine. Only Steady goes to the melee camera for a grenade
-  readied with the weapons away. v0.25.0 glided back for those and out again after them. A swap between a melee weapon
-  and a blaster, both with cameras of their own, glides the framing over
-  0.3 seconds toward the guns' camera and over 1.2 seconds toward the
-  melee camera. The steady glide below still decides the crosshair and
-  the character's facing.
+  watched character readies a weapon whose camera has its own settings, the
+  camera glides to that camera's framing over 0.3 seconds. When the weapon
+  is put away, the camera glides back to the default camera over 1.2
+  seconds. Whenever Steady counts a weapon as still out, Quick keeps the
+  camera where it is: during a swap between two weapons, and while a weapon
+  is only tucked away for a grenade, an item in use, Security on a lock or a
+  mine. Quick also keeps the camera there through a shot of the wrist
+  launcher. v0.25.0 glided back to the default camera in each of these
+  cases, and out again afterwards. Only Steady goes to the melee camera for
+  a grenade readied with the weapons away. A swap between a melee weapon and
+  a blaster, both with cameras of their own, glides the framing over 0.3
+  seconds toward the guns' camera and over 1.2 seconds toward the melee
+  camera. The steady glide below still decides the crosshair and the
+  character's facing.
 - The rest of this list is Camera Glide Steady (the default), the camera
   overhaul's glide. When the watched character readies a weapon whose camera has its own
   settings, the camera glides to that camera's framing over 0.5 seconds.

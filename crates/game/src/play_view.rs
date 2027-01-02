@@ -435,7 +435,10 @@ fn turn_view(view: &mut View, to_first: bool) -> bool {
     // camera looks for a glide in. The view cuts.
     let paused = (view.history.last()).is_some_and(|newest| newest.paused_by.is_some());
     let walked = to_first && view.piloted;
-    if !view.tune.view_glide || paused || view.rigged || view.eyeless || walked {
+    // Under a `camera` command or in walk mode there is no shot to glide from.
+    let shotless = view.fixed || view.last_shot.is_none();
+    let placed = view.rigged || view.eyeless || shotless;
+    if !view.tune.view_glide || paused || placed || walked {
         view.view_glide = None;
         return to_first;
     }
@@ -2369,9 +2372,19 @@ impl View {
         // frames after a level change.
         self.grenade = grenade;
         self.casting = fighter.is_some_and(|f| own_cast(f, ms as u64));
+        //
+        // A shot of the wrist launcher hides the weapon for a moment. Its
+        // camera stays in use meanwhile, until the weapon counts as readied
+        // again (`ITEM_KEEP_MS` at most).
+        let launching = readied.is_none()
+            && fighter.is_some_and(|f| {
+                !f.weapon_away(ms as u64)
+                    && crate::acting::launched_ms(f, ms)
+                        .is_some_and(|over| over < f64::from(ITEM_KEEP_MS))
+            });
         self.kind = camera_in_use(
             self.kind,
-            armed && !holstered_grenade,
+            armed && !holstered_grenade || launching,
             readied.map(|id| self.wields_gun(id)),
         );
         self.kind_known = self.watched.is_some_and(|id| self.cast.steered(id));
@@ -2432,7 +2445,7 @@ impl View {
         // steady glide above still runs for the crosshair (`Hands`) and the
         // character's facing. A grenade readied with the weapons already away
         // is none of these: a glide back under way goes on under it.
-        let tucked = readied.is_none() && armed && !holstered_grenade;
+        let tucked = readied.is_none() && (armed && !holstered_grenade || launching);
         let own_camera = readied.map(|id| self.cast.gun_readied(id)).filter(|&gun| {
             if gun {
                 self.tune.gun.is_some()
@@ -2968,6 +2981,11 @@ fn view_keys(
             && matches!(view.camera_mode, CameraMode::Third | CameraMode::First)
             && let Some(settings) = settings.as_mut()
         {
+            // With a weapon's camera in use, the view kept until now is the
+            // default camera's own, for when it is set to remember again.
+            if view.entered != Some(Kind::Default) && view.unarmed_view.is_none() {
+                view.unarmed_view = settings.kept_view(Kind::Default);
+            }
             settings.keep_view(Kind::Default, heads_first(&view));
         }
     }

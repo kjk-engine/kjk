@@ -1101,6 +1101,12 @@ pub(crate) fn steer(mut input: CameraInput, time: Res<Time>, mut orbit: ResMut<O
         // facing, which would turn it round.
         let walking = (input.autopilot.as_deref()).is_some_and(|pilot| pilot.command.is_some());
         orbit.running = orbit.running && orbit.may_stand && moving(actions, walking);
+        // The turn made with the key is the free camera's. Let go, the camera
+        // stays there, or an attack still held turns the character to it.
+        if orbit.may_stand {
+            orbit.loose = true;
+            orbit.attacking = 0.0;
+        }
         orbit.turned = Vec2::new(mouse.x + actions.turn.x, mouse.y);
         orbit.yaw = around(orbit.yaw - mouse.x - actions.turn.x);
         orbit.pitch = (orbit.pitch + mouse.y).clamp(-ORBIT_PITCH, ORBIT_PITCH);

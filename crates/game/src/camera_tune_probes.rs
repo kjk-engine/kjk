@@ -438,19 +438,28 @@ fn cut_while_running(key: Action, yaw: f32) -> Result<String, String> {
     )
 }
 
-/// An attack, then the orbit key held for a second, then let go: the 0.6
-/// seconds of facing forward are over, so the camera stays where the key
-/// left it.
-fn orbit_after_attack() -> Result<String, String> {
+/// An attack, then the orbit key held for `seconds` and the camera turned 90
+/// degrees around the character, then the key let go. `attacking` holds the
+/// attack throughout.
+fn orbit_after_attack(seconds: f32, attacking: bool) -> Result<Orbit, String> {
     let mut world = Scene::new().world;
     world.insert_resource(Orbit {
         free: true,
         may_stand: true,
         ..default()
     });
-    let mut step = |held: Option<Action>, seconds: f32| {
+    let attack = [Action::Attack].into_iter().filter(|_| attacking);
+    let frames: [(Vec<Action>, f32); 3] = [
+        (vec![Action::Attack], 0.016),
+        (attack.clone().chain([Action::Orbit]).collect(), seconds),
+        (attack.collect(), 0.016),
+    ];
+    for (index, (held, seconds)) in frames.into_iter().enumerate() {
+        if index == 2 {
+            world.resource_mut::<Orbit>().yaw = 90.0;
+        }
         let mut actions = Actions::default();
-        if let Some(action) = held {
+        for action in held {
             actions.set_held(action, true);
         }
         world.insert_resource(actions);
@@ -459,26 +468,11 @@ fn orbit_after_attack() -> Result<String, String> {
         world.insert_resource(time);
         world
             .run_system_once(steer)
-            .map_err(|error| format!("steer did not run: {error}"))
-    };
-    step(Some(Action::Attack), 0.016)?;
-    step(Some(Action::Orbit), 0.5)?;
-    step(Some(Action::Orbit), 0.5)?;
-    world.resource_mut::<Orbit>().yaw = 90.0;
-    let mut actions = Actions::default();
-    actions.set_held(Action::Orbit, false);
-    world.insert_resource(actions);
+            .map_err(|error| format!("steer did not run: {error}"))?;
+    }
     world
-        .run_system_once(steer)
-        .map_err(|error| format!("steer did not run: {error}"))?;
-    let orbit = world.resource::<Orbit>();
-    check(
-        orbit.yaw == 90.0 && orbit.standing,
-        format!(
-            "turned {:.0} degrees, standing {}",
-            orbit.yaw, orbit.standing
-        ),
-    )
+        .remove_resource::<Orbit>()
+        .ok_or_else(|| "no orbit".into())
 }
 
 /// What turns a character to face where the camera looks, in the same frame:
@@ -578,7 +572,15 @@ pub fn turn_probes() -> Checks {
         ),
         (
             "the orbit key after an attack leaves the camera where it is",
-            orbit_after_attack(),
+            orbit_after_attack(1.0, false).and_then(kept),
+        ),
+        (
+            "the orbit key let go just after an attack leaves it there too",
+            orbit_after_attack(0.1, false).and_then(kept),
+        ),
+        (
+            "the orbit key let go with an attack held turns the character",
+            orbit_after_attack(0.1, true).and_then(handed),
         ),
         (
             "an attack with the power wheel open turns the character",
