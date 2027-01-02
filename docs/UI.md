@@ -1483,7 +1483,9 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   action sent to the host (`Action::Bar`, wire 65), and the bar is kept on
   the character sheet, so it is saved and travels in snapshots. Not
   KOTOR's: its action columns are picked from with the mouse.
-- TSL's Forms have no HUD column. The next-Form key (V, `Next Form` in the
+- TSL's Forms have no column of their own in the real-time HUD. In Classic
+  combat the action bar has a Forms slot, the last one unless a mod orders
+  the bar differently. The next-Form key (V, `Next Form` in the
   key map) puts the next Form the character knows in use at once, with no
   action and no cost, in a fight too (`Action::Form`, wire 47;
   `game::form_view`). The game's line for it ("{Shii-Cho} Determination

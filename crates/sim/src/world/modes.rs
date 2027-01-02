@@ -19,8 +19,8 @@
 //!   (`follow_switch`). It waits until no cell blocks it.
 //! - **Paused actions** (`paused_actions`, `Stage::ModPausedActions`): in a
 //!   zero-time step (`party::zero_dt`), the first seat's leader and solo
-//!   orders, any seat's equipment and weapon-set swaps, and the mod actions
-//!   that may run during a pause take effect. No time passes, and
+//!   orders, any seat's equipment, weapon-set swaps and choices of a Form,
+//!   and the mod actions that may run during a pause take effect. No time passes, and
 //!   characters, projectiles, effects and scripts stay frozen.
 //! - **The combat seams** (`pre_combat_reset`, `mod_combat`): the step's
 //!   shared item-use list is cleared before combat whether the game's own
@@ -766,9 +766,10 @@ pub(crate) fn end_combat_moves(fighter: &mut crate::combat::Fighter) {
 /// see the module documentation), in a zero-time step only: the first
 /// seat's leader and solo orders (`scripts::party_orders`, handing the view
 /// directly to the new leader), any seat's equipment and weapon-set changes
-/// (`paused_equip`), and each mod action whose input may run during a pause,
-/// in seat order. A companion another seat takes (`Action::Play`) is the
-/// drivers' stage's, which runs in a zero-time step too.
+/// (`paused_equip`) and choices of a Form (`paused_forms`), and each mod action
+/// whose input may run during a pause, in seat order. A companion another seat
+/// takes (`Action::Play`) is the drivers' stage's, which runs in a zero-time
+/// step too.
 ///
 /// Runs as an exclusive system (like `drivers::assign`) so equipping a
 /// companion without an existing `PlayerSheet` inserts the updated sheet
@@ -896,7 +897,10 @@ pub(super) fn paused_actions(world: &mut World) {
         paused_equip(world, &actions, &rows, now, allow_swap);
     }
 
-    // 3. Mod actions whose input declares `pause_policy = "run_zero_dt"`,
+    // 3. Forms chosen while paused.
+    paused_forms(world, &actions, &rows);
+
+    // 4. Mod actions whose input declares `pause_policy = "run_zero_dt"`,
     //    plus combat `Action::UseItem` forwarded to the active mode replacing
     //    `items.combat` (Phase E, Part 4.3).
     super::sim_v7::run_paused_mod_actions(world, &actions, now);
@@ -1284,6 +1288,41 @@ fn paused_equip(
         if *holding.0 != goods {
             *Arc::make_mut(&mut holding.0) = goods;
         }
+    }
+}
+
+/// Applies each `Action::Form` during a zero-time pause step, as
+/// `scripts::seats` does in a running one: the body the seat plays takes the
+/// Form at once if it knows it, and the seat is told the game's line for it.
+fn paused_forms(world: &mut World, actions: &[(Seat, Action)], rows: &[PausedRow]) {
+    // Without scripts or a module a running step takes no Form either.
+    let level = &world.resource::<super::Static>().0;
+    if level.scripts().is_none() || level.module().is_none() {
+        return;
+    }
+    let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
+    for (seat, action) in actions {
+        let Action::Form(form) = action else {
+            continue;
+        };
+        let Some(player) = seat_body(rows, *seat) else {
+            continue;
+        };
+        let body = super::acting_body(*seat, player, lent);
+        let Some(row) = rows.iter().find(|row| row.id == body && row.worn.is_some()) else {
+            continue;
+        };
+        // The sheet as it is now: `paused_equip` may have changed it since
+        // `rows` was made.
+        let mut entity = world.entity_mut(row.entity);
+        let sheet = super::sheet_of(entity.get::<PlayerSheet>(), entity.get::<Object>());
+        let Some(sheet) = crate::combat::forms::chosen(sheet, *form) else {
+            continue;
+        };
+        entity.insert(PlayerSheet(sheet));
+        let line = Notice::Line(crate::combat::forms::initiated(*form));
+        let mut notices = world.resource_mut::<crate::notice::Notices>();
+        notices.0.push((*seat, line));
     }
 }
 

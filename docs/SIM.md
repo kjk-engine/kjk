@@ -201,8 +201,9 @@ leader change, solo mode change and `[sim]` mod switch
 (`Action::SetModMode`), another player's choice of a free companion
 (`Action::Play`), any player's equipment or weapon-set changes
 (`Action::Equip`, `Unequip`, `EquipOn`, `UnequipFrom`, `SwitchWeapons`,
-`SwitchWeaponsOn`), any player's AI style change for a companion that
-player may set (`Action::AiStyle`), and a mod action whose input declares
+`SwitchWeaponsOn`), any player's choice of a Form (`Action::Form`), any
+player's AI style change for a companion that player may set
+(`Action::AiStyle`), and a mod action whose input declares
 `pause_policy = "run_zero_dt"`. No time passes in a zero-time step. Stages
 2, 4 and 49 run under `party::stepping`, which is true in every step that
 runs and in every zero-time step. Stage 3 runs under `party::zero_dt` and

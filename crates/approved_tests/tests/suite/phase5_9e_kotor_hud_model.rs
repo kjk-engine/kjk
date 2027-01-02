@@ -1307,6 +1307,82 @@ mod hud_model_tests {
         }
     }
 
+    /// KOTOR 2's Classic action bar lists the Forms the character knows in its
+    /// last slot. Clicking the slot, or confirming it on the gamepad, sends the
+    /// same action as the Next Form key (`Action::Form`) and no Classic action,
+    /// for the Form the player scrolled to. A Force power is still sent as a
+    /// Classic action.
+    #[test]
+    fn form_slot_takes_the_form_shown_by_click_and_gamepad() {
+        use game_rtwp_hud::kotor_hud_model::HudBarAction;
+        use sim::combat::forms;
+        approved_tests::init_stage_plugins();
+        let snapshot = SimWorld::new(WorldConfig::one_seat(), approved_tests::arena())
+            .expect("arena world")
+            .snapshot();
+        let mut sheet = Sheet::dev_jedi();
+        for form in forms::ALL {
+            sheet.powers.insert(form);
+        }
+        let fighter = Fighter::of(&sheet);
+        let own = 1;
+        let layout = record::HudSlotKind::TSL_DEFAULT;
+        let slot = (layout.iter())
+            .position(|kind| *kind == record::HudSlotKind::Forms)
+            .expect("TSL has a Forms slot");
+        let mut model = KotorHudModel::default();
+        model.rebuild_bar(
+            None,
+            &snapshot,
+            (SimId(own), &sheet, &fighter),
+            None,
+            layout,
+        );
+        model.selected_bar_slot = slot;
+        let listed: Vec<HudBarAction> = (model.bar_slots[slot].iter())
+            .map(|entry| entry.action)
+            .collect();
+        let all: Vec<HudBarAction> = forms::ALL.map(HudBarAction::Form).collect();
+        assert_eq!(listed, all);
+
+        for form in forms::ALL {
+            assert_eq!(model.confirm_bar_slot(slot, own), None, "no Classic action");
+            let want = (Vec::<String>::new(), vec![Action::Form(form)]);
+            let mut clicked: (Vec<String>, Vec<Action>) = Default::default();
+            assert!(model.handle_ui_event(
+                UiEventKind::Click,
+                "rtwp_action_slot",
+                slot as i32,
+                own,
+                |name, _| clicked.0.push(name.into()),
+                |action| clicked.1.push(action),
+            ));
+            assert_eq!(clicked, want, "a click takes the Form");
+            let mut pressed: (Vec<String>, Vec<Action>) = Default::default();
+            model.handle_bar_gamepad_nav(
+                false,
+                false,
+                false,
+                false,
+                true,
+                own,
+                |name, _| pressed.0.push(name.into()),
+                |action| pressed.1.push(action),
+            );
+            assert_eq!(pressed, want, "the gamepad takes the Form");
+            model.cycle_bar(slot, 1);
+        }
+
+        let powers = (layout.iter())
+            .position(|kind| *kind == record::HudSlotKind::ForcePowers)
+            .expect("TSL has a Force power slot");
+        model.bar_slots[powers] = vec![model.bar_slots[slot][0].clone()];
+        model.bar_slots[powers][0].action = HudBarAction::Power(1);
+        let (name, _) = model.confirm_bar_slot(powers, own).expect("a cast");
+        assert_eq!(name, "use_power");
+        assert_eq!(model.bar_engine_action(powers, own), None);
+    }
+
     #[test]
     fn mouse_and_gamepad_reach_identical_target_entries_and_payloads() {
         approved_tests::init_stage_plugins();

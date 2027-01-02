@@ -1037,7 +1037,7 @@ fn rig_mode_cross_fade_150ms_progression_slerp_and_mid_fade_reversal() {
         ),
         ([3.0, 6.0, 9.0], quat_from_rotation_z(std::f32::consts::PI)),
     ];
-    cf.capture_from_pose(from_pose.clone());
+    cf.capture_from_pose(Some(1), from_pose.clone());
     assert!(cf.set_target(AnimationRigMode::OdysseyNative, 1000.0));
     assert_eq!(cf.mode(), AnimationRigMode::OdysseyNative);
     assert_eq!(cf.previous(), Some(AnimationRigMode::JaHybrid));
@@ -1822,7 +1822,7 @@ fn runtime_reversal_fades_from_the_drawn_pose_at_weight_zero() {
         AnimationRigMode::JaHybrid,
         AnimationRigMode::OdysseyNative,
         1000.0,
-        ja_pose,
+        (Some(1), ja_pose),
     );
     let fade = runtime.cross_fade(id).unwrap();
     assert!((fade.blend_weight(1050.0) - 1.0 / 3.0).abs() < 1e-4);
@@ -1834,7 +1834,7 @@ fn runtime_reversal_fades_from_the_drawn_pose_at_weight_zero() {
         AnimationRigMode::OdysseyNative,
         AnimationRigMode::JaHybrid,
         1050.0,
-        drawn_mid_fade.clone(),
+        (Some(1), drawn_mid_fade.clone()),
     );
     let fade = runtime.cross_fade(id).unwrap();
     assert_eq!(fade.mode(), AnimationRigMode::JaHybrid);
@@ -1850,6 +1850,42 @@ fn runtime_reversal_fades_from_the_drawn_pose_at_weight_zero() {
     // Characters no longer drawn are forgotten.
     runtime.retain_actors(|other| other != id);
     assert!(runtime.cross_fade(id).is_none());
+}
+
+/// A fade ends when the actor gets another body, as when a save made in the
+/// other combat mode is loaded and the character is dressed in the clothes from
+/// the save. The captured pose is a list by bone number, and another body's
+/// bones have other numbers. It would move the new body's head hook.
+#[test]
+fn a_fade_ends_when_the_actor_gets_another_body() {
+    approved_tests::init_stage_plugins();
+    let id = SimId(7);
+    let (first, second) = (Some(1), Some(2));
+    let pose = vec![([0.0, 0.0, 1.7], QUAT_IDENTITY)];
+    let mut runtime = OdysseyAnimRuntime::new(true, false);
+    let (ja, native) = (AnimationRigMode::JaHybrid, AnimationRigMode::OdysseyNative);
+    runtime.set_mode(native, 1000.0);
+    runtime.begin_actor_pose_transition(id, ja, native, 1000.0, (first, pose.clone()));
+
+    // On its own body the fade plays on.
+    let fade = runtime.cross_fade_existing_mut(id).unwrap();
+    assert!(!fade.end_on_other_body(first));
+    assert!(fade.is_fading(1050.0));
+    assert_eq!(fade.from_pose(), pose.as_slice());
+
+    // On another body it is over, and stays over if the first body returns.
+    assert!(fade.end_on_other_body(second));
+    assert!(fade.from_pose().is_empty());
+    assert_eq!(fade.mode(), native);
+    assert!(!runtime.is_cross_fading(id, 1050.0));
+
+    // The next mode switch fades on the new body.
+    runtime.set_mode(ja, 1060.0);
+    runtime.begin_actor_pose_transition(id, native, ja, 1060.0, (second, pose));
+    let fade = runtime.cross_fade_existing_mut(id).unwrap();
+    assert!(!fade.end_on_other_body(second));
+    assert_eq!(fade.blend_weight(1060.0), 0.0);
+    assert!(fade.is_fading(1100.0));
 }
 
 #[test]

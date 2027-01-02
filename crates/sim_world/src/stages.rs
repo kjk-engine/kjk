@@ -87,9 +87,9 @@ stages! {
     /// `modes::mode_switch`: the first seat turns a switchable `[sim]` mod
     /// on or off (PR 5.1). Runs in zero-time steps too.
     ModModeSwitch => ("session.mod_mode_switch", SessionGate, false),
-    /// `modes::paused_actions`: the leader and solo orders and the mod
-    /// actions that run while the party is paused (PR 5.1). Runs in
-    /// zero-time steps only.
+    /// `modes::paused_actions`: the leader and solo orders, equipment and
+    /// weapon-set changes, choices of a Form and the mod actions that run
+    /// while the party is paused (PR 5.1). Runs in zero-time steps only.
     ModPausedActions => ("session.mod_paused", SessionGate, true),
     /// `drivers::assign`. Runs in zero-time steps too.
     InputDrivers => ("input.drivers", InputResolve, true),

@@ -37,10 +37,25 @@ pub(crate) fn begin_actor_transition(
             });
         from_pose.push((t, r));
     }
-    runtime.begin_actor_pose_transition(id, prev_mode, next_mode, now_ms, from_pose);
+    let from = (body_of(nodes), from_pose);
+    runtime.begin_actor_pose_transition(id, prev_mode, next_mode, now_ms, from);
+}
+
+/// An id for the body that has `nodes`. It is the id of the body's first node.
+/// A body's nodes are spawned with it, so no other body has the same id.
+fn body_of(nodes: &[Entity]) -> Option<u64> {
+    nodes.first().map(|node| node.to_bits())
 }
 
 /// Applies an actor's active 0.15 s cross-fade onto live Bevy [`Transforms`].
+///
+/// The fade ends at once when the actor has another body than the one the fade
+/// began on. This happens when the player loads a save made in the other combat
+/// mode. Loading it starts a fade, and the character is then dressed in the
+/// clothes from the save. The captured pose is a list by bone number, and the
+/// new body's bones have other numbers. Its `headhook` would take the place of
+/// another bone. No standing clip moves `headhook` back, so the head would float
+/// over the body.
 pub(crate) fn apply_cross_fade(
     runtime: &mut OdysseyAnimRuntime,
     id: SimId,
@@ -51,7 +66,7 @@ pub(crate) fn apply_cross_fade(
     let Some(cf) = runtime.cross_fade_existing_mut(id) else {
         return;
     };
-    if cf.finish_if_complete(now_ms) {
+    if cf.finish_if_complete(now_ms) || cf.end_on_other_body(body_of(nodes)) {
         return;
     }
     let weight = cf.blend_weight(now_ms);

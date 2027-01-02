@@ -4356,6 +4356,9 @@ impl Cast {
         }
         self.cuts.clear();
         self.small_posed.clear();
+        // A fade still playing belongs to the other world's clock. A save from
+        // an earlier time would hold it at its first pose.
+        self.odyssey_anim.retain_actors(|_| false);
         self.holdings.reset(kept, commands)
     }
 

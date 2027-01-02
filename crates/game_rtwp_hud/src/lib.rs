@@ -843,7 +843,8 @@ fn handle_classic_hud_view_event(
         }
     };
 
-    // A device's use is the engine's own action, not a mod input.
+    // A device's use and a change of Form are the engine's own actions, not
+    // mod inputs.
     let mut used = Vec::new();
     let handled = model.handle_ui_event(kind, input_id, arg, own_entity, send, |action| {
         used.push(action);

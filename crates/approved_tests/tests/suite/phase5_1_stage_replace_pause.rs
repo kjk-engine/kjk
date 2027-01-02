@@ -1225,3 +1225,90 @@ fn paused_zero_dt_equip_and_weapon_swap_update_sheet_and_goods_without_moving_ti
             .contains(&(Seat(1), Notice::NotYours { by: None }))
     );
 }
+
+/// A Form chosen while the game is paused (`Action::Form`) is taken at once,
+/// with no time passing, and its line is told once. It goes to the character
+/// the player controls at that moment. A change of leader later in the same
+/// pause does not move it to the new leader. A Form the character does not know
+/// changes nothing.
+#[test]
+fn paused_form_is_taken_at_once_by_the_character_then_controlled() {
+    approved_tests::init_stage_plugins();
+    use sim::combat::{Sheet, forms};
+    use sim::module::{ObjectData, Placement};
+    use sim::notice::Notice;
+
+    let knowing = |mut sheet: Sheet, known: &[u16]| {
+        for &form in known {
+            sheet.powers.insert(form);
+        }
+        sheet
+    };
+    let proving = approved_tests::proving_ground();
+    let mut data = (**proving.module().expect("proving ground module")).clone();
+    let mut ally = ObjectData::unknown("probe_ally", [1.5, 0.0, 0.0], 0.0);
+    ally.sheet = Some(knowing(Sheet::commoner(), &[forms::ATARU]));
+    data.placements.push(Placement::Own(ally));
+    let library = Library::new(Catalog::default(), BTreeMap::new(), Talents::default());
+    let level = proving.with_module(data).with_scripts(library);
+    let mut world = SimWorld::new(
+        WorldConfig {
+            sheet: knowing(Sheet::dev_jedi(), &[forms::SHII_CHO, forms::SORESU]),
+            ..WorldConfig::one_seat()
+        },
+        level,
+    )
+    .expect("world");
+    let start = world.snapshot();
+    let host = start.body(Seat(0)).expect("host").id;
+    let companion = (start.entities.iter())
+        .find(|entity| entity.fighter.is_some() && !matches!(entity.kind, Kind::Avatar(_)))
+        .expect("companion")
+        .id;
+    let mut state = world.script_state().clone();
+    state.party.available.insert(
+        0,
+        Npc {
+            template: "probe_ally".into(),
+            object: Some(companion.0),
+            kept: None,
+            template_data: None,
+        },
+    );
+    state.party.members.push(0);
+    world.set_script_state(state);
+
+    let mut tick = start.tick;
+    let mut act = |action: Action| {
+        tick += 1;
+        let after = step_at(&mut world, tick, &acting(Seat(0), [action]));
+        (after, world.take_notices())
+    };
+    let form = |snap: &Snapshot, who: SimId| snap.get(who).and_then(|e| e.sheet).map(|s| s.form);
+    let line = |form: u16| (Seat(0), Notice::Line(forms::initiated(form)));
+    let (paused, _) = act(Action::Break);
+    let (none, ally_none) = (form(&paused, host), form(&paused, companion));
+
+    // The player's own character takes it, and the other one does not.
+    let (own, told) = act(Action::Form(forms::SORESU));
+    assert_eq!(form(&own, host), Some(forms::SORESU), "was {none:?}");
+    assert_eq!(form(&own, companion), ally_none);
+    assert_eq!(told, [line(forms::SORESU)]);
+
+    // The companion is led next. It knows Ataru and not Soresu.
+    act(Action::Lead(companion));
+    let (unknown, told) = act(Action::Form(forms::SORESU));
+    assert_eq!(form(&unknown, companion), ally_none);
+    assert_eq!(told, []);
+    let (led, told) = act(Action::Form(forms::ATARU));
+    assert_eq!(form(&led, companion), Some(forms::ATARU));
+    assert_eq!(form(&led, host), Some(forms::SORESU));
+    assert_eq!(told, [line(forms::ATARU)]);
+    assert_eq!(led.time_ms, paused.time_ms);
+    assert_eq!(led.paused_by, Some(Seat(0)));
+
+    // Both keep their Forms once the game runs on.
+    let (resumed, _) = act(Action::Resume);
+    assert_eq!(form(&resumed, host), Some(forms::SORESU));
+    assert_eq!(form(&resumed, companion), Some(forms::ATARU));
+}
