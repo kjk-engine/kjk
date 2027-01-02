@@ -57,8 +57,12 @@ pub struct HudBarEntry {
 /// row or inventory item id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HudBarAction {
-    /// Self/friendly Force power or TSL Form (`spells.2da` row).
+    /// Self/friendly Force power (`spells.2da` row).
     Power(u16),
+    /// TSL Form (`spells.2da` row). Confirming it takes the Form at once, as
+    /// the Next Form key does. The character does not cast it
+    /// (`KotorHudModel::bar_engine_action`).
+    Form(u16),
     /// Exact consumable item (`consumable_kind::*`, inventory `item_id`, `spells.2da` row).
     Consumable {
         kind: u8,
@@ -71,7 +75,7 @@ pub enum HudBarAction {
     /// takes, such as K1's Sonic Emitter (`sim::inventory::device_row`). The
     /// original games list such an item in the personal action menu.
     /// Confirming it uses the item as the inventory's Use button does
-    /// (`KotorHudModel::bar_device_use`).
+    /// (`KotorHudModel::bar_engine_action`).
     Device { item_id: u32, spell_row: u16 },
 }
 
@@ -235,7 +239,7 @@ impl KotorHudModel {
     /// Produces the `(input_name, payload)` for confirming action bar `slot`
     /// using [`ClassicAction`]. A device and a Form are not used through the
     /// combat mode, so their entries produce nothing here
-    /// (`Self::bar_device_use`, `Self::bar_form_use`).
+    /// (`Self::bar_engine_action`).
     pub fn confirm_bar_slot(
         &self,
         slot: usize,
@@ -246,8 +250,7 @@ impl KotorHudModel {
         }
         let entry = self.selected_bar(slot)?;
         let action = match entry.action {
-            HudBarAction::Device { .. } => return None,
-            HudBarAction::Power(row) if forms::ALL.contains(&row) => return None,
+            HudBarAction::Device { .. } | HudBarAction::Form(_) => return None,
             HudBarAction::Power(row) => ClassicAction::UsePower(UsePower {
                 row,
                 target: own_entity,
@@ -282,44 +285,34 @@ impl KotorHudModel {
         Some((action.input_name(), action.encode_payload()))
     }
 
-    /// The use of the device that action bar `slot` shows, by the character
-    /// `own_entity`, on itself. It is the same action the inventory's Use
-    /// button sends, so the device does what it does from the inventory, and
-    /// the host refuses it where it refuses the inventory's use. None when the
-    /// slot shows no device or no character is controlled.
-    pub fn bar_device_use(&self, slot: usize, own_entity: u32) -> Option<sim::action::Action> {
+    /// The engine's own action for what action bar `slot` shows, used by the
+    /// character `own_entity`. None when the slot shows a Classic action
+    /// (`Self::confirm_bar_slot`) or no character is controlled.
+    ///
+    /// A device is used on the character itself. It is the same action the
+    /// inventory's Use button sends, so the device does what it does from the
+    /// inventory, and the host refuses it where it refuses the inventory's use.
+    /// A Form is taken with the action the Next Form key sends.
+    pub fn bar_engine_action(&self, slot: usize, own_entity: u32) -> Option<sim::action::Action> {
         if !self.active || own_entity == NO_ID {
             return None;
         }
-        let HudBarAction::Device { item_id, .. } = self.selected_bar(slot)?.action else {
-            return None;
-        };
-        Some(sim::action::Action::UseItem {
-            who: own_entity,
-            item: item_id,
-            target: own_entity,
-        })
-    }
-
-    /// The change to the Form that action bar `slot` shows. It is the same
-    /// action the Next Form key sends. A Form is a row of `spells.2da` like a
-    /// Force power, but the character does not cast it, so a queued cast of it
-    /// does nothing. None when the slot shows no Form.
-    pub fn bar_form_use(&self, slot: usize) -> Option<sim::action::Action> {
-        if !self.active {
-            return None;
-        }
         match self.selected_bar(slot)?.action {
-            HudBarAction::Power(row) if forms::ALL.contains(&row) => {
-                Some(sim::action::Action::Form(row))
-            }
-            _ => None,
+            HudBarAction::Device { item_id, .. } => Some(sim::action::Action::UseItem {
+                who: own_entity,
+                item: item_id,
+                target: own_entity,
+            }),
+            HudBarAction::Form(row) => Some(sim::action::Action::Form(row)),
+            HudBarAction::Power(_)
+            | HudBarAction::Consumable { .. }
+            | HudBarAction::Mine { .. } => None,
         }
     }
 
     /// Confirms action bar `slot`. A Classic action goes to `send`
     /// (`Self::confirm_bar_slot`), and a device's use and a change of Form go
-    /// to `act` (`Self::bar_device_use`, `Self::bar_form_use`).
+    /// to `act` (`Self::bar_engine_action`).
     fn confirm_bar(
         &self,
         slot: usize,
@@ -329,9 +322,7 @@ impl KotorHudModel {
     ) {
         if let Some((name, payload)) = self.confirm_bar_slot(slot, own_entity) {
             send(name, payload);
-        } else if let Some(action) =
-            (self.bar_device_use(slot, own_entity)).or_else(|| self.bar_form_use(slot))
-        {
+        } else if let Some(action) = self.bar_engine_action(slot, own_entity) {
             act(action);
         }
     }
@@ -373,7 +364,7 @@ impl KotorHudModel {
 
     /// Unified mouse / HUD UI event handler (`ui_view.rs`). Returns `true`
     /// when the event belonged to the Classic HUD bar or target menu. Classic
-    /// actions go to `send`, and a device's use goes to `act`.
+    /// actions go to `send`, and a device's use and a change of Form go to `act`.
     pub fn handle_ui_event(
         &mut self,
         kind: UiEventKind,
@@ -705,7 +696,7 @@ impl KotorHudModel {
                             icon,
                             count: None,
                             dim: false,
-                            action: HudBarAction::Power(row),
+                            action: HudBarAction::Form(row),
                         });
                     }
                 }

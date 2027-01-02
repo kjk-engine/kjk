@@ -150,19 +150,16 @@ pub(super) fn seat_actions(
             }
             // TSL's Form chosen from the HUD (`combat::forms`): the seat's
             // acting body's, at once, one it knows, told by the game's line
-            // for it.
+            // for it. While a break holds, `modes::paused_forms` handles it
+            // instead.
             Action::Form(row) => {
                 let body = acting(view, seat.0, player);
-                let known = view
+                let chosen = view
                     .thing(body)
                     .and_then(|thing| thing.character)
-                    .map(|c| out.sheet(body, c.worn))
-                    .filter(|sheet| {
-                        crate::combat::forms::ALL.contains(row) && sheet.powers.has(*row)
-                    });
-                match known {
-                    Some(mut sheet) => {
-                        sheet.form = *row;
+                    .and_then(|c| crate::combat::forms::chosen(out.sheet(body, c.worn), *row));
+                match chosen {
+                    Some(sheet) => {
                         out.changes.push(Change::Sheet { who: body, sheet });
                         let line = crate::combat::forms::initiated(*row);
                         notices.push((Some(player), crate::notice::Notice::Line(line)));

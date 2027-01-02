@@ -24,6 +24,12 @@ pub fn is_active(sheet: &Sheet, form: u16) -> bool {
     combat_rules::forms::is_active_realtime(sheet.form, saber(sheet), form)
 }
 
+/// `sheet` with `form` chosen as its Form in use (`SetCurrentForm`). None when
+/// `form` is no Form, or one the character does not know.
+pub fn chosen(sheet: Sheet, form: u16) -> Option<Sheet> {
+    (ALL.contains(&form) && sheet.powers.has(form)).then_some(Sheet { form, ..sheet })
+}
+
 /// `sheet`'s Form in force, 0 for none.
 #[inline]
 pub fn active(sheet: &Sheet) -> u16 {

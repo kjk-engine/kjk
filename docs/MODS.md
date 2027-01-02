@@ -321,7 +321,7 @@ In a co-op game, any player can pause the game, and any player can resume
 any pause.
 
 While the game is paused, any player can still change equipment, swap
-weapon sets and set a companion's AI style. The host's player can also
+weapon sets, choose a Form and set a companion's AI style. The host's player can also
 change the party leader, turn solo mode on or off, and turn a switchable
 `[sim]` mode on or off. These changes happen in steps in which no time
 passes.

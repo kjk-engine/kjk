@@ -970,7 +970,7 @@ impl Solo {
     /// pass a break. The break holds on when no seat sent `Action::Resume`
     /// (`sim::party::take_calls`). The actions that pass are the first seat's
     /// leader, solo mode, and `[sim]` mod mode orders, another seat's
-    /// companion pick, any seat's equipment, weapon-set and AI style changes
+    /// companion pick, any seat's equipment, weapon-set, Form and AI style changes
     /// (`sim::party::passes_break`), and the mod actions whose input
     /// declared `pause_policy = "run_zero_dt"`. The rest wait for the tick
     /// that ends the break.
