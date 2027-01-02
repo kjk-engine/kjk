@@ -98,9 +98,7 @@ fn every_place_of_a_body_moves() {
     let player = avatar(&mut universe, Seat(0));
     let body = *snapshot(&mut universe, A).get(player).expect("the player");
     let (at, metres) = ([100.0, 200.0, 300.0], [3.0, 4.0, 5.0]);
-    let way = RigidXform {
-        delta_mm: [1_016_000, -2_032_000, 508_000],
-    };
+    let way = RigidXform::by_mm([1_016_000, -2_032_000, 508_000]);
     let mut moved = with_places(body, at, metres);
     moved.rebase(way);
     let there = with_places(body, way.apply_units(at), way.apply_metres(metres));

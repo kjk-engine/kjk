@@ -33,6 +33,7 @@ use sim::motion::Anim;
 use sim::{Instances, SimId, Snapshot};
 
 use crate::cast;
+use crate::doorways::Step;
 
 /// How fast the distance between an own bolt and the host's copy closes
 /// (ms of the view's time): the half-life the client smooths its own
@@ -275,7 +276,22 @@ pub struct OwnBolt {
     pub converge: f32,
 }
 
+impl Shot {
+    /// The character went through a doorway. Moves the shot to the cell that is shown now.
+    pub fn move_along(&mut self, step: &Step) {
+        self.muzzle = step.place_units(self.muzzle);
+        self.forward = step.turn(self.forward);
+    }
+}
+
 impl OwnBolt {
+    /// The character went through a doorway. Moves the bolt to the cell that is shown now.
+    pub fn move_along(&mut self, step: &Step) {
+        self.base = step.place_units(self.base);
+        self.head = step.place_units(self.head);
+        self.velocity = step.turn(self.velocity);
+    }
+
     pub fn new(tick: u64, missile: &Missile, converge: f32) -> Option<OwnBolt> {
         if !matches!(missile.weapon.delivery, Delivery::Blaster(_)) {
             return None;

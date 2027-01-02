@@ -145,7 +145,7 @@ Reuse existing tools (`KJK_GPU_TIMES=1`, `kjk bench` with `arena_fight` / `dark_
 
 1. Test `KJK_PRESENT_MODE` (`fifo`, `fifo_relaxed`, `mailbox`, `immediate`) and V-Sync pacing on the paired combat benchmark and confirm no frame-time regression.
 2. Capture visual before-and-after comparison screenshots across lightsaber combat (`unk_m44aa` or arena fight), unbaked `rt_direct` (`tat_m18aa`), and indoor door areas.
-3. Run the full repo quality gate from `AGENT.md`:
+3. Run the full repo quality gate from `AGENTS.md`:
    - `cargo fmt --all -- --check`
    - `cargo clippy -q --workspace --all-targets --all-features -- -D warnings`
    - `cargo clippy -q -p launcher --all-targets --no-default-features -- -D warnings`

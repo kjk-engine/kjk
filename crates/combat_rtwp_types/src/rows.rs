@@ -828,9 +828,15 @@ pub fn rebase_actor_row(row: &mut Vec<u8>, way: RigidXform) -> bool {
         return true;
     };
     for slot in state.queue.iter_mut().filter(|slot| slot.has_point()) {
-        for (dm, mm) in slot.point_dm.iter_mut().zip(way.delta_mm) {
-            let moved = (i64::from(*dm) * 100 + 50).saturating_add(mm);
-            let Ok(moved) = i16::try_from(moved.div_euclid(100)) else {
+        // A decimetre is stored for its middle.
+        let mm = slot.point_dm.map(|dm| i64::from(dm) * 100 + 50);
+        let moved: [i64; 3] = match way.turns() {
+            false => std::array::from_fn(|axis| mm[axis].saturating_add(way.delta_mm[axis])),
+            true => (way.apply_metres(mm.map(|mm| mm as f32 / 1000.0)))
+                .map(|metres| (f64::from(metres) * 1000.0).floor() as i64),
+        };
+        for (dm, mm) in slot.point_dm.iter_mut().zip(moved) {
+            let Ok(moved) = i16::try_from(mm.div_euclid(100)) else {
                 return false;
             };
             *dm = moved;

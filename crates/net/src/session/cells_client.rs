@@ -9,9 +9,12 @@
 //! ([`Past`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::net::SocketAddr;
 
 use sim::action::Action;
-use sim::{CellFrame, CellId, Command, Kind, Portal, Seat, SimId, Snapshot, TickInput};
+use sim::{
+    CellFrame, CellId, Command, CraftAtPort, Kind, Portal, Seat, SimId, Snapshot, TickInput,
+};
 
 use super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellJoin, CellLoaded,
@@ -19,12 +22,15 @@ use super::cells_msg::{
 };
 pub use super::cells_probes::viewer::Past;
 use super::client::confirmed_mask;
-use super::crossings::{ClientCrossings, drawn};
+use super::crossings::{ClientCrossings, drawn as drawn_from};
+use super::drawn::{self, Tracks};
 use super::msg::{CommandRun, Commands, Fragment, Message, Payload, read_cells_hold};
 use super::parts::{Assembly, CellPart, Fragments};
 use super::probes::credentials;
-use crate::codec::{CELL_RING, CLIENT_RING, CellRebuilt, Check, ClientRing, CodecError, Held};
-use crate::handshake::{self, Refusal};
+use crate::codec::{
+    Begun, CELL_RING, CLIENT_RING, CellRebuilt, Check, ClientRing, CodecError, Held, rebuild_state,
+};
+use crate::handshake::{self, Credentials, Refusal};
 use crate::link::Link;
 use crate::wire::{self, Class, frame};
 use crate::{NetTime, Peer};
@@ -47,6 +53,7 @@ pub struct ClientCell {
     parts: Assembly<u64>,
     /// The players' commands of the ticks that were rebuilt.
     commands: BTreeMap<u64, TickInput>,
+    tracks: Tracks,
     /// When the client was told of the cell, and when its first snapshot came.
     since: NetTime,
     first_at: Option<NetTime>,
@@ -61,6 +68,9 @@ pub struct ClientCell {
     /// The tick of the state in which each entity was drawn last.
     drawn: BTreeMap<SimId, u64>,
     told_loaded: bool,
+    /// The newest snapshot that came and was not rebuilt, and which of the 8 before it came
+    /// (`ClientCells::only_confirms`).
+    came: Option<(u64, u8)>,
 }
 
 impl ClientCell {
@@ -69,6 +79,47 @@ impl ClientCell {
     fn newest(&self, now: NetTime, rebuild_us: u64) -> Option<&CellRebuilt> {
         let rebuilds = (self.first_at).is_some_and(|at| now.since(at) < rebuild_us);
         self.ring.newest().filter(|_| !rebuilds)
+    }
+
+    /// Notes that the snapshot of `tick` came.
+    fn note(&mut self, tick: u64) {
+        let rebuilt = || self.ring.newest().map(|made| (made.state.tick, 0));
+        let (newest, mask) = self.came.or_else(rebuilt).unwrap_or((tick, 0));
+        // The bit of the newest one is the lowest here.
+        let all = (u32::from(mask) << 1) | 1;
+        self.came = Some(match tick.checked_sub(newest) {
+            Some(by) => (tick, ((all << by.min(16)) >> 1) as u8),
+            None => (newest, ((all | (1 << (newest - tick).min(16))) >> 1) as u8),
+        });
+    }
+
+    /// Rebuilds a snapshot, and puts the crafts that the player only sees at their `places`
+    /// (`drawn::Tracks`).
+    fn receive(
+        &mut self,
+        id: CellId,
+        payload: &Payload<'_>,
+        waiting: &[u32],
+        places: &[u8],
+    ) -> Result<Check, CodecError> {
+        const WRONG: CodecError = CodecError::Invalid {
+            what: "places of crafts",
+            at: 0,
+        };
+        let (header, delta, base) = match self.ring.begin(payload.header, payload.packed)? {
+            Begun::Held(_) => return Ok(payload.header.check),
+            Begun::New {
+                header,
+                delta,
+                base,
+            } => (header, delta, base),
+        };
+        let places = drawn::read(places).map_err(|_| WRONG)?;
+        let mut made = rebuild_state(id.0, &header, delta, base.as_ref(), waiting)?;
+        let tracks = (self.tracks.follow(&mut made, base.as_ref(), &places)).map_err(|_| WRONG)?;
+        let check = self.ring.keep_cell(made)?.state.check;
+        self.tracks = tracks;
+        Ok(check)
     }
 }
 
@@ -90,6 +141,12 @@ pub struct ClientCells {
     pub errors: BTreeMap<&'static str, u32>,
     /// The oldest state that was drawn, in ticks.
     pub oldest_drawn: u64,
+    /// The tick that was drawn last.
+    drawn: u64,
+    /// The client rebuilds the first snapshot of each cell and only confirms the later ones. For a
+    /// probe that measures a host with many players: a client that rebuilds needs more time and
+    /// memory than the host needs for it.
+    pub only_confirms: bool,
 }
 
 impl ClientCells {
@@ -113,6 +170,7 @@ impl ClientCells {
             join: CellJoin::new(told.epoch),
             parts: Assembly::default(),
             commands: BTreeMap::new(),
+            tracks: Tracks::default(),
             since: now,
             first_at: None,
             rebuilt: 0,
@@ -121,6 +179,7 @@ impl ClientCells {
             longest_wait_us: 0,
             drawn: BTreeMap::new(),
             told_loaded: told.adopt,
+            came: None,
         };
         self.cells.insert(told.cell, cell);
     }
@@ -171,6 +230,10 @@ impl ClientCells {
         if cell.ring.epoch() != epoch {
             return None;
         }
+        if self.only_confirms && cell.first_at.is_some() {
+            cell.note(tick);
+            return None;
+        }
         let Ok(payload) = Payload::read_cell(epoch, tick, bytes) else {
             self.error("snapshot not read");
             return None;
@@ -185,13 +248,12 @@ impl ClientCells {
             self.error("no baseline");
             return None;
         };
-        let Ok((commands, waiting)) = payload.read_behind(base) else {
+        let Ok((commands, waiting, places)) = payload.read_all(base) else {
             self.error("snapshot not read");
             return None;
         };
         let is_keyframe = payload.header.baseline.is_none();
-        let made = (cell.ring).receive_cell(id.0, payload.header, payload.packed, &waiting);
-        match made.map(|made| made.state.check) {
+        match cell.receive(id, &payload, &waiting, places) {
             Ok(check) => {
                 cell.commands.insert(tick, commands);
                 while cell.commands.len() > COMMANDS {
@@ -220,11 +282,17 @@ impl ClientCells {
     /// Finds where every entity is drawn from, a little behind the newest
     /// snapshot.
     pub fn draw(&mut self) {
+        if self.only_confirms {
+            return;
+        }
         let newest = |cell: &ClientCell| Some(cell.ring.newest()?.state.tick);
         let Some(tick) = self.cells.values().filter_map(newest).max() else {
             return;
         };
-        let tick = tick.saturating_sub(BEHIND);
+        // The cell with the newest snapshots can leave the set, for example when a ship goes back
+        // to another cell. The game's client draws by its clock, so its time does not go back then.
+        let tick = tick.saturating_sub(BEHIND).max(self.drawn);
+        self.drawn = tick;
         let rings: Vec<_> = (self.cells.iter())
             .map(|(id, cell)| (*id, &cell.ring))
             .collect();
@@ -240,7 +308,7 @@ impl ClientCells {
         let state = |made: &CellRebuilt, id| made.newest(id).map(|(since, _)| since);
         let mut shown = Vec::new();
         for id in ids {
-            let from = drawn(id, tick, &self.crossings, &rings, state);
+            let from = drawn_from(id, tick, &self.crossings, &rings, state);
             let since = from.and_then(|from| {
                 let ring = rings.iter().find(|(cell, _)| *cell == from.cell)?.1;
                 Some((from.cell, state(ring.get(from.tick)?, id)?))
@@ -260,12 +328,16 @@ impl ClientCells {
     fn confirms(&self, now: NetTime, rebuild_us: u64) -> Vec<CellConfirm> {
         (self.cells.iter())
             .map(|(id, cell)| {
-                let tick = cell.newest(now, rebuild_us).map(|made| made.state.tick);
+                let rebuilt = || {
+                    let tick = cell.newest(now, rebuild_us)?.state.tick;
+                    Some((tick, confirmed_mask(&cell.ring, Some(tick))))
+                };
+                let newest = cell.came.or_else(rebuilt);
                 CellConfirm {
                     cell: *id,
                     epoch: cell.ring.epoch(),
-                    tick,
-                    mask: confirmed_mask(&cell.ring, tick),
+                    tick: newest.map(|(tick, _)| tick),
+                    mask: newest.map_or(0, |(_, mask)| mask),
                 }
             })
             .collect()
@@ -390,6 +462,15 @@ enum Way {
     Over,
 }
 
+/// What the host told once about the crafts at the ports that lead into a cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortNews {
+    pub cell: CellId,
+    pub crafts: Vec<CraftAtPort>,
+    /// The length of the whole message in bytes.
+    pub bytes: usize,
+}
+
 /// A player's client.
 pub struct CellClient {
     way: Way,
@@ -398,6 +479,11 @@ pub struct CellClient {
     /// The host started the cell form.
     pub switched: bool,
     pub seat: Option<Seat>,
+    /// The host sent the player to the server with this address. The probe
+    /// makes a new client for that one, with the token of this client.
+    pub moved: Option<SocketAddr>,
+    /// With it the player gets the seat back after the connection was lost.
+    pub token: Option<u64>,
     pub loads: Loads,
     pub rings: Rings,
     /// How long the client needs to rebuild its first snapshot of a cell. Until
@@ -413,6 +499,10 @@ pub struct CellClient {
     pub gone: Vec<CellDeactivate>,
     /// The notices, each with its cell.
     pub notices: Vec<(NetTime, Option<CellId>, String)>,
+    /// Everything that the host told about crafts at ports.
+    pub port_news: Vec<PortNews>,
+    /// The place in `port_news` of what still counts.
+    ports: Option<usize>,
     /// The tick at which the host holds its world.
     pub held: Option<u64>,
     pub ended: Option<Refusal>,
@@ -424,9 +514,27 @@ pub struct CellClient {
 }
 
 impl CellClient {
-    /// Starts to join a host. `nonce` differs between two clients.
-    pub fn connect(now: NetTime, nonce: u64) -> CellClient {
-        let shaking = handshake::Client::new(now, HOST, nonce, credentials("cells"), None);
+    /// Starts to join a host. `nonce` differs between two clients. A player who lost the
+    /// connection gets the same seat back with the token of the old client
+    /// ([`Self::token`]).
+    pub fn connect(now: NetTime, nonce: u64, reconnect: Option<u64>) -> CellClient {
+        Self::connect_with_rules(now, nonce, reconnect, (0, Vec::new()))
+    }
+
+    /// Starts to join a host that checks the edition of the rulebook and the modes of combat.
+    pub fn connect_with_rules(
+        now: NetTime,
+        nonce: u64,
+        reconnect: Option<u64>,
+        (rules_edition, combat_modes): (u64, Vec<(String, String)>),
+    ) -> CellClient {
+        let credentials = Credentials {
+            reconnect,
+            rules_edition,
+            combat_modes,
+            ..credentials("cells")
+        };
+        let shaking = handshake::Client::new(now, HOST, nonce, credentials, None);
         let shaking = shaking.expect("a probe's handshake");
         CellClient {
             way: Way::Shaking(Box::new(shaking), Vec::new()),
@@ -434,6 +542,8 @@ impl CellClient {
             cells: ClientCells::default(),
             switched: false,
             seat: None,
+            token: reconnect,
+            moved: None,
             loads: Loads::After(0),
             rings: Rings::GAME,
             rebuild_us: 0,
@@ -442,6 +552,8 @@ impl CellClient {
             prepared: Vec::new(),
             gone: Vec::new(),
             notices: Vec::new(),
+            port_news: Vec::new(),
+            ports: None,
             held: None,
             ended: None,
             made: Vec::new(),
@@ -471,9 +583,8 @@ impl CellClient {
                 let session = match shaking.outcome() {
                     Some(Ok(session)) => *session,
                     Some(Err(why)) => {
-                        self.ended = Some(why.clone());
-                        self.way = Way::Over;
-                        return;
+                        let why = why.clone();
+                        return self.over(why);
                     }
                     None => return,
                 };
@@ -486,6 +597,15 @@ impl CellClient {
             Way::Open(_) => self.packet(now, bytes),
             Way::Over => {}
         }
+    }
+
+    /// The session is over because of `why`.
+    fn over(&mut self, why: Refusal) {
+        if let Refusal::Moved { to } = &why {
+            self.moved = Some(*to);
+        }
+        self.ended.get_or_insert(why);
+        self.way = Way::Over;
     }
 
     fn packet(&mut self, now: NetTime, bytes: &[u8]) {
@@ -518,7 +638,8 @@ impl CellClient {
                     }
                 }
                 frame::DISCONNECT => {
-                    self.ended.get_or_insert(Refusal::Left);
+                    let why = Refusal::decode(&mut wire::Reader::new(payload));
+                    return self.over(why.unwrap_or(Refusal::HostQuit));
                 }
                 _ => {}
             }
@@ -567,6 +688,7 @@ impl CellClient {
         match message {
             Message::Welcome(welcome) => {
                 self.seat = Some(welcome.seat);
+                self.token = Some(welcome.token);
                 self.classic = Some(Classic::new(welcome.epoch, self.rings.classic));
             }
             Message::Level(_) | Message::Lobby { .. } | Message::SaveCopy(_) => {}
@@ -583,13 +705,28 @@ impl CellClient {
             }
             Message::CellDeactivate(gone) => {
                 self.cells.cells.remove(&gone.cell);
+                self.ports = self
+                    .ports
+                    .filter(|at| self.port_news[*at].cell != gone.cell);
                 self.gone.push(gone);
             }
             Message::CellNotice(notice) => {
                 let here = self.cells.cells.get(&notice.cell);
                 let (epoch, cell) = (here.map(|cell| cell.ring.epoch()), notice.cell);
-                if let Some(message) = notice.admit(epoch) {
-                    self.notices.push((now, Some(cell), words(&message)));
+                let mut whole = Vec::new();
+                notice.put(&mut whole);
+                match notice.admit(epoch) {
+                    Some(Message::SeatPorts(crafts)) => {
+                        self.ports = Some(self.port_news.len());
+                        self.port_news.push(PortNews {
+                            cell,
+                            crafts,
+                            // The number of the message is in front of it.
+                            bytes: 1 + whole.len(),
+                        });
+                    }
+                    Some(message) => self.notices.push((now, Some(cell), words(&message))),
+                    None => {}
                 }
             }
             Message::Hold { payload } => match read_cells_hold(payload) {
@@ -606,9 +743,11 @@ impl CellClient {
             Message::Installed { epoch, .. } => {
                 self.cells = ClientCells {
                     errors: std::mem::take(&mut self.cells.errors),
+                    only_confirms: self.cells.only_confirms,
                     ..ClientCells::default()
                 };
                 self.switched = false;
+                self.ports = None;
                 self.history.clear();
                 self.classic = Some(Classic::new(epoch, self.rings.classic));
             }
@@ -642,6 +781,7 @@ impl CellClient {
             };
             let adopted = CellRebuilt::adopted(made, cell.frame, cell.ring.newest());
             if cell.ring.keep(adopted).is_ok() {
+                cell.tracks = Tracks::of(&made.snapshot, cell.frame.moved_steps);
                 cell.commands.insert(made.tick, commands.clone());
             }
         }
@@ -758,6 +898,14 @@ impl CellClient {
     /// The cell with the player's character.
     pub fn home(&self) -> Option<CellId> {
         self.body()?.0
+    }
+
+    /// The crafts at the ports that lead into the cell with the player's character, as the host
+    /// told them.
+    pub fn ports(&self) -> &[CraftAtPort] {
+        let news = self.ports.map(|at| &self.port_news[at]);
+        let here = news.filter(|news| Some(news.cell) == self.home());
+        here.map_or(&[], |news| &news.crafts)
     }
 
     /// One frame of the client's game. `command` is for `tick`, unless the

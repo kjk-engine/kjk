@@ -1828,7 +1828,7 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   shut nooks K1's circles leave open); nobody pushes the player either:
   a companion's step into a player's body is taken back, and a companion
   a script moves meets the players (`world::movement`,
-  `sim::push_probes`)
+  `sim_probes::push_probes`)
 
 ### Q-0279 — a fountain's births follow the frame rate
 
@@ -3140,3 +3140,82 @@ Numbers are never reused. A quirk that turns out not to be one is marked
   Atton offers only the "[Cheat Node]" replies, and the party is empty.
   Players of the original game report the same block on the Obsidian
   forums and on Steam.
+
+### Q-0790 — K1 areas do not hear their own creatures enter
+
+- Reference:  K1 and TSL (executables). On the first visit to an area, both
+  games raise the area's `OnEnter` for every creature that the module places
+  in it, with that creature as the one entering.
+- Behaviour:  Scripts that do not ask who enters run once for each creature
+  before the player's own entry. TSL's `k_enter_dan` needs this. It assigns
+  Saedhe a jump, and Saedhe's first heartbeat clears that jump again.
+- Expected:   the same in both games.
+- Status:     divergence, proposed 2026-12-28, waiting on the owner's
+  approval. kjk raises these events in TSL only. Many K1 `OnEnter` scripts do
+  not ask who enters, and no K1 scene is known that needs the events. Each K1
+  script would have to be read before kjk raises them there. Creatures that a
+  script makes later in the visit raise no `OnEnter` in either game in kjk.
+- Ours:       `sim::world::scripts` (`enter_module`)
+- Evidence:   `kjk sim probes --only scene`, `first_heartbeat_clears_a_jump`.
+  Discord report 1587073297277784206 (28 December 2026), where Saedhe was not
+  at the crash site.
+
+### Q-0791 — a creature that lies down does not turn in a conversation
+
+- Reference:  K1 and TSL (executables). At the start of a line the speaker and
+  the listener turn to each other if they are not on the lock-orientation list
+  and can walk. The original asks nothing about what a creature is playing.
+- Behaviour:  In TSL's prologue the Exile lies on the Ebon Hawk's medbay bed
+  (`c_medbaypc`). The body's own conversation, `dummy_pc`, has one line, which
+  starts the real conversation on an invisible object.
+- Expected:   the body stays as it lies.
+- Status:     divergence, proposed 2026-12-28, waiting on the owner's
+  approval. It is not known whether the original turns the body for that one
+  line. In kjk it swung round by 166 degrees (issue 1003), so kjk keeps any
+  creature still while it plays an animation in which it lies down.
+- Ours:       `sim::script::dialogue::lines` (`may_turn`),
+  `sim::script::Character::lying`
+- Evidence:   `kjk sim probes --only scene`, `still_bodies_no_turn`
+
+### Q-0870 — Force Enlightenment beside the powers it casts
+
+- Reference:  TSL (`k_sp1_generic` and the executable). Force Enlightenment
+  casts the best Speed, Valor and protection power that the caster knows, and
+  skips a kind that the caster does not know. Its effects have its own spell
+  row. The script ends them when Force Enlightenment is cast again, but not
+  when Speed, Valor or Force Armor is cast by itself afterwards.
+- Behaviour:  In that order the original adds the Defense, saving throw and
+  attribute bonuses of both casts. A round never has more than 2 extra attacks
+  from effects, and movement never exceeds 1.5 times the normal speed, so a
+  second Speed adds neither.
+- Expected:   the bonuses would be the same in either order of casting.
+- Status:     kept. The Defense, saving throw and attribute bonuses of both
+  casts add up, as in the original, within the caps of the sheet. Effects add
+  at most 2 extra attacks (`lasting.attacks_most`). In a fight outside Classic
+  combat, the Speed of Force Enlightenment moves a character as Force Speed
+  does (`force.speed.scale`) and does not add to it.
+- Ours:       `sim::combat::effects::extra_attacks`,
+  `sim_world::combat::effects::Effects::scripted_speed`
+- Evidence:   `kjk sim probes --only "tsl force"`, the
+  `enlightenment_and_speed` check. `kjk sim probes --only "kotor2 powers"`,
+  the `force enlightenment` check, casts the powers through the game's own
+  script in 8 orders.
+
+### Q-NNNN — A droid's glow is never put back
+
+- Reference:  K1, TSL (the executables' code and the droids' models)
+- Behaviour:  a clip sets the self-illumination of a creature's mesh, and the
+  mesh keeps that value until another clip sets it. Nothing puts the model's
+  own value back. HK-47's eyes glow at 0.88 until his first voiced line.
+  After a line they stay at 0.51, or at the value of the moment the player
+  skipped it. His clip `die` sets them to black. His clip `getupdead` does
+  not set them, so they stay black after he gets up, until his next voiced
+  line. T3-M4's `getupdead` lights his eyes again.
+- Expected:   the eyes would go back to the model's own glow.
+- Status:     kept
+- Ours:       `game::model_fx` (`Lit::key_glow`, `Lit::blend_glow`),
+  `game_render::own_fx`
+- Evidence:   read in the public decompilations of both games: a mesh takes
+  its own value when it is made, and only a clip's keys change it after
+  that. The clips named here were read from both games' `p_hk47` and from
+  T3-M4's models. The original games were not run beside kjk for this.

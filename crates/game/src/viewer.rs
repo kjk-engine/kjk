@@ -184,7 +184,8 @@ pub enum Plays {
         clips: BTreeMap<String, Arc<AnimationIr>>,
     },
     /// A creature's body: posed by the cast (`cast`), whose clips key its
-    /// emitters and pass their `detonate` events (`scene::BodyClips`), as
+    /// emitters and its meshes' self-illumination and pass their `detonate`
+    /// events (`scene::BodyClips`), as
     /// the executable draws a creature model's emitters (the welding
     /// droid's sparks, a broken war droid's).
     Body,
@@ -302,12 +303,21 @@ pub struct LoadedScene {
     /// The area's sun as a mod sets it (`sun`), in place of the game's; `None`
     /// keeps the game's.
     pub sun: Option<level_data::area::Sun>,
+    /// It is the room inside of a ship, so its sun shines into it through
+    /// its windows alone (`exterior_sun`).
+    pub windowed: bool,
+    /// The place in the galaxy that its sky was made for, when it is in open space
+    /// (`space_view`). A port on a planet has only the galaxy's time in it (`port_sky`).
+    pub sky_at: Option<sim::InGalaxy>,
     /// A module's creatures, to move and animate as the sim has them.
     pub creature_views: Vec<CreatureView>,
     /// In a play scene, every character's weapon models (`weapons::arm`).
     pub arms: BTreeMap<Owner, Arms>,
     /// The area's grass, when its ARE has some (`grass`).
     pub grass: Option<SceneGrass>,
+    /// How each room (as `rooms`) echoes: a row of `soundeax.2da`
+    /// (`asset_odyssey::module::room_acoustics`).
+    pub acoustics: Vec<u8>,
     /// What the area's weather goes by (none outside a module).
     pub weather: SceneWeather,
     /// The Jedi Academy ambient effects a mod places in the area, which play
@@ -431,7 +441,7 @@ pub struct WeatherModel {
 /// and the models are read from the player's own KOTOR 2. A KOTOR 1 area
 /// a project gives a chance of rain, snow or lightning then has it.
 fn lent_weather() -> Option<Arc<crate::installs::Install>> {
-    crate::installs::open(&crate::discover(), Game::Kotor2)
+    crate::installs::open_played(&crate::discover(), Game::Kotor2)
         .inspect_err(|why| warn!("KOTOR 2's weather is not lent to KOTOR 1: {why}"))
         .ok()
 }
@@ -688,6 +698,7 @@ impl LoadedScene {
             dark_unlit: self.baked && self.dark_unlit,
             baked: self.baked,
             fitted: crate::light_mode::wanted_in_mode(self.lighting_mode),
+            windowed: self.windowed,
         }
     }
 }
@@ -924,6 +935,10 @@ pub struct BladeSpec {
     /// along the blade as JA's does and reaches as far. Empty for a blade
     /// drawn as JA's.
     pub meshes: Vec<MeshIr>,
+    /// The blade's own planes as the games draw them, in the hilt's space.
+    /// They are drawn in place of JA's glow and core when their textures
+    /// need it (`weapons::blade_planes`), which no blade of the games does.
+    pub planes: Vec<MeshIr>,
     /// How far the shipped blade's core reaches from `origin` along `dir`
     /// (metres; its glow and planes when it has no core): it is drawn
     /// stretched along the blade so the core ends where the blade does.
@@ -971,6 +986,7 @@ impl BladeSpec {
             live: false,
             own: None,
             meshes: Vec::new(),
+            planes: Vec::new(),
             reach: 0.0,
             guard: 0.0,
             follows: None,
@@ -4876,6 +4892,14 @@ impl Source for ResolverSource<'_> {
             .collect()
     }
 
+    fn mod_creatures(&self) -> Vec<String> {
+        self.0.mod_names.creatures.clone()
+    }
+
+    fn mod_scripts(&self) -> Vec<String> {
+        self.0.mod_names.scripts.clone()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }
@@ -4925,6 +4949,12 @@ impl Source for BaseAppearanceSource<'_> {
     }
     fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
         self.0.saber_styles()
+    }
+    fn mod_creatures(&self) -> Vec<String> {
+        self.0.mod_creatures()
+    }
+    fn mod_scripts(&self) -> Vec<String> {
+        self.0.mod_scripts()
     }
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.exists(resref, restype)
@@ -6788,12 +6818,11 @@ pub fn module_scene_with(
             .flatten()
             .map(|arc| (*arc).clone());
         let body_fx = if unique_creature_bodies.contains(name) {
-            let lit = ir.as_ref().is_some_and(|ir| !ir.lights.is_empty());
             parsed_arc(resolver, name)
                 .ok()
                 .flatten()
                 .map(|parsed| fx_through_chain_cached(resolver, name, &parsed))
-                .filter(|fx| lit || !fx.emitters.is_empty())
+                .filter(|fx| ir.as_ref().is_some_and(|ir| body_has_fx(fx, ir)))
                 .map(|fx| OwnFx {
                     model: 0,
                     plays: Plays::Body,
@@ -7284,6 +7313,8 @@ pub fn module_scene_with(
         instance_models,
         lamps,
         sun,
+        windowed: false,
+        sky_at: None,
         creature_views,
         arms: BTreeMap::new(),
         sound: None,
@@ -7297,6 +7328,7 @@ pub fn module_scene_with(
         rooms,
         own_fx,
         grass,
+        acoustics: area.rooms.iter().map(|room| room.acoustics).collect(),
         weather: SceneWeather {
             area: area.weather,
             resref: area.resref.clone(),
@@ -8255,7 +8287,6 @@ impl CreatureLoad {
             }
         }
         let humanoid = asset_ja::rig::is_humanoid(&body);
-        let lit = !body.lights.is_empty();
         // Each body's scripted clips, looked up once, a creature model
         // type's by its creature names first.
         let acted = match self.acted.get(&look.body) {
@@ -8388,7 +8419,8 @@ impl CreatureLoad {
                 .clone()?;
             Some((name.clone(), clip))
         });
-        let fx = self.body_fx(resolver, &look.body, lit).map(|fx| OwnFx {
+        let body_ir = &models[body_index].ir;
+        let fx = (self.body_fx(resolver, &look.body, body_ir)).map(|fx| OwnFx {
             model: body_index,
             ..fx
         });
@@ -8411,10 +8443,10 @@ impl CreatureLoad {
         }))
     }
 
-    /// Body `name`'s emitters and lights (`Plays::Body`; `lit`: it has
-    /// lights), read the first time; `None` for a body with neither, or
+    /// Body `name`'s emitters, lights and keyed glow (`Plays::Body`; `ir` its
+    /// model), read the first time; `None` for a body with none of them, or
     /// whose model does not read.
-    fn body_fx(&mut self, resolver: &Resolver, name: &str, lit: bool) -> Option<OwnFx> {
+    fn body_fx(&mut self, resolver: &Resolver, name: &str, ir: &ModelIr) -> Option<OwnFx> {
         if let Some(fx) = self.emitters.get(name) {
             return fx.clone();
         }
@@ -8425,17 +8457,21 @@ impl CreatureLoad {
                 None
             }
         };
-        let fx = fx
-            .filter(|fx| lit || !fx.emitters.is_empty())
-            .map(|fx| OwnFx {
-                model: 0,
-                plays: Plays::Body,
-                chunks: Arc::new(fx.chunks(resolver)),
-                fx,
-            });
+        let fx = fx.filter(|fx| body_has_fx(fx, ir)).map(|fx| OwnFx {
+            model: 0,
+            plays: Plays::Body,
+            chunks: Arc::new(fx.chunks(resolver)),
+            fx,
+        });
         self.emitters.insert(name.to_string(), fx.clone());
         fx
     }
+}
+
+/// Whether a creature's body (`ir`, its effects `fx`) has lights or
+/// emitters, or a mesh whose glow its clips change.
+fn body_has_fx(fx: &ModelFx, ir: &ModelIr) -> bool {
+    !ir.lights.is_empty() || !fx.emitters.is_empty() || fx.animates_glow(ir)
 }
 
 /// A death line's clip: a streamed sound, or a WAV in the archives.
@@ -8984,7 +9020,7 @@ static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 /// first, `creature_clip`), `animations.2da`'s rows by number
 /// (`creature::row_clips`: a round's swings and answers among them,
 /// `acting::stance_of`), the first of each constant's names the body's
-/// chain has.
+/// chain has. The animations of mods come last (`mod_anims`).
 pub fn scripted_clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
@@ -9068,6 +9104,14 @@ fn scripted_clips_in(
             acted.push((animation, found));
         }
     }
+    let animations = &resolver.mod_names.animations;
+    acted.extend(crate::mod_anims::clips(animations, body, |model, name| {
+        let Some(from) = cache.get_or_load(resolver, model)?.cloned() else {
+            return Ok(None);
+        };
+        let found = clip_in(cache, resolver, &from, name)?;
+        Ok(found.and_then(|found| adapt_borrowed_clip(body, &from, found, false)))
+    })?);
     Ok(acted)
 }
 

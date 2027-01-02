@@ -414,10 +414,9 @@ fn build_facts(
         let hostile = reticle_icon.as_deref() == Some("hostilereticle")
             || (target_ent.fighter.is_some()
                 && swap
-                    .and_then(|s| s.level.module().map(|m| (s, m)))
-                    .is_some_and(|(s, module)| {
+                    .and_then(|s| Some((s, snap.standings_in(&s.level)?)))
+                    .is_some_and(|(s, standings)| {
                         let instances = sim::Instances::in_snapshot(&s.level, snap);
-                        let standings = snap.standings(module);
                         let faction = target_ent
                             .fighter
                             .as_ref()
@@ -430,7 +429,10 @@ fn build_facts(
                                     .map(|sh| sh.faction)
                             })
                             .unwrap_or(sim::combat::sheet::factions::NEUTRAL);
-                        standings.hostile(sim::combat::sheet::factions::PLAYER, faction)
+                        let is_enemy =
+                            standings.hostile(sim::combat::sheet::factions::PLAYER, faction);
+                        let me = me_entity.map(|me| me.id);
+                        sim::target::is_enemy_of(standings, (target_ent, faction), me, is_enemy)
                     }));
         Some(StickyTarget {
             entity: eid,

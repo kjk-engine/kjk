@@ -64,6 +64,8 @@ use sim::{Instances, Kind, Snapshot, Track, look, sound};
 use vfs::Game;
 use vfs::resolver::Resolver;
 
+use crate::behind::People;
+use crate::doorway_walls::WallsBehind;
 use crate::installs::Install;
 use crate::scene::PrimaryScene;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
@@ -101,18 +103,24 @@ const SONG: Bed = Bed {
     gain: MENU_MUSIC_GAIN,
     looping: false,
     fade: FADE,
+    way: None,
+    at: None,
 };
 const BATTLE: Bed = Bed {
     bus: Bus::Music,
     gain: MENU_MUSIC_GAIN,
     looping: true,
     fade: BATTLE_FADE,
+    way: None,
+    at: None,
 };
 const STINGER: Bed = Bed {
     bus: Bus::Music,
     gain: MENU_MUSIC_GAIN,
     looping: false,
     fade: 0.0,
+    way: None,
+    at: None,
 };
 /// A conversation's music (`TalkMusic`), played through once.
 const TALK_MUSIC: Bed = Bed {
@@ -120,6 +128,8 @@ const TALK_MUSIC: Bed = Bed {
     gain: 0.0,
     looping: false,
     fade: FADE,
+    way: None,
+    at: None,
 };
 /// The area's ambience, looped.
 const AMBIENT: Bed = Bed {
@@ -127,6 +137,8 @@ const AMBIENT: Bed = Bed {
     gain: 0.0,
     looping: true,
     fade: FADE,
+    way: None,
+    at: None,
 };
 
 pub struct AmbiencePlugin;
@@ -1010,6 +1022,7 @@ fn play(
     ),
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
+    (people, walls_behind): (Option<Res<People>>, Option<Res<WallsBehind>>),
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
     mixing: Option<Res<crate::sound::Mixing>>,
     mut facts: ResMut<console::DumpFacts>,
@@ -1034,6 +1047,9 @@ fn play(
         .collect();
     let module = swap.level.module();
     if ambience.generation != Some(swap.generation) {
+        // After a step through a doorway, the same people walk, fight and talk on. Only the area
+        // around them is another one.
+        let is_step = (ambience.generation).is_some_and(|was| swap.step_since(was).is_some());
         ambience.generation = Some(swap.generation);
         ambience.area = None;
         // The last area's music stops here, and the new area's waits the
@@ -1041,14 +1057,16 @@ fn play(
         ambience.song = Some(Song::Entered);
         ambience.music_state = sound::AS_PLACED;
         ambience.fighting = false;
-        ambience.fight = Default::default();
         ambience.stinger = None;
-        ambience.talk_music = TalkMusic::default();
         ambience.turns.clear();
         ambience.moved.clear();
-        ambience.cycles.clear();
-        ambience.foot_tracker.clear();
-        ambience.heard.clear();
+        if !is_step {
+            ambience.fight = Default::default();
+            ambience.talk_music = TalkMusic::default();
+            ambience.cycles.clear();
+            ambience.foot_tracker.clear();
+            ambience.heard.clear();
+        }
         ambience.rng = Some(Rng(0x5eed ^ swap.generation as i32));
         // The last area's sounds leave the bank.
         forget.0.extend(
@@ -1124,12 +1142,10 @@ fn play(
     } else {
         ambience.heard.extend(came);
         let scripts = swap.level.scripts();
-        ambience
-            .talk_music
-            .look(current.talk.conversations.iter().map(|talk| {
-                let dlg = scripts.and_then(|scripts| scripts.dialogue(&talk.dialog));
-                (talk.id, dlg.map_or("", |dlg| dlg.ambient_track.as_str()))
-            }));
+        ambience.talk_music.look(current.talk.here().map(|talk| {
+            let dlg = scripts.and_then(|scripts| scripts.dialogue(&talk.dialog));
+            (talk.id, dlg.map_or("", |dlg| dlg.ambient_track.as_str()))
+        }));
         let views = primary
             .get()
             .map_or(&[][..], |scene| &scene.creature_views[..]);
@@ -1149,9 +1165,9 @@ fn play(
             bodies: &bodies,
             blows: &blows,
             scripted: current.area_sound.battle.state,
-            talking: !current.talk.conversations.is_empty(),
+            talking: current.talk.here().next().is_some(),
         };
-        let standing = swap.level.module().map(|module| current.standings(module));
+        let standing = current.standings_in(&swap.level);
         let hostile = crate::battle_music::hostility(standing);
         let battle = ambience.fight.step(&moment, hostile);
         // The floors stage plays no music or ambience over its footsteps.
@@ -1188,6 +1204,7 @@ fn play(
                 landed: &landed,
                 posed_feet: posed_feet.as_deref(),
                 clip_step_walkers: clip_step_walkers.as_deref(),
+                behind: people.as_deref().zip(walls_behind.as_deref()),
             },
             mixing.as_deref(),
             (&mut loops, &mut cues),
@@ -1614,7 +1631,7 @@ fn objects(
                 let volume = (f64::from(volume) * left).round() as u8;
                 // A speed a script fixed, else the template's variation.
                 let fixed = (state.pitch > 0).then(|| f64::from(state.pitch - 1) / 100.0);
-                let at = (at + Vec3::Z * emitter.elevation) / UNIT;
+                let at = stands(at, emitter) / UNIT;
                 let turn = ambience.turns.entry(index).or_default();
                 // A script's start plays it from its first sound at once (a
                 // swoop's gear shift, its countdown), not within its first
@@ -1633,7 +1650,7 @@ fn objects(
                     now,
                     turn,
                     rng,
-                    &ambience.clips,
+                    &|file| ambience.clips.get(file).copied(),
                     loops,
                     cues,
                 ) {
@@ -1683,8 +1700,27 @@ fn placeable_sound(moves: &Moves, from: u8, to: u8) -> &Option<String> {
     }
 }
 
+/// How a sound object's sounds fall off: over its own near and far distance,
+/// or not at all when it is not positional.
+pub fn reach(emitter: &Emitter) -> Falloff {
+    if !emitter.positional {
+        return Falloff::Everywhere;
+    }
+    Falloff::Range {
+        near: emitter.near / UNIT,
+        far: emitter.far.max(emitter.near) / UNIT,
+        placed: true,
+    }
+}
+
+/// Where a sound object at `at` (metres) sounds from.
+pub fn stands(at: Vec3, emitter: &Emitter) -> Vec3 {
+    at + Vec3::Z * emitter.elevation
+}
+
 /// A sound object's sounds this frame: a looping one held, the others cued
-/// in turn; whether one was cued. Each plays at its volume in the group the
+/// in turn; whether one was cued. `clips` says how long a file is (s), once it
+/// is read. Each plays at its volume in the group the
 /// executables give it: a looping sound is streamed in the positional or
 /// the area-wide ambients' group, a single sound plays in the positional or
 /// the global single shots' group. Non-positional sound objects (`!positional`)
@@ -1699,7 +1735,7 @@ fn emit(
     now: f64,
     turn: &mut Turn,
     rng: &mut Rng,
-    clips: &BTreeMap<String, f64>,
+    clips: &dyn Fn(&str) -> Option<f64>,
     loops: &mut Loops,
     cues: &mut Cues,
 ) -> bool {
@@ -1709,22 +1745,19 @@ fn emit(
     let falloff = if anywhere {
         Falloff::Everywhere
     } else {
-        Falloff::Range {
-            near: emitter.near / UNIT,
-            far: emitter.far.max(emitter.near) / UNIT,
-            placed: emitter.positional,
-        }
+        reach(emitter)
     };
     let group = emitter.group();
     let gain = |volume: u8| placed_gain(tables, group, volume, emitter.looping);
     // One looping sound loops seamlessly; several play in turn.
     if emitter.looping && emitter.sounds.len() == 1 {
         let file = &emitter.sounds[0];
-        if clips.contains_key(file) {
+        if clips(file).is_some() {
             loops.0.push(Hold {
                 falloff,
                 gain: gain(volume),
                 rate: fixed.unwrap_or(1.0).max(0.1),
+                object: true,
                 ..Hold::at(named(file), at)
             });
         }
@@ -1750,7 +1783,7 @@ fn emit(
     };
     let file = &emitter.sounds[pick];
     // Not read yet: its turn waits.
-    let Some(seconds) = clips.get(file) else {
+    let Some(seconds) = clips(file) else {
         return false;
     };
     turn.index += 1;
@@ -1775,6 +1808,7 @@ fn emit(
         ),
         rate: fixed
             .unwrap_or_else(|| f64::from(varied(1.0, emitter.pitch_variation, rng).max(0.1))),
+        object: true,
         ..Cue::at(named(file), at, now as f32)
     });
     turn.next =
@@ -1787,6 +1821,8 @@ struct StepPoseContext<'a> {
     landed: &'a BTreeSet<sim::SimId>,
     posed_feet: Option<&'a PosedFeet>,
     clip_step_walkers: Option<&'a ClipStepWalkers>,
+    /// Who walks on the floor of a cell behind a doorway, and these floors.
+    behind: Option<(&'a People, &'a WallsBehind)>,
 }
 
 /// Every character's footsteps this frame (and a rolling droid's sound):
@@ -1809,6 +1845,7 @@ fn footsteps(
         landed,
         posed_feet,
         clip_step_walkers,
+        behind,
     } = step_context;
     let Some((area, tables)) = &ambience.area else {
         return;
@@ -1867,6 +1904,7 @@ fn footsteps(
             if moving && ambience.clips.contains_key(rolling) {
                 let (falloff, gain) = step_sound(entity);
                 loops.0.push(Hold {
+                    who: Some(u64::from(entity.id.0)),
                     falloff,
                     gain,
                     ..Hold::at(named(rolling), origin)
@@ -1916,12 +1954,21 @@ fn footsteps(
     for (entity, steps, origin) in stepped {
         // The level's collision is in metres.
         let at = origin * UNIT;
-        let floor = level.collision().trace(
-            at.to_array(),
-            (at - Vec3::Z * FLOOR * UNIT).to_array(),
-            &Extents::POINT,
-            Contents::SOLID,
-        );
+        let under = at - Vec3::Z * FLOOR * UNIT;
+        let elsewhere =
+            behind.and_then(|(people, walls)| Some((people.behind.get(&entity.id)?, walls)));
+        let (level, [at, under]) = match elsewhere {
+            None => (level, [at, under].map(|at| at.to_array())),
+            Some((portal, walls)) => match walls.get(*portal) {
+                Some(behind) => (
+                    behind.walls().0,
+                    [at, under].map(|at| behind.there_metres(at)),
+                ),
+                // The door is shut. Somebody behind it is heard only as loud as through a wall.
+                None => continue,
+            },
+        };
+        let floor = (level.collision()).trace(at, under, &Extents::POINT, Contents::SOLID);
         if floor.fraction >= 1.0 {
             continue;
         }
@@ -1929,8 +1976,10 @@ fn footsteps(
         // sound the area's ground names there (`ground_query`), else the
         // walkmesh's.
         let humanoid = matches!(rows.get(&entity.id.0), Some(&(SOFT | HARD)));
+        // The area's ground is that of the shown cell.
         let looks_like = ground
-            .and_then(|g| crate::ground_query::ground_at(g, at.truncate(), 0.0))
+            .filter(|_| elsewhere.is_none())
+            .and_then(|g| crate::ground_query::ground_at(g, Vec2::new(at[0], at[1]), 0.0))
             .and_then(|here| here.sound)
             .unwrap_or(floor.surface.ground);
         let running = entity.player.as_ref().is_some_and(|player| {
@@ -2064,6 +2113,87 @@ fn step_row(
     }
 }
 
+/// The sound objects of a level that stands still, all heard at once as they
+/// are in play (`emit`), for the level editor.
+pub struct ObjectSounds {
+    tables: Tables,
+    /// The files read, by name (with their length, s; `None` for one that
+    /// does not read).
+    clips: BTreeMap<String, Option<f64>>,
+    turns: BTreeMap<usize, Turn>,
+    rng: Rng,
+}
+
+impl ObjectSounds {
+    pub fn new(resolver: &Resolver) -> ObjectSounds {
+        ObjectSounds {
+            tables: Tables::read(&crate::modules::ResolverSource(resolver)),
+            clips: BTreeMap::new(),
+            turns: BTreeMap::new(),
+            rng: Rng(1),
+        }
+    }
+
+    /// Reads the files of `emitters` that were not read yet, into the bank by
+    /// way of `added`. Returns those that do not read.
+    pub fn read<'a>(
+        &mut self,
+        resolver: &Resolver,
+        emitters: impl Iterator<Item = &'a Emitter>,
+        added: &mut Added,
+    ) -> Vec<String> {
+        let new: BTreeSet<&String> = emitters
+            .flat_map(|emitter| &emitter.sounds)
+            .filter(|file| !self.clips.contains_key(*file))
+            .collect();
+        let new: Vec<String> = new.into_iter().cloned().collect();
+        let read = session::load_map(&new, |file| {
+            let bytes = crate::sound::kotor_file(resolver, file)?;
+            Clip::kotor(&bytes).ok()
+        });
+        let mut not_read = Vec::new();
+        for (file, clip) in new.into_iter().zip(read) {
+            self.clips
+                .insert(file.clone(), clip.as_ref().map(Clip::seconds));
+            match clip {
+                Some(clip) => added.0.push((named(&file), clip)),
+                None => not_read.push(file),
+            }
+        }
+        not_read
+    }
+
+    /// The sounds this frame, at `now` (the mix's clock, ms), of `objects`:
+    /// each by a number of its own, with where it stands (metres). One that a
+    /// script would have to start is silent.
+    pub fn step<'a>(
+        &mut self,
+        objects: impl Iterator<Item = (usize, Vec3, &'a Emitter)>,
+        now: f64,
+        loops: &mut Loops,
+        cues: &mut Cues,
+    ) {
+        for (number, at, emitter) in objects.filter(|(_, _, emitter)| emitter.active) {
+            emit(
+                (emitter, &self.tables),
+                (emitter.volume, !emitter.positional, None),
+                stands(at, emitter) / UNIT,
+                now,
+                self.turns.entry(number).or_default(),
+                &mut self.rng,
+                &|file| self.clips.get(file).copied().flatten(),
+                loops,
+                cues,
+            );
+        }
+    }
+
+    /// Lets the files read go again.
+    pub fn forget(self, forget: &mut Forget) {
+        (forget.0).extend(self.clips.into_keys().map(|file| named(&file)));
+    }
+}
+
 /// What the level editor plays for its user to hear: a row of
 /// `ambientmusic.2da`, a row of `ambientsound.2da` at a volume (0 to 127),
 /// or a sound object as its template makes it.
@@ -2116,6 +2246,8 @@ pub fn preview(resolver: &Resolver, heard: &Hear) -> Preview {
                     * placed_gain(&tables, group, emitter.volume, emitter.looping),
                 looping: seamless,
                 fade: 0.0,
+                way: Some(audio::Way::OPEN),
+                at: None,
             };
             let pause_ms = if emitter.looping {
                 0
@@ -2187,7 +2319,7 @@ pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
         0.0,
         &mut turn_non_pos,
         &mut rng,
-        &clips,
+        &|file: &str| clips.get(file).copied(),
         &mut loops,
         &mut cues,
     );
@@ -2206,7 +2338,7 @@ pub(crate) fn non_positional_everywhere_probe() -> Result<String, String> {
         0.0,
         &mut turn_pos,
         &mut rng,
-        &clips,
+        &|file: &str| clips.get(file).copied(),
         &mut loops,
         &mut cues,
     );

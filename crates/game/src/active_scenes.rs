@@ -17,6 +17,11 @@
 //!   when the primary cell changes. Hidden resident cells carry [`DormantCell`]
 //!   and `Visibility::Hidden`. `probe_base` and `room_base` are reserved (`0`)
 //!   for Milestone 4 multi-visible-cell lighting.
+//! - **Hidden cells seen through a doorway:** such a cell stays
+//!   `ResidentHidden` and keeps its [`DormantCell`] marks. `game_render::doorway_view`
+//!   makes its root visible where the doorway leads, and names it with
+//!   [`ActiveScenes::see`]. Its surfaces bind their own lights and probes, so
+//!   the two bases stay `0`.
 //! - **Zero spurious change-detection resets (`B5`, `H8`, `H9`):**
 //!   [`PrimarySceneRev`] is a separate lightweight counter incremented ONLY
 //!   when the primary cell changes (replace/promote/clear/explicit rebuild),
@@ -31,18 +36,19 @@
 //!   `(72 m, 24 m, 72 m)` in Bevy Y-up (`(72_000, 72_000, 24_000)` mm in game
 //!   Z-up), `const`-asserted against every world-aligned grid in the engine.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
+use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResource;
 use sim::{OutOfLimits, within};
 
 use crate::hardware_budget::{HardwareBudget, Slice, StreamingTier};
 use crate::lights::GpuLight;
-use crate::scene::{Culling, game_to_bevy};
+use crate::scene::{Culling, LiveBlade, LiveBlades, game_to_bevy};
 use crate::shadows::Surface;
 use crate::stream_loader::{CellKey, drop_off_thread};
 use crate::viewer::{LoadedScene, Placed};
@@ -224,10 +230,54 @@ impl CellSceneEntry {
         self.pixels_pruned || self.stones_pruned
     }
 
+    /// The scene of a hidden cell with its entities, for a view that adds models
+    /// and blades to it before the player sees it. None while another thread
+    /// reads the scene.
+    ///
+    /// The cell cannot be spawned again from this scene from then on
+    /// ([`TurnedAway::scene`]), because the view has its own list of what it
+    /// added.
+    pub fn to_prepare(&mut self) -> Option<HiddenScene<'_>> {
+        if self.state != CellRenderState::ResidentHidden {
+            return None;
+        }
+        let blades = &mut self.area_data.as_mut()?.blades_count;
+        let scene = Arc::get_mut(&mut self.scene)?;
+        self.was_shown = true;
+        Some(HiddenScene {
+            had: scene.models.len(),
+            scene,
+            lives: LiveBlades(vec![LiveBlade::default(); *blades]),
+            blades,
+            content_rev: &mut self.content_rev,
+        })
+    }
+
     /// `scene_mut` for a change of the scene's models.
     fn content_mut(&mut self) -> Option<&mut LoadedScene> {
         self.content_rev = self.content_rev.wrapping_add(1);
         self.scene_mut()
+    }
+}
+
+/// The scene of a hidden cell while a view prepares it
+/// ([`CellSceneEntry::to_prepare`]).
+pub struct HiddenScene<'a> {
+    pub scene: &'a mut LoadedScene,
+    /// The blades of this scene, all of them out.
+    pub lives: LiveBlades,
+    blades: &'a mut usize,
+    content_rev: &'a mut u64,
+    /// How many models it had before.
+    had: usize,
+}
+
+impl Drop for HiddenScene<'_> {
+    fn drop(&mut self) {
+        *self.blades = self.lives.0.len();
+        if self.scene.models.len() != self.had {
+            *self.content_rev = self.content_rev.wrapping_add(1);
+        }
     }
 }
 
@@ -350,6 +400,8 @@ pub struct ActiveScenes {
     /// ([`ActiveScenes::hold_back`]), and that cell.
     emptying: u8,
     held_back: Option<RenderCell>,
+    /// The hidden cells that are seen through a doorway now.
+    seen: BTreeSet<RenderCell>,
 }
 
 /// How many frames a new area's spawn waits behind the loading screen for
@@ -397,15 +449,41 @@ impl ActiveScenes {
         entry.is_some_and(|entry| entry.state == CellRenderState::ResidentHidden)
     }
 
+    /// Whether `cell` is seen through a doorway of the cell that is shown
+    /// (`doorways`). Its state is still that of a hidden cell.
+    pub fn is_seen(&self, cell: RenderCell) -> bool {
+        self.seen.contains(&cell) && self.is_hidden(cell)
+    }
+
+    /// Whether any cell is seen through a doorway.
+    pub fn sees_any(&self) -> bool {
+        !self.seen.is_empty()
+    }
+
+    /// `seen` are the cells that are seen through a doorway from now on.
+    pub fn see(&mut self, seen: BTreeSet<RenderCell>) {
+        self.seen = seen;
+    }
+
+    /// The hidden cell with entities that has the scene of `sim_cell`.
+    pub fn hidden_of(&self, sim_cell: sim::CellId) -> Option<RenderCell> {
+        let mut hidden =
+            (self.entries.values()).filter(|entry| entry.state == CellRenderState::ResidentHidden);
+        let found = hidden.find(|entry| entry.sim_cell == Some(sim_cell))?;
+        Some(found.cell)
+    }
+
     /// Whether nobody sees `cell`, with or without its entities. Such a cell may
     /// be taken down at any time.
     pub fn is_unseen(&self, cell: RenderCell) -> bool {
-        self.entry(cell).is_some_and(|entry| {
-            matches!(
-                entry.state,
-                CellRenderState::ResidentHidden | CellRenderState::PendingSpawn { hidden: true }
-            )
-        })
+        !self.is_seen(cell)
+            && self.entry(cell).is_some_and(|entry| {
+                matches!(
+                    entry.state,
+                    CellRenderState::ResidentHidden
+                        | CellRenderState::PendingSpawn { hidden: true }
+                )
+            })
     }
 
     /// Whether a scene waits for its entities.
@@ -909,6 +987,7 @@ impl ActiveScenes {
         let old = self.primary;
         self.entries.clear();
         self.primary = None;
+        self.seen.clear();
         self.pending_teardowns.clear();
         self.draining = 0;
         self.turned_away.clear();
@@ -1126,6 +1205,30 @@ const _: () = {
     assert!(ORIGIN_SNAP_Y_MM / DDGI_FAR_Y_MM == DDGI_FAR_CELLS_PER_BLOCK.y as i64);
 };
 
+/// How far the camera gets from the render origin before the origin follows, in
+/// metres. At this distance a 32-bit float steps by a quarter of a millimetre.
+/// The temporal filters keep their history (`temporal::keep_history`).
+pub const ORIGIN_FOLLOWS_M: f64 = 4_000.0;
+
+/// How near the middle of the area the camera is when the origin returns to it.
+pub const ORIGIN_RETURNS_M: f64 = 3_000.0;
+
+/// The two distances of this run, [`ORIGIN_FOLLOWS_M`] and [`ORIGIN_RETURNS_M`]. The environment
+/// variable `KJK_ORIGIN_FOLLOWS_M` changes the first one for a check of pictures, and the second
+/// one is three quarters of it then.
+pub fn origin_distances() -> [f64; 2] {
+    static ASKED: std::sync::OnceLock<[f64; 2]> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let asked = std::env::var("KJK_ORIGIN_FOLLOWS_M").ok();
+        let asked = asked.and_then(|metres| metres.parse::<f64>().ok());
+        // Half a block is the shortest way that the origin moves.
+        let asked = asked.filter(|metres| *metres >= ORIGIN_SNAP_XZ_MM as f64 / 1_000.0);
+        asked.map_or([ORIGIN_FOLLOWS_M, ORIGIN_RETURNS_M], |metres| {
+            [metres, metres * 0.75]
+        })
+    })
+}
+
 /// Floating-origin state (`L4`, `Seam 1`).
 ///
 /// Inactive (`frame == None`, `enabled == false`, `origin_mm == [0, 0, 0]`,
@@ -1189,6 +1292,39 @@ impl RenderOrigin {
         self.last_shift_mm = snapped;
         self.generation = self.generation.wrapping_add(1).max(1);
         Some(self.last_shift_bevy())
+    }
+
+    /// Moves the origin to the camera when the camera is more than
+    /// [`ORIGIN_FOLLOWS_M`] from it. `camera` is where the camera is drawn, so
+    /// it counts from the origin. Near the middle of the area the origin goes
+    /// back to that middle. An area of the games never leaves it.
+    pub fn follow_camera(&mut self, camera: Vec3) -> Option<Vec3> {
+        self.follow_camera_within(camera, [ORIGIN_FOLLOWS_M, ORIGIN_RETURNS_M])
+    }
+
+    /// The same with other distances at which the origin follows and at which it returns, in
+    /// metres.
+    pub fn follow_camera_within(
+        &mut self,
+        camera: Vec3,
+        [follows, returns]: [f64; 2],
+    ) -> Option<Vec3> {
+        let from_origin = game_to_bevy().inverse() * camera;
+        let mm = |metres: f32| (f64::from(metres) * 1_000.0).round() as i64;
+        let from_origin = from_origin.to_array().map(mm);
+        let from_middle: [i64; 3] = std::array::from_fn(|i| self.origin_mm[i] + from_origin[i]);
+        let within = |mm: [i64; 3], metres: f64| {
+            let metres_of = |mm: i64| mm as f64 * 0.001;
+            DVec3::from_array(mm.map(metres_of)).length() < metres
+        };
+        if self.origin_mm != [0; 3] && within(from_middle, returns) {
+            return self.rebase_by_mm(self.origin_mm.map(|mm| -mm));
+        }
+        if within(from_origin, follows) {
+            return None;
+        }
+        self.enabled = true;
+        self.rebase_by_mm(from_origin)
     }
 
     /// Resets the origin back to `(None, [0, 0, 0])` (e.g. on `uninstall()`),
@@ -1623,6 +1759,13 @@ pub fn to_bevy_world(game_m: Vec3, origin: Option<&RenderOrigin>) -> Vec3 {
         _ => game_m,
     };
     game_to_bevy() * local_game
+}
+
+/// [`to_bevy_world`] for a place that is known to more digits than a 32-bit
+/// float has. It is subtracted from the origin before it is made shorter.
+pub fn to_bevy_exact(game_m: DVec3, origin: Option<&RenderOrigin>) -> Vec3 {
+    let origin = origin.map_or([0.0; 3], RenderOrigin::origin_game_m_f64);
+    game_to_bevy() * (game_m - DVec3::from_array(origin)).as_vec3()
 }
 
 /// Converts a shifted Bevy render-space point (metres, +Y up) back into

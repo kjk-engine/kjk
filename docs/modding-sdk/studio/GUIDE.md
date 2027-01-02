@@ -153,6 +153,34 @@ Turn on the **Nav** overlay in the **View** menu to inspect the area's navigatio
 - **Speed and height checks.** Studio calculates the lowest running speed needed for each jump link and displays it in the details panel. It warns whenever a jump needs more than 4.0 m/s (KOTOR's normal running speed) and refuses any jump link that rises higher than a plain 1.27 m jump without a crouch.
 - **In play.** Links work in both standard movement and Classic combat. Characters use links only during routed movement (such as followers, combat pathing, scripted walks, or clicking a target across a gap). Walking manually into a link never triggers an automatic jump. Legless droids and characters who can only walk take drop links but not jump links.
 
+### Room Echo
+
+Each room has a room type, such as cave, hangar, or bathroom. The room type sets the reverb of the sounds in the game.
+
+- **View it.** Turn on **Room echo** in the **View** menu, or press F8. Studio colors the floor of each room by its room type and lists the colors in the Details panel.
+- **Change it.** With nothing selected, open **Room echo** in the Details panel. Pick a room type for a single room, or for every room at once under **All rooms**. Rooms set to **Not set** use the type Generic. Studio saves the types in the level's `.are` file in your project's `override/` folder, in the field that the original games use.
+- **Preview it.** Select a sound object and choose **Preview sound**. Studio plays the sound with the echo of its room. Clear the **Room echo** box to hear it without the echo. Previews always use the **Medium** setting of the game.
+
+### Listening to Sounds in a Level
+
+In the game, walls and closed doors muffle sounds, and distant sounds lose some treble. If a wall blocks a sound but an open doorway leads to it, the sound comes from the doorway. Studio shows and plays this for any position in your level.
+
+- **Range.** Select a sound object to see its range. It plays at full volume inside the inner sphere and is silent outside the outer sphere. Sounds without a position, such as alarms, have no spheres.
+- **Listener.** Choose the **Listen** tool and click or drag on the floor to place a listener. Their ears are 1.7 m above the floor. In the game, walls muffle sounds for the player's character, so the listener stands for the character. The listener is not saved with the level.
+- **Blocked sounds.** Studio draws five lines from the listener to the selected sound. Green lines are clear, and red lines are blocked by a wall or a door. The more lines are blocked, the more muffled the sound is. If the sound object is inside a wall, the lines go to the wall in front of it. The label shows the distance, the volume, and the remaining treble. Sounds without a position have no lines, because walls don't affect them.
+- **Route.** If the sound reaches the listener through a doorway, an orange line shows its route. The label shows the length of the route and how far it turns. Routes with more turns sound more muffled.
+- **Sound map.** Select a sound object and turn on **Sound map** in the Details panel or the **View** menu. Studio colors the floor by the volume of the sound, from yellow (loud) to dark blue (barely audible). Sharp edges in the colors are caused by walls and doors.
+- **All sounds.** Turn on **All sounds** in the Details panel to draw a line to every sound in range. Green means clear, orange means partly blocked, and red means fully blocked.
+- **Doors.** Turn on **Doors open** in the Details panel to open every door that can be opened, for the listener and the sound map. Otherwise, the doors are in their starting state.
+- **Direction.** The arrow shows which way the listener faces. By default, the listener turns with the view. To set a fixed direction, clear **Turn with the view** in the Details panel or enter an angle under **Facing**.
+- **Preview one sound.** While there is a listener in the level, **Preview sound** plays the selected sound from the listener's position.
+- **Preview the whole level.** Turn on **Listen from here** in the Details panel to play all sound objects from the listener's position. You can drag the listener while the sounds play. Sounds that are started by a script stay silent.
+- **Headphones.** Turn on **Headphones** in the Details panel to use the game's headphone mode. Leave it off for speakers.
+
+Transparent windows, grates, and placeables don't block sounds. The thickness of a wall or door makes no difference. Routes use the navigation mesh, so openings that characters can't walk through, such as balconies, are not used as routes.
+
+These features need the level's collision. If Studio can't build it, the Details panel shows a message. Studio then ignores walls and doors, and the sound map is not available.
+
 ### Quests, Items, Conversations, and Scripts
 
 - **Items.** Create custom items in the **Items & quests** window by copying any base game item, then change its name, description, value, tag, and item properties. Items are saved as `.uti` files in `override/`.
@@ -178,6 +206,48 @@ Jedi Academy levels are single large worlds rather than separate rooms. Open a J
 3. Click **Cut new room** (or **Add to room** to combine multiple convex shapes for L-shaped rooms).
 
 Cuts are saved in `ja/cuts/<level>.toml` together with the source Jedi Academy level's digest. When a KOTOR map places a cut room, Studio references it right beside KOTOR rooms inside `maps/<module>.toml`. If a player has a different version of that Jedi Academy level (a mismatched digest), `kjk` and `kjk mod check` report the exact level name instead of building mismatched geometry.
+
+## Vehicles and Ships
+
+The vehicle editor is a window of its own. Start it with the folder of a mod.
+
+```text
+kjk mod new my_ship --template ship --game k1
+kjk-studio vehicle my_ship
+```
+
+The list on the left has the records of the mod: its vehicles, sets of parts, parts, handling, creatures to ride, AI pilots, AI gunners, formations and ship fights. The button New makes a record in a file of its own. A new record can be a copy of any other one, also of one that comes with kjk. The ships and stations of a game, such as the Ebon Hawk, are there when the mod is for that game.
+
+A vehicle is shown from above, from the right and from the front. The grey lines are its model, and the brown lines are the models of its parts. They appear when the game is installed.
+
+| Colour | Item |
+|---|---|
+| Blue | A box of the hull. Shots and walls hit these boxes. |
+| Green | A seat. The line shows where the character looks. The green rings are the places where the character gets out. |
+| Orange | A hardpoint, which is a place for a part. The line shows where the part looks. |
+| Cyan | A dock port, a ramp or a place where boarders break in. |
+| Beige | A box of the room inside of a ship, such as a wall or the floor. |
+| Pale blue | A window of the room inside. |
+| Purple | A wheel. |
+| Red | An item with a mistake in one of its fields. |
+
+- Drag an item to move it. Its place snaps to multiples of 5 cm. Hold Alt for exact places.
+- Click a box, and drag one of its squares to make it longer, wider or higher. A box that is turned has no squares, and its size can be changed in the form.
+- Turn the wheel to see more or less of the vehicle. Drag with the right mouse button to move the view. The button "Fit the view" shows the whole vehicle again.
+- The button Mirror adds a copy of an item on the other side of the vehicle. A hardpoint named `gun_left` gets a copy named `gun_right`.
+- The button Copy (Ctrl+D) adds a copy at the same place, and Remove (Delete) takes the item away.
+- The boxes of the room inside hide much of the other items. The check box "Show the room" above the plans hides them.
+- Changing the name of a hardpoint also changes it in the sets of parts of the mod.
+
+The form on the right has every field of the picked item. Without a picked item it has the fields of the whole vehicle. Point at the name of a field to read what the field does. "Set" adds a field that the record does not have, and "×" takes one away. A field that names another record has a list of the records that fit. For a hardpoint these are the parts of the right kind and size.
+
+The line at the bottom says at once what is wrong with the records, in the same words as `kjk mod check`. Click a message to go to the item. When nothing is wrong, the line shows the mass, the speed, the shields and the power of the vehicle with its parts.
+
+Undo (Ctrl+Z) and Redo (Ctrl+Y) work on all files of the mod. Save (Ctrl+S) writes only the files that changed. Comments and the order of the fields stay as they are. When another program changed a file in the meantime, the editor does not write over it and says so.
+
+A mod that uses parts of another mod needs that mod too. Name its folder with `--mod`, which can be there more than once. The editor knows the handling models that come with kjk. It does not know those that a project adds with its own Rust code.
+
+`--headless` runs the editor without a window, and `--cmds` gives it commands, such as `edit pick seats.pilot; edit set seats.pilot.at [2.0, 0.0, 0.3]; edit save; quit`. The commands are `show ID`, `pick PATH`, `set PATH VALUE`, `add hull|wheels|seats|hardpoints|inside.walls|inside.windows`, `copy`, `mirror`, `rename NAME`, `remove`, `create KIND NAME [LIKE]`, `undo`, `redo` and `save`.
 
 ## Lighting, Lamps, Sun, and Bakes
 

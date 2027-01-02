@@ -155,13 +155,13 @@ fn note_replan() {}
 
 /// Clears the thread's `NavMesh` search counter before stepping a mover.
 #[cfg(feature = "probes")]
-pub(crate) fn reset_replans() {
+pub fn reset_replans() {
     REPLAN_COUNT.with(|count| count.set(0));
 }
 
 /// Reads and clears the `NavMesh` searches executed since `reset_replans`.
 #[cfg(feature = "probes")]
-pub(crate) fn take_replans() -> u16 {
+pub fn take_replans() -> u16 {
     REPLAN_COUNT.with(|count| count.replace(0))
 }
 
@@ -1669,7 +1669,7 @@ pub fn frontier(
 /// docks, and a corner there, stepped off the mesh's edge, held the walk
 /// west against a lamp post on the wall's foot.
 #[cfg_attr(not(feature = "probes"), allow(dead_code))]
-pub(crate) fn clear(level: &Level, corner: Vec3) -> Vec3 {
+pub fn clear(level: &Level, corner: Vec3) -> Vec3 {
     clear_with_rules(level, corner, &rules::DEFAULTS)
 }
 
@@ -1734,6 +1734,14 @@ pub fn why_none(level: &Level, from: Vec3, to: Vec3) -> String {
     }
 }
 
+/// Whether a walk in `level` asks on which floor a corner or its goal is. The
+/// areas of the games have one floor, and their walks look from above only.
+/// The rooms of a ship can be over each other, and so can the floors that
+/// links join.
+fn tells_floors(level: &Level) -> bool {
+    level.nav().is_some_and(|nav| !nav.links.is_empty()) || crate::is_inside(level.name())
+}
+
 /// The first corner of `corners` (from `route`) a character at `at` has
 /// neither reached nor passed, if any; with `skip`, also one it is within
 /// a body and a half of (a corner a wall keeps it from, or a body standing
@@ -1776,10 +1784,10 @@ fn next_corner_index_profile(
             )
         })
     };
-    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+    let tells_floors = tells_floors(level);
     let done = |index: usize| {
         let corner = corners[index];
-        if has_links && !on_floor_of(at, corner, book) {
+        if tells_floors && !on_floor_of(at, corner, book) {
             return false;
         }
         let near = if fresh && index == last {
@@ -2154,7 +2162,7 @@ impl WalkerExt for Walker {
         if math::flat_distance(self.goal, player.origin) > book.walking.route.arrived * REACHED {
             return false;
         }
-        if level.nav().is_some_and(|nav| !nav.links.is_empty()) {
+        if tells_floors(level) {
             on_floor_of(player.origin, self.goal, book)
         } else {
             true
@@ -2699,13 +2707,13 @@ impl WalkerPriv for Walker {
     /// Whether a body at `at` (its origin) has reached the corner it makes
     /// for short of the goal, where the walk plans on.
     fn turns_at(&self, level: &Level, at: Vec3, book: &rules::RuleBook) -> bool {
-        let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+        let tells_floors = tells_floors(level);
         let at_goal = math::flat_distance(self.goal, at) <= book.walking.route.arrived * REACHED
-            && (!has_links || on_floor_of(at, self.goal, book));
+            && (!tells_floors || on_floor_of(at, self.goal, book));
         !at_goal
             && self.waypoint.is_some_and(|corner| {
                 math::flat_distance(corner, at) <= REACHED
-                    && (!has_links || on_floor_of(at, corner, book))
+                    && (!tells_floors || on_floor_of(at, corner, book))
             })
     }
 
@@ -4277,6 +4285,39 @@ pub fn kotor_step_at_with_rules(
     })
 }
 
+/// Where a step from `at` toward `to` (origins, units) ends on the level's
+/// walkmesh, and whether it slid along the walkmesh's edge. Only the
+/// walkmesh is met: the faces under the objects that `through` refuses, and
+/// the faces that `walled` names, are closed. None when the level has no
+/// walkmesh or `at` is not on it.
+pub(crate) fn along_walkmesh(
+    level: &Level,
+    at: Vec3,
+    to: Vec3,
+    through: &dyn Fn(u32) -> bool,
+    walled: &dyn Fn(u32) -> bool,
+    book: &rules::RuleBook,
+) -> Option<(Vec3, bool)> {
+    let searches = &book.walking.searches;
+    let (stepped, slid) = level.nav()?.clamp_step_profile(
+        soles(at),
+        soles([to[0], to[1], at[2]]),
+        (searches.floor_below_m, searches.floor_above_m),
+        through,
+        walled,
+        collision::nav::NavProfile::Walkmesh,
+    )?;
+    let lift = book.walking.walker.lift - motion::SOLE_Z;
+    Some((
+        [
+            stepped[0] / UNIT,
+            stepped[1] / UNIT,
+            stepped[2] / UNIT + lift,
+        ],
+        slid,
+    ))
+}
+
 /// Steps an idle bystander smoothly toward its yield spot `to` (origin, units)
 /// at `speed_mps` over `msec`, clamped to [`collision::nav::NavProfile::Walkmesh`]
 /// and preserving its facing (`player.view[1]`) so conversation listeners do
@@ -4325,25 +4366,15 @@ pub fn yield_step_walkmesh_with_rules(
     let advance = reach.fmin(far);
     let next_xy = [at[0] + dir[0] * advance, at[1] + dir[1] * advance, to[2]];
     let (origin, slid) = match level.nav() {
-        Some(nav) => match nav.clamp_step_profile(
-            soles(at),
-            soles([next_xy[0], next_xy[1], at[2]]),
-            (
-                book.walking.searches.floor_below_m,
-                book.walking.searches.floor_above_m,
-            ),
+        Some(_) => match along_walkmesh(
+            level,
+            at,
+            next_xy,
             &|index| is_door(level, index) || passable(level, index, ways.door(index)),
             &|face| ways.walls(face),
-            collision::nav::NavProfile::Walkmesh,
+            book,
         ) {
-            Some((stepped_soles, slid)) => (
-                [
-                    stepped_soles[0] / UNIT,
-                    stepped_soles[1] / UNIT,
-                    stepped_soles[2] / UNIT + book.walking.walker.lift - motion::SOLE_Z,
-                ],
-                slid,
-            ),
+            Some(stepped) => stepped,
             None => return (stand, true),
         },
         None => (next_xy, false),

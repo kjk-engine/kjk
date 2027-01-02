@@ -5,8 +5,9 @@
 //!   and were not in the one before sounds its saber's `soundOn`, going
 //!   with it; one put out (alive) sounds its `soundOff` where it was.
 //! - The hum: every living character with a lit saber in its hand holds its
-//!   saber's loop (`soundLoop`) where it stands, the camera's player at the
-//!   camera, every frame (`sound::Loops`).
+//!   saber's loop (`soundLoop`) in the middle of its drawn blades (without
+//!   any, where it stands), the camera's player at the camera, every frame
+//!   (`sound::Loops`).
 //! - Swings: a new attack (an attacking move other than the one before, not
 //!   a kick) sounds one of `saberhup1–8` in the weapon slot, where it
 //!   starts; any other weapon's, its KOTOR swing (`weapon_sounds`). The
@@ -349,6 +350,16 @@ fn sound(
     let kotor = kotor.as_deref();
     let seat = seat.map_or(Seat(0), |seat| seat.0);
     let blades = &mut *blades;
+    if let Some(step) = swap.step_since(blades.generation) {
+        blades.generation = swap.generation;
+        let moved = |at: Vec3| Vec3::from_array(step.way.apply_units(at.to_array()));
+        for wall in blades.walls.values_mut() {
+            wall.met = wall.met.map(moved);
+        }
+        if let Some((at, ..)) = &mut blades.flash {
+            *at = moved(*at);
+        }
+    }
     if swap.generation != blades.generation {
         blades.generation = swap.generation;
         blades.seen.clear();
@@ -446,14 +457,31 @@ fn sound(
         if !f.saber.on || !f.alive() || f.saber.thrown.is_some() || hidden {
             continue;
         }
-        let at = match eye {
-            Some(eye) if me == Some(entity.id) => eye,
-            _ => Vec3::from_array(entity.position) / UNIT,
-        };
-        loops
-            .0
-            .push(Hold::at(blades.setup.of(saber).0[1].clone(), at));
+        // The player's own is where the listener is. For the others, walls are
+        // looked for in front of the body: a blade can stick into one.
+        let own = eye.filter(|_| me == Some(entity.id));
+        let at = own.unwrap_or_else(|| {
+            let blade = middle_of_blades(entity.id, &wielders, &drawn);
+            blade.unwrap_or(Vec3::from_array(entity.position)) / UNIT
+        });
+        loops.0.push(Hold {
+            who: Some(u64::from(entity.id.0)),
+            core: Some(Vec3::from_array(crate::sound::chest_at(entity.position)) / UNIT),
+            own: own.is_some(),
+            ..Hold::at(blades.setup.of(saber).0[1].clone(), at)
+        });
     }
+}
+
+/// The middle of the blades that `who` holds, as drawn this frame (metres).
+fn middle_of_blades(who: SimId, wielders: &Wielders, drawn: &DrawnBlades) -> Option<Vec3> {
+    let middles: Vec<Vec3> = (wielders.0.iter())
+        .filter(|(wielder, ..)| *wielder == who)
+        .filter_map(|(_, _, spec)| drawn.0.get(*spec).copied().flatten())
+        .map(|[hilt, tip]| hilt.midpoint(tip))
+        .collect();
+    let all: Vec3 = middles.iter().sum();
+    (!middles.is_empty()).then(|| all / middles.len() as f32)
 }
 
 impl FlareLook {
@@ -1071,7 +1099,7 @@ fn first_block(snapshots: &[Snapshot], seat: Seat) -> Option<Felt> {
 #[cfg(feature = "probes")]
 fn block_feedback() -> Result<String, String> {
     use sim::combat::saber::SaberRules;
-    use sim::trace::duelling_probes::targeted::{Stage, staged};
+    use sim::trace::stages::{Stage, staged};
     let perfect = staged(Stage::TurnedLeft)?;
     let ordinary = staged(Stage::Unturned)?;
     let spin = staged(Stage::Spin)?;
@@ -1324,7 +1352,7 @@ fn flare_sizes() -> Result<String, String> {
 /// in each channel: 0.8 for an ordinary block and 0.9 for a perfect one.
 #[cfg(feature = "probes")]
 fn flare_colours() -> Result<String, String> {
-    use sim::trace::duelling_probes::targeted::{Stage, staged};
+    use sim::trace::stages::{Stage, staged};
     let snapshot = staged(Stage::Unturned)?
         .into_iter()
         .next()

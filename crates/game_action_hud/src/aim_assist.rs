@@ -35,6 +35,7 @@
 //! frames a second as at 144.
 
 use bevy::prelude::*;
+use kjk_game::doorway_walls::Sights;
 #[cfg(feature = "probes")]
 use kjk_game::hud_api::{
     ADS_KEYS, APPLIES, DEFAULTS, FORCE_LEVEL, FRICTION, HEAD_BIAS, HIP_KEYS, HIP_RANGE, INNER_CONE,
@@ -257,6 +258,7 @@ pub(crate) struct Scene<'w, 's> {
     tune: Option<Res<'w, AimAssistTune>>,
     view: Option<Res<'w, View>>,
     origin: Option<Res<'w, RenderOrigin>>,
+    sights: Sights<'w>,
     cameras: Query<'w, 's, (&'static GlobalTransform, &'static Camera), SceneCamera>,
     time: Res<'w, Time>,
 }
@@ -426,6 +428,8 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
         .doors
         .as_deref()
         .and_then(|doors| doors.of(&presented.0, swap));
+    let head = head_of_player.to_array();
+    let seeing = (scene.sights).of(snapshot, (level, states.as_deref()), head);
     let mut best: Option<(f32, Lock)> = None;
     for candidate in sim::target::candidates(level, snapshot, Some(me.id)) {
         if candidate.kind != sim::module::ObjectKind::Creature || candidate.ahead {
@@ -435,7 +439,7 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
             continue;
         };
         // The enemies lock-on takes (`lock_on::enemy`): never a companion.
-        if !crate::lock_on::enemy(level, snapshot, &instances, entity) {
+        if !crate::lock_on::enemy(level, snapshot, &instances, entity, Some(me.id)) {
             continue;
         }
         let lag = lag(scene.view.as_deref(), entity);
@@ -473,13 +477,10 @@ fn find(scene: &Scene, tune: &AimAssistTune, kept: &mut Kept, dt: f32) -> Option
             biased.lerp(head, near * near * (3.0 - 2.0 * near))
         };
         let seen = |at: Vec3| {
-            sim::target::in_sight(
-                level,
-                states.as_deref(),
-                eye.to_array(),
-                at.to_array(),
-                candidate.index,
-            )
+            let (from, to, index) = (eye.to_array(), at.to_array(), candidate.index);
+            seeing
+                .elsewhere(from, to, index)
+                .unwrap_or_else(|| sim::target::in_sight(level, states.as_deref(), from, to, index))
         };
         // Never through walls or solid cover.
         if !seen(point) && !seen(chest) {

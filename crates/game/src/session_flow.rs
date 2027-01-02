@@ -636,13 +636,16 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             ..solo_options(stage, game, &context)?
                         };
                         let saved = save.is_some();
-                        play::load(&discovery, &options).map_err(|why| {
-                            if saved {
-                                mod_gone_for(why, true, &save_mods, options.profile.as_deref())
-                            } else {
-                                why
-                            }
-                        })
+                        let profile = options.profile.clone();
+                        let of = saved.then_some(id.as_str());
+                        crate::campaign_host::play_alone(&discovery, options, of, player, &status)
+                            .map_err(|why| {
+                                if saved {
+                                    mod_gone_for(why, true, &save_mods, profile.as_deref())
+                                } else {
+                                    why
+                                }
+                            })
                     })
             }
             SessionIntent::Restore { save: id } => {
@@ -652,7 +655,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                         story: Some(&story),
                         ..solo_options(new_game(None), game, &context)?
                     };
-                    play::load(&discovery, &options)
+                    crate::campaign_host::play_alone(&discovery, options, None, player, &status)
                 })
             }
             // The menu's host opens the co-op lobby (`lobby_host`); the
@@ -715,6 +718,9 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                             sim_blades: false,
                             plan_delay: std::time::Duration::ZERO,
                             trace: None,
+                            made: None,
+                            bring: None,
+                            token: None,
                             remember: player,
                             status: &status,
                             profiles: context.profiles(),
@@ -735,6 +741,8 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                     play::load(&discovery, &options)
                 })
             }
+            SessionIntent::Space { is_hosted } => conditions
+                .and_then(|conditions| space(&discovery, is_hosted, conditions, &context, &status)),
             SessionIntent::Warp { module, arrival } => {
                 status(format!("Loading {module}"));
                 let game = context.game_of_module(&discovery, &module);
@@ -743,7 +751,7 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
                         arrive: arrival.as_deref(),
                         ..options
                     };
-                    play::load(&discovery, &options)
+                    crate::campaign_host::play_alone(&discovery, options, None, player, &status)
                 })
             }
             SessionIntent::ToMenu => Err("not a session".into()),
@@ -753,11 +761,61 @@ fn prepare(intent: SessionIntent, player: bool, context: RunContext) -> Receiver
     receiver
 }
 
+/// How many players the space stage has room for when it is hosted from the menu or the console.
+const SPACE_SEATS: u8 = 4;
+
+/// The space stage, whose ships fly to other planets and star systems. A host inside of the
+/// program plays it (`own_host`), for this player alone or for others too.
+fn space(
+    discovery: &vfs::Discovery,
+    is_hosted: bool,
+    conditions: net::netem::Conditions,
+    context: &RunContext,
+    status: &(dyn Fn(String) + Sync),
+) -> Result<play::Loaded, String> {
+    use crate::own_host::{Joins, Spec};
+    let joins = match is_hosted {
+        false => Joins::Nobody,
+        true => Joins::Players {
+            seats: SPACE_SEATS,
+            address: (std::net::Ipv6Addr::UNSPECIFIED, ui::intent::DEFAULT_PORT).into(),
+            password: None,
+            steam: true,
+            relay: false,
+            relay_url: None,
+            allow_client_mods: None,
+            hides_ships: crate::own_host::hides_ships(),
+        },
+    };
+    // The one active profile says which game it is, as for the arena. With a profile for each game
+    // it is the game that the stage takes without a profile.
+    let game = context.game_of_module(discovery, crate::space_arena::NAME);
+    let game = game.unwrap_or_else(|| crate::stage::space_game(discovery, None));
+    let profile = context.loaded_profile(Some(game));
+    let spec = Spec {
+        joins,
+        sheet: crate::arena::sheet(),
+        conditions,
+        profile: profile.as_ref(),
+        combat_modes: &context.combat_modes,
+        status: &|text| status(text),
+    };
+    let view = crate::OwnView {
+        sim_blades: false,
+        trace: None,
+        made: None,
+        outfit: crate::by_hand::Outfit::default(),
+        bake: context.bake.clone(),
+    };
+    crate::own_host_session(discovery, &spec, view, status)
+}
+
 /// The host's lobby started: the world of `save` (none: a new game of
-/// `game`, made as `character`) loads with the lobby's three seats on a
-/// thread of its own, its players kept on `net`.
+/// `game`, made as `character`) loads with the lobby's seats on a
+/// thread of its own, its players kept on `net`. `save` comes with its id in
+/// the folder of the saves.
 pub(crate) fn host_from_lobby(
-    save: Option<sim::Save>,
+    (save, save_id): (Option<sim::Save>, Option<String>),
     character: Option<ui::intent::CharacterDesc>,
     game: vfs::Game,
     port: u16,
@@ -777,13 +835,14 @@ pub(crate) fn host_from_lobby(
         } else {
             Vec::new()
         };
+        let profile = context.loaded_profile(Some(game));
         let result = crate::netem_conditions(None).and_then(|conditions| {
             crate::host_session(
                 &discovery,
                 crate::HostSpec {
                     stage: new_game(Some(game)),
                     arrive: None,
-                    seats: session::lobby::SLOTS as u8,
+                    seats: crate::lobby_host::seats_of(profile.as_deref()),
                     guests: sim::Guests::Companions,
                     address: std::net::SocketAddr::new(
                         std::net::Ipv6Addr::UNSPECIFIED.into(),
@@ -795,6 +854,8 @@ pub(crate) fn host_from_lobby(
                     aim: None,
                     sim_blades: false,
                     save: save.as_ref(),
+                    save_id: save_id.as_deref(),
+                    has_settings: true,
                     party: crate::ByHandParty {
                         globals: &globals,
                         ..crate::ByHandParty::default()
@@ -806,7 +867,7 @@ pub(crate) fn host_from_lobby(
                     relay_url: None,
                     status: &status,
                     lobby: Some(net),
-                    profile: context.loaded_profile(Some(game)),
+                    profile,
                     bake: context.bake.clone(),
                     combat_modes: context.combat_modes.clone(),
                     allow_client_mods: None,
@@ -967,7 +1028,9 @@ fn start(
                 }
                 info!(target: "session", ?session, "starting");
                 flow.pending_played = match &session {
-                    SessionIntent::Join { .. } | SessionIntent::Sandbox => Some(None),
+                    SessionIntent::Join { .. }
+                    | SessionIntent::Sandbox
+                    | SessionIntent::Space { .. } => Some(None),
                     _ => None,
                 };
                 if !matches!(session, SessionIntent::Warp { .. })
@@ -1352,12 +1415,17 @@ fn archive_session_artifacts(world: &mut World) {
     let mut files = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
+        if !path.is_file() {
+            // The recordings of a stage whose host has several areas.
+            if name == crate::own_host::RECORDINGS {
+                let name = name.to_string();
+                files.push((path, name));
+            }
+            continue;
+        }
         let is_session_file = matches!(
             name,
             "inputs.kjkr"
@@ -1416,9 +1484,11 @@ pub(crate) fn uninstall(world: &mut World, notice: Option<String>) {
     #[cfg(feature = "steam")]
     crate::steam_join::clear_presence();
 
-    // 3. Flush and stop sim host / joined net client, then archive session files.
+    // 3. Flush and stop sim host / joined net client, empty what the plugins
+    //    keep of a session, then archive session files.
     crate::sim_host::uninstall(world);
     crate::net_join::uninstall(world);
+    crate::teardown::run(world, crate::teardown::Step::Session);
     archive_session_artifacts(world);
 
     // 4. Abort active pipeline warm-up/pre-warm (keeping `WarmedSet`), movies,
@@ -1589,6 +1659,10 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
         ] {
             std::fs::write(dir.join(name), body).map_err(|e| format!("write {name}: {e}"))?;
         }
+        let part = std::path::Path::new(crate::own_host::RECORDINGS).join("000000000001.kjkr");
+        std::fs::create_dir_all(dir.join(crate::own_host::RECORDINGS))
+            .and_then(|()| std::fs::write(dir.join(&part), b"part"))
+            .map_err(|e| format!("write the recording of a stage: {e}"))?;
 
         let mut world = probe_world();
         world.insert_resource(console::RunFolder(dir.clone()));
@@ -1653,6 +1727,10 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
             if !dir.join("session-001").join(name).is_file() {
                 return Err(format!("session-001/{name} missing"));
             }
+        }
+
+        if dir.join(&part).exists() || !dir.join("session-001").join(&part).is_file() {
+            return Err("the recordings of a stage are not in session-001".into());
         }
 
         // An empty teardown does not consume a session archive index.
@@ -1727,13 +1805,19 @@ pub fn return_to_menu_probes() -> sim::probe::Checks {
 #[cfg(feature = "probes")]
 fn probe_world() -> World {
     let mut world = World::new();
+    begin_for_probe(&mut world);
+    world
+}
+
+/// Puts a session into `world` that [`uninstall`] can take down.
+#[cfg(feature = "probes")]
+pub(crate) fn begin_for_probe(world: &mut World) {
     world.insert_resource(Flow::default());
     world.insert_resource(SessionGen(0));
     world.insert_resource(console::Hold(true));
     world.insert_resource(console::States::default());
     world.insert_resource(crate::scene::Headless(true));
-    crate::scene::set_primary_scene_world(&mut world, Box::default());
-    world
+    crate::scene::set_primary_scene_world(world, Box::default());
 }
 
 /// The profiles that each game plays after a session without a profile, once

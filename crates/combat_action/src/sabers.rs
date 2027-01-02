@@ -38,6 +38,7 @@ use sim_world::input::buttons;
 use sim_world::math::{self, Vec3, scale};
 use sim_world::motion::{self, Anim, AnimTable, MotionState};
 use sim_world::muzzle as mind;
+use sim_world::object::{Adjustments, UNADJUSTED};
 use sim_world::saber::blades::{self, Slot, Sweep};
 use sim_world::saber::lock::Lock;
 use sim_world::saber::parries_held;
@@ -377,12 +378,13 @@ pub(crate) fn sabers(
     };
     step.pose();
     step.placed = step.place(&near);
-    step.bodies = Some(Targets::of(
+    let bodies = Targets::of(
         step.level.friendly_fire,
         step.men
             .iter()
             .map(|man| (man.id, &man.ps, man.bulk.as_ref(), man.f.alive(), man.party)),
-    ));
+    );
+    step.bodies = Some(bodies.with_rivals(step.adjusted()));
     step.swings(authority);
     if authority {
         if step.rules.block_points() {
@@ -410,6 +412,11 @@ pub(crate) fn sabers(
 impl Step<'_> {
     fn find(&self, id: SimId) -> Option<usize> {
         self.men.binary_search_by_key(&id, |man| man.id).ok()
+    }
+
+    /// What scripts, boardings and mods changed of who fights whom.
+    fn adjusted(&self) -> &Adjustments {
+        self.standing.map_or(&UNADJUSTED, Standing::adjusted)
     }
 
     /// Whether `a` and `b` may fight blade to blade and blade to body: not
@@ -872,7 +879,7 @@ impl Step<'_> {
         }
         // Skip plot/immortal/shielded/vitality/Force-Protected/DR targets so
         // early delivery never triggers on a blow that won't actually kill.
-        if def.sheet.flags & (flags::PLOT | flags::MIN_ONE_HP | flags::IMMORTAL) != 0
+        if def.sheet.flags & flags::KEPT != 0
             || def.f.pack.shield.is_some()
             || def.f.pack.vitality > 0
             || def.f.force.protect_until > self.now
@@ -979,7 +986,10 @@ impl Step<'_> {
     fn targets(&self, a: usize, reach: f32) -> Vec<Body> {
         let me = &self.men[a];
         let view = self.view(a);
-        let rewound = view.map(|tick| self.history.targets_at(tick, self.level.friendly_fire));
+        let rewound = view.map(|tick| {
+            let then = self.history.targets_at(tick, self.level.friendly_fire);
+            then.with_rivals(self.adjusted())
+        });
         let Some(bodies) = rewound.as_ref().or(self.bodies.as_ref()) else {
             return Vec::new();
         };
@@ -1945,7 +1955,7 @@ impl Step<'_> {
         // staggers nor floors them.
         if !self.foes(a, d)
             || self.men[d].ps.flags & motion::motion_flags::KNOCKBACK_HOLD != 0
-            || self.men[d].f.grapple.is_some()
+            || self.men[d].f.is_held()
         {
             return;
         }

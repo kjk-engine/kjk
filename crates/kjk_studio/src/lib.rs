@@ -23,10 +23,12 @@ mod conversations;
 mod details;
 mod distance;
 mod elsewhere;
+mod engine;
 mod far_haze;
 mod file;
 mod game_levels;
 mod gizmos;
+mod hearing;
 mod items;
 mod ja_rooms;
 mod keys;
@@ -35,8 +37,8 @@ mod lighting;
 mod links;
 mod listen;
 mod look_tables;
-mod memory;
 mod markers;
+mod memory;
 mod nav_links;
 mod new_mod;
 mod outliner;
@@ -59,6 +61,7 @@ mod test_play;
 mod theme;
 mod thumbs;
 mod ui;
+mod vehicle;
 mod viewport;
 mod watch;
 mod workspace;
@@ -92,14 +95,15 @@ const STUDIO_WINDOW: &str = "kjk Studio";
 #[derive(Parser)]
 #[command(name = "kjk-studio")]
 struct Cli {
-    /// `k1`, `tsl`, `ja`, or `import` (to convert an old `kjk-editor` 0.20.x
-    /// project or `override/kjk-*` export into a mod folder). The folder of a
-    /// mod alone opens that mod. Omit to open the project and level picker.
+    /// `k1`, `tsl`, `ja`, `vehicle` (the vehicle editor), or `import` (to convert
+    /// an old `kjk-editor` 0.20.x project or `override/kjk-*` export into a mod
+    /// folder). The folder of a mod alone opens that mod. Omit to open the
+    /// project and level picker.
     #[arg(value_name = "GAME|FOLDER")]
     game: Option<String>,
     /// Module name (e.g. `ebo_m12aa`, or `course` for the install-free proving
     /// ground); for `ja`, a level such as `t1_sour`; for `import`, the source
-    /// folder path.
+    /// folder path; for `vehicle`, the folder of the mod.
     module: Option<String>,
     /// Project id or mod folder path (defaults to `studio/projects/<module>/`,
     /// created if missing).
@@ -144,7 +148,8 @@ struct Cli {
     /// `.tpc`/`.tga`/`.txi`, `models/*.toml`, `.2da`).
     #[arg(long)]
     watch: bool,
-    /// Loose mod folder(s) to mount ephemerally in `kjk-studio character` mode.
+    /// Loose mod folder(s) to mount ephemerally in `kjk-studio character` mode. The
+    /// vehicle editor uses the records and the models of these mods too.
     #[arg(long = "mod", value_name = "DIR")]
     mod_folders: Vec<PathBuf>,
     /// Profile `.toml` to mount in `kjk-studio character` mode.
@@ -291,12 +296,29 @@ pub use kjk_game::BuildStamp;
 /// stamps itself, because only its build sees every crate it is built from,
 /// the rendering systems among them.
 pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
+    run_with(stamp, systems, &[])
+}
+
+/// The same for the program of a project. `parts` are its crates that take part in the
+/// simulation, so Studio knows their handling models, records and generators
+/// (`docs/modding-sdk/native/README.md`).
+pub fn run_with(
+    stamp: BuildStamp,
+    systems: &'static [kjk_game::systems::SystemCrate],
+    parts: &[sim::Register],
+) -> ExitCode {
+    if let Err(why) = engine::begin_with(parts) {
+        eprintln!("this program cannot start: {why}");
+        return ExitCode::from(2);
+    }
     // The game reads the program's stamp for crash reports and run
     // manifests (`crates/studio/build.rs`).
     kjk_game::set_build_stamp(stamp);
     // The rendering systems and what rendering builds from an area while
     // it loads, before Studio loads its first.
     runtime::install(systems);
+    // The vehicles and the star systems of the areas that Studio opens.
+    kjk_game::installs::set_engine(engine::engine().clone());
     // Register the built-in stage plugins so sim worlds build without an unset plugin error.
     sim::set_default_stage_plugins(combat_builtin::stage_plugins());
     #[cfg(all(windows, not(debug_assertions)))]
@@ -310,6 +332,15 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
         .is_some_and(|g| g.eq_ignore_ascii_case("character"))
     {
         return run_character(&cli);
+    }
+
+    // `kjk-studio vehicle <mod folder>`, the vehicle editor.
+    if cli
+        .game
+        .as_deref()
+        .is_some_and(|g| g.eq_ignore_ascii_case("vehicle"))
+    {
+        return run_vehicle(&cli);
     }
 
     // `kjk-studio import <folder> [--out <dest>] [--id <mod-id>]` (decision D10).
@@ -422,8 +453,7 @@ pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]
     };
     // The player opened a mod from the launcher or from its folder, and sees
     // no terminal.
-    let opened =
-        (module.is_none() && !headless && cli.shot.is_none()).then(|| PathBuf::from(game));
+    let opened = (module.is_none() && !headless && cli.shot.is_none()).then(|| PathBuf::from(game));
     let setup = match setup {
         Ok(setup) => setup,
         Err(error) => {
@@ -535,6 +565,49 @@ fn parse_at_arg(raw: &str) -> Result<([f32; 3], f32), String> {
         [x, y, z, yaw] => Ok(([*x, *y, *z], *yaw)),
         _ => Err(format!("--at {raw:?}: expected X,Y,Z or X,Y,Z,YAW")),
     }
+}
+
+/// The vehicle editor with the mod in the folder that the command line names.
+fn run_vehicle(cli: &Cli) -> ExitCode {
+    let Some(folder) = cli.module.as_deref() else {
+        eprintln!("kjk-studio vehicle: name the folder of a mod");
+        return ExitCode::from(2);
+    };
+    let script = cli.cmds.clone().unwrap_or_else(String::new);
+    let commands = match console::parse_with_edits(&script) {
+        Ok(commands) => commands,
+        Err(error) => {
+            eprintln!("--cmds: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let folder = std::path::Path::new(folder);
+    let workshop = match vehicle::Workshop::open(folder, cli.mod_folders.clone()) {
+        Ok(workshop) => workshop,
+        Err(says) => {
+            eprintln!("kjk-studio vehicle: {says}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let headless = cli.headless;
+    run_game(runtime::RunOptions {
+        commands,
+        script,
+        headless,
+        size: cli.size.unwrap_or(kjk_game::scene::HEADLESS_SIZE),
+        games: Box::new(|| serde_json::Value::Null),
+        scene: runtime::Scene::Loaded(Box::default()),
+        plugins: Some(Box::new(move |app| {
+            vehicle::install(app, workshop, headless);
+        })),
+        asks_before_closing: true,
+        sound: false,
+        tool_window: Some(NAME),
+        profile: None,
+        active_profiles: Vec::new(),
+        bake: None,
+        combat_modes: sim::CombatModeRegistry::new(),
+    })
 }
 
 fn run_character(cli: &Cli) -> ExitCode {
@@ -1193,6 +1266,7 @@ fn setup_proving_ground(
             install_modules: std::sync::Arc::from([]),
             power_shapes: std::sync::Arc::from([]),
             saber_styles: std::sync::Arc::from([]),
+            mod_names: Default::default(),
             provider: None,
             mounted_providers: Vec::new(),
         },
@@ -1370,10 +1444,11 @@ fn gather(
     let scripts = sorted(ResType::NCS);
     let catalog = script_view::catalog(&resolver);
     let talk = resolver.talk.get();
-    let notes = resolver
+    let mut notes = resolver
         .read("nwscript", ResType::NSS)
         .map(|bytes| bytes.into_iter().map(char::from).collect::<String>())
         .map_or_else(BTreeMap::new, |text| script_ncs::catalog::notes(&text));
+    notes.extend(script_ncs::catalog::notes(script_ncs::kjk::SOURCE));
     let items = sorted(ResType::UTI);
     let waypoints = sorted(ResType::UTW);
     let doors = sorted(ResType::UTD);
@@ -1504,7 +1579,7 @@ fn has_tools(program: &Path) -> bool {
 /// Atomically writes `bytes` to `path` via a temporary `.new` sibling file
 /// (finding 75).
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|err| format!("creating {}: {err}", parent.display()))?;
     }

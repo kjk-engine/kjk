@@ -14,15 +14,15 @@ use script_ncs::vm::ObjectId;
 use sim::motion::{Anim, MotionState};
 use sim::{EntityState, Instances, Kind, SimId, Snapshot};
 
-use crate::cast::{LinePair, edit, entity, line_pair, turn_under};
+use crate::cast::{LinePair, edit, entity, line_pair, on_stunts, turn_under};
 use crate::transforms::Transforms;
 
 /// Who looks at whom in the conversations under way (S7), whether or not
 /// one holds the world (a body S2 turns short of its listener leaves the
 /// rest to its head), and how far the looker's head turns (degrees, its
 /// `head_arc_h`; a player's by its persona's appearance): each line's pair
-/// (`line_pair`) at each other, but in an animated cut or a staged
-/// conversation (its bodies on their stunt clips) and a body on the
+/// (`line_pair`) at each other, but in an animated cut, a body that the
+/// shown line poses on a stunt clip (`on_stunts`) and a body on the
 /// head-follow lock list. A head of no arc does not turn [verify]. None
 /// with no conversation under way (free play).
 pub(crate) fn looks(snapshot: &Snapshot, level: &sim::Level) -> Vec<(SimId, SimId, f32)> {
@@ -45,17 +45,15 @@ pub(crate) fn looks(snapshot: &Snapshot, level: &sim::Level) -> Vec<(SimId, SimI
     };
     let mut looks = Vec::new();
     for talk in &snapshot.talk.conversations {
-        let staged = scripts
-            .dialogue(&talk.dialog)
-            .is_none_or(|dlg| dlg.animated_cut || dlg.staged());
-        if staged {
+        if (snapshot.talk.dialogue(talk, level)).is_none_or(|dlg| dlg.animated_cut) {
             continue;
         }
+        let stunts = on_stunts(snapshot, level, &objects, talk);
         let LinePair {
             speaker, listener, ..
         } = line_pair(snapshot, talk);
         for (who, other) in [(speaker, listener), (listener, speaker)] {
-            if who == other || talk.lock_head.contains(&ObjectId(who.0)) {
+            if who == other || stunts.contains(&who) || talk.lock_head.contains(&ObjectId(who.0)) {
                 continue;
             }
             if let Some(arc) = arc(who).filter(|arc| *arc > 0.0) {
@@ -210,13 +208,15 @@ pub(crate) fn players(
         .collect()
 }
 
-/// Whether `entity` is hostile to the player's party by current module
-/// faction standings.
-pub(crate) fn hostile_to_party(
+/// Whether `entity` is hostile to the player's character `who` by current module
+/// faction standings and by the factions of mods. `None` stands for the player's party in
+/// general.
+pub fn hostile_to_party(
     snapshot: &Snapshot,
     level: &sim::Level,
     objects: &Instances,
     entity: &EntityState,
+    who: Option<SimId>,
 ) -> bool {
     let Some(fighter) = entity.fighter.as_ref() else {
         return false;
@@ -228,14 +228,14 @@ pub(crate) fn hostile_to_party(
     }) else {
         return false;
     };
-    let standing = level.module().map(|module| snapshot.standings(module));
+    let standing = snapshot.standings_in(level);
     let npc = sim::module::Side {
         id: entity.id.0,
         faction: fighter.faction.unwrap_or(sheet.faction),
-        party: false,
+        party: sim::party_member(entity),
     };
     let party = sim::module::Side {
-        id: u32::MAX,
+        id: who.map_or(u32::MAX, |who| who.0),
         faction: 0,
         party: true,
     };

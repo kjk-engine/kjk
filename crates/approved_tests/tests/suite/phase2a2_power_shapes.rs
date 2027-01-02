@@ -44,7 +44,11 @@ fn passes(group: &str, checks: &sim::probe::Checks, count: usize) {
 #[test]
 fn power_shapes_on_the_proving_ground() {
     approved_tests::init_stage_plugins();
-    passes("power shapes", &sim::force_probes::shapes::probes(), 4);
+    passes(
+        "power shapes",
+        &sim_probes::force_probes::shapes::probes(),
+        4,
+    );
 }
 
 /// A push in the script of a cast (`EffectForcePushed`) moves its target

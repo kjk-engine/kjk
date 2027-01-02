@@ -96,12 +96,26 @@ const LEAF: usize = 4;
 /// clip epsilon.
 pub const TRIANGLE_DEPTH: f32 = 0.01;
 
+/// The furthest a corner of a level's triangle can be from the origin along
+/// any axis, in metres. The furthest corner in either KOTOR game is 10 km
+/// out. A corner further than this comes from a damaged file. Its triangle
+/// would cross the whole area, and past about 1e20 its planes overflow and
+/// the slab is solid everywhere.
+const FURTHEST: f32 = 100_000.0;
+
+/// Whether `corner` can be a corner of a level's triangle: every coordinate
+/// is a number and none is further out than [`FURTHEST`].
+pub fn plausible(corner: [f32; 3]) -> bool {
+    corner.iter().all(|c| c.abs() <= FURTHEST)
+}
+
 /// Collects brushes, then builds the tree.
 #[derive(Debug, Clone, Default)]
 pub struct LevelBuilder {
     brushes: Vec<Brush>,
     planes: Vec<Plane>,
-    /// Inputs that make no brush (degenerate triangles).
+    /// Inputs that make no brush (triangles with no area, or with a corner
+    /// that is not [`plausible`]).
     pub refused: usize,
 }
 
@@ -147,11 +161,16 @@ impl LevelBuilder {
     /// behind its face (the side its corners turn anticlockwise from). The
     /// brush clip needs a solid to have an inside: through a flat one, a
     /// trace's way in and way out fall on the same fraction and it passes.
-    /// False (and counted in `refused`) when it has no area.
+    /// False (and counted in `refused`) when it has no area or a corner is
+    /// not [`plausible`].
     pub fn triangle(&mut self, corners: [[f32; 3]; 3], tag: Tag) -> bool {
         let [a, b, c] = corners;
-        let Some(normal) = brush::normalize(brush::cross(brush::sub(b, a), brush::sub(c, a)))
-        else {
+        let normal = corners
+            .into_iter()
+            .all(plausible)
+            .then(|| brush::normalize(brush::cross(brush::sub(b, a), brush::sub(c, a))))
+            .flatten();
+        let Some(normal) = normal else {
             self.refused += 1;
             return false;
         };

@@ -66,7 +66,7 @@ use crate::snapshot::{ObjectState, SimId, lock, look};
 /// rest keeps: the object's `HP` and `Hardness` from its template, the
 /// weapon's damage through the pipeline.
 #[cfg(feature = "probes")]
-pub(crate) const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
+pub const BASH_TIMES: i32 = rules::interaction::bashing::TIMES;
 
 pub(crate) use sim_world::attackable;
 pub(super) use sim_world::{Bash, Battering, PLACEABLE_BODY, Struck, placeable_bodies};
@@ -79,7 +79,7 @@ pub(super) struct Regard<'a>(sim_world::Regard<'a>);
 impl<'a> Regard<'a> {
     pub(super) fn of(level: &'a super::Level, state: &'a crate::script::State) -> Regard<'a> {
         Regard(sim_world::Regard::of(
-            level.module.as_deref().map(|module| &module.repute),
+            level.repute(),
             &state.reputation,
             &state.factions,
         ))
@@ -458,8 +458,3 @@ fn swing(delivery: Delivery) -> Anim {
         Delivery::Baton | Delivery::Melee | Delivery::Saber(_) => Anim::BOTH_A1_T__B_,
     }
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;

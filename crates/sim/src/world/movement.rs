@@ -1,6 +1,8 @@
 //! The step's moves: players held in conversations, then every actor
 //! moved (`move_actors`).
 
+use sim_world::craft::{Attached, CellPhysics, CraftBody, Helm};
+
 use super::*;
 use crate::walk::WalkerExt as _;
 
@@ -9,15 +11,21 @@ use crate::walk::WalkerExt as _;
 /// yaw held where the body faces (a line's start turns it, S2).
 ///
 /// A seat's body is held in the conversation it stands in (`Told::holding`,
-/// R1), else, while a party conversation is up (`Told::party`), in that
-/// one: every seat's body then. A body watching a pazaak match (`Tabled`,
-/// R9a) is held so too, turned to the table's player, the match paused or
+/// R1), else, while a conversation is up that stops every player in the place
+/// (`Told::stopping`), in that one: every seat's body then. A body watching
+/// a pazaak match (`Tabled`, R9a) is held so too, turned to the table's
+/// player, the match paused or
 /// not: its table stays up with Leave (R39), and a fight that reaches it
 /// ends its watching. A watching seat has no body, and keeps its command.
+///
+/// The pilot of a ship or a plane who talks lets go of the controls, and the
+/// throttle stays where it was. The craft flies on under its flight assist. One
+/// that follows an order goes on with the order.
 pub(super) fn hold_talkers(
-    (talking, tabled): (Res<Talking>, Res<Tabled>),
+    (talking, tabled, level): (Res<Talking>, Res<Tabled>, Res<Static>),
     (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
-    avatars: Query<(&Id, &Avatar, &Player)>,
+    avatars: Query<(&Id, &Avatar, &Player, Option<&Attached>)>,
+    crafts: Query<(&Id, &CraftBody), Without<Helm>>,
     others: Query<(&Id, Option<&Player>, Option<&Placed>)>,
     scripts: Res<scripts::Scripts>,
 ) {
@@ -26,8 +34,12 @@ pub(super) fn hold_talkers(
         return;
     }
     let lent = lent(&scripts.state.party);
-    let party = talking.0.party();
-    for (id, avatar, player) in &avatars {
+    let seats = scene::seat_bodies(
+        avatars.iter().map(|(id, avatar, ..)| (avatar.0, id.0)),
+        lent,
+    );
+    let stopping = talking.0.stopping(&seats);
+    for (id, avatar, player, on) in &avatars {
         let acting = acting_body(avatar.0, id.0, lent);
         // A conversation with the companion it moves holds it too.
         let id = &match lent.filter(|_| avatar.0 == LEADER_SEAT) {
@@ -46,7 +58,7 @@ pub(super) fn hold_talkers(
             .0
             .iter()
             .find(|table| table.watchers.contains(&acting.0));
-        let faced = match (own.or(party), table) {
+        let faced = match (own.or(stopping), table) {
             (Some(_), _) => None,
             (None, Some(table)) => Some(table.player),
             (None, None) => continue,
@@ -69,8 +81,13 @@ pub(super) fn hold_talkers(
             });
         let mut angles = command.angles;
         angles[1] = mind::looking(&player.0, 0.0, yaw).angles[1];
+        let flown = on.filter(|on| on.slot.seat().is_some()).and_then(|on| {
+            let (_, craft) = crafts.iter().find(|(id, _)| id.0 == on.parent)?;
+            (level.0.vehicles().flies(craft)).then_some(craft.control.translate[0])
+        });
         let held = Command {
             angles,
+            forward: flown.unwrap_or(0),
             reply: command.reply,
             weapon: command.weapon,
             force: command.force,
@@ -100,7 +117,7 @@ const RESTRICTED_BUTTONS: u16 = buttons::ATTACK
 
 /// "You cannot equip or use any items while wearing an enviro-suit.": both
 /// games' line for an action the player restrict mode refuses.
-pub(crate) const SUITED: u32 = 42346;
+pub const SUITED: u32 = 42346;
 
 /// The player restrict mode: what the games' envirosuit and space suit
 /// sections set on entering (K1's Manaan sea floor and Leviathan space walk,
@@ -133,14 +150,24 @@ pub(super) fn restrict_seats(
     ),
     (mut inputs, mut seat_inputs): (ResMut<Inputs>, ResMut<sim_world::SeatInputs>),
     avatars: Query<&Avatar>,
+    riders: Query<(&Id, Option<&Avatar>, &Attached)>,
 ) {
+    let lent = lent(&scripts.state.party);
+    let in_vehicles: Vec<Seat> = (riders.iter())
+        .filter(|(.., on)| on.slot.seat().is_some())
+        .filter_map(|(id, avatar, _)| keyed_by(avatar.map(|avatar| avatar.0), id.0, lent))
+        .collect();
     // Strip buttons, holds, Force choice, roll and vertical axis replaced by
     // any active sim mode or ground-nav locomotion once at the top of the
     // step. A seat flying a remote droid steers the droid instead, so its
-    // commands pass untouched.
-    let strip_seats: Vec<Seat> = inputs
-        .0
-        .iter()
+    // commands pass untouched. The commands of a player in a vehicle steer the
+    // vehicle and fire its guns, and `craft_stages::vehicle_controls` strips what
+    // is left for the character. A player who presses the use key can be on foot
+    // later in this tick, so that command is stripped here.
+    let strip_seats: Vec<Seat> = (inputs.0.iter())
+        .filter(|(seat, command)| {
+            command.buttons & buttons::USE != 0 || !in_vehicles.contains(seat)
+        })
         .map(|(seat, _)| seat)
         .filter(|seat| !remotes.0.iter().any(|remote| remote.seat == *seat))
         .collect();
@@ -338,6 +365,21 @@ pub(super) fn ready_grenades(
     }
 }
 
+/// What pulls at `body` in a cell with `physics` besides the gravity of the rulebook, in units
+/// per second squared.
+fn pull_on(
+    physics: &CellPhysics,
+    body: &motion::MotionState,
+    book: &rules::RuleBook,
+) -> math::Vec3 {
+    let place = body.origin.map(|part| f64::from(part) * f64::from(UNIT));
+    let moving = (place, scale(body.velocity, UNIT));
+    let full = book.movement.air.gravity * UNIT;
+    let most = book.space.insides.most_push_m_s2;
+    let pull = physics.pull_on_people(moving, full, most);
+    pull.map_or([0.0; 3], |pull| scale(pull, 1.0 / UNIT))
+}
+
 /// Characters in order, each moved by its command through move_body: players
 /// in seat order, then creatures in id order (`command_for`). Doors stand as
 /// their states have them, and every living character is a body others
@@ -361,7 +403,12 @@ pub(super) fn ready_grenades(
 /// of what re-stepping costs (the authority moves everyone).
 #[allow(clippy::type_complexity)]
 pub(super) fn move_actors(
-    (module, clock): (Res<Module>, Res<Clock>),
+    (module, clock, physics, slow): (
+        Res<Module>,
+        Res<Clock>,
+        Res<CellPhysics>,
+        Res<super::paces::Slow>,
+    ),
     (inputs, grenade_keys, hooks, saber_move_hooks, mut mod_components, modes): (
         Res<Inputs>,
         Res<GrenadeHolsterKeys>,
@@ -401,18 +448,24 @@ pub(super) fn move_actors(
         Res<super::Rules>,
         Res<super::RuleBookRes>,
     ),
-    (objects, made): (
+    (objects, made, crafts): (
         Query<&Object>,
         Query<(&Id, &Object, &Placed), Without<Player>>,
+        Query<(&Id, &sim_world::craft::CraftBody)>,
     ),
-    mut actors: Query<(
-        &Id,
-        Option<&Avatar>,
-        Option<&Object>,
-        Option<&PlayerSheet>,
-        &mut Player,
-        &mut Fighting,
-    )>,
+    // Who sits in a vehicle does not walk, and nobody bumps into them. The
+    // vehicle takes them along (`craft_stages::attach`).
+    mut actors: Query<
+        (
+            &Id,
+            Option<&Avatar>,
+            Option<&Object>,
+            Option<&PlayerSheet>,
+            &mut Player,
+            &mut Fighting,
+        ),
+        Without<sim_world::craft::Attached>,
+    >,
 ) {
     let rulebook: &rules::RuleBook = &rulebook.0;
     let states = door_states(&level.0, &objects);
@@ -450,6 +503,14 @@ pub(super) fn move_actors(
         .iter()
         .flat_map(|(id, object, at)| made_bodies(id.0, object, at.0, placed, rulebook))
         .collect();
+    // A battle in space can have hundreds of crafts and nobody on foot.
+    if !actors.is_empty() {
+        props.extend(super::craft_stages::hull_bodies(
+            level.0.vehicles(),
+            crafts.iter(),
+        ));
+    }
+    let ridden = super::craft_mounts::ridden(level.0.vehicles(), crafts.iter());
     props.sort_by_key(|body| body.entity);
     // Where each one stands, for a body inside its footprint (made on top
     // of it: Calo Nord's rubble falls where he surrenders), whose edge
@@ -477,7 +538,18 @@ pub(super) fn move_actors(
                 continue;
             }
             let mine = body_with(id.0, &player.0, None, rulebook);
-            let inside = clear_of(&met_as(&mine, false), &everyone);
+            let mut inside = clear_of(&met_as(&mine, false), &everyone);
+            // A vehicle that ran somebody over still touches them, and it does not stop
+            // their way out from under it.
+            let is_on = |body: &Body| {
+                (crafts.iter()).any(|(craft, _)| craft.0.0 | BODY == body.entity)
+                    && (0..3).all(|axis| {
+                        body.min[axis] < mine.max[axis] && mine.min[axis] < body.max[axis]
+                    })
+            };
+            if !crafts.is_empty() && inside.bodies.iter().any(is_on) {
+                inside.bodies.to_mut().retain(|body| !is_on(body));
+            }
             level.0.with(states.as_deref(), |world| {
                 let masked = motion::walker_world_with_rules(
                     world,
@@ -595,11 +667,8 @@ pub(super) fn move_actors(
         .collect();
     sides.sort_by_key(|(id, _)| *id);
     let duels = level.0.friendly_fire != FriendlyFire::Off;
-    let walkers_push = level.0.module().is_none_or(|module| pushes_aside(module));
-    let standing = level
-        .0
-        .module()
-        .map(|module| module.repute.with(&scripts.state.reputation));
+    let walkers_push = (level.0.script_module()).is_none_or(|module| pushes_aside(module));
+    let standing = level.0.standing(&scripts.state.reputation);
     let side = |who: SimId| {
         sides
             .binary_search_by_key(&who, |(id, _)| *id)
@@ -656,18 +725,23 @@ pub(super) fn move_actors(
     };
     bumped.0.clear();
     let stage_plugins = level.0.stage_plugins();
-    let action_motion = stage_plugins
-        .iter()
-        .find_map(|plugin| plugin.action_motion());
+    let action_motion =
+        sim_world::combat_stages(&stage_plugins).find_map(|plugin| plugin.action_motion());
     let _ = &mut move_meter;
     for (id, avatar, object, sheet, player, fighting) in actors.iter_mut() {
         let (id, avatar, object, sheet) = (*id, *avatar, *object, *sheet);
+        let Some(clock) = slow.clock(id.0, &clock) else {
+            continue;
+        };
         let placed_object = object;
+        let ridden = super::craft_mounts::ridden_as(&ridden, id.0);
         if predicting && avatar.is_none() {
-            let near = players.iter().any(|at| {
-                let d = math::sub(*at, player.0.origin);
-                d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= PREDICT_NEAR * PREDICT_NEAR
-            });
+            // Who rides it is not among the players on foot.
+            let near = ridden.is_some()
+                || players.iter().any(|at| {
+                    let d = math::sub(*at, player.0.origin);
+                    d[0] * d[0] + d[1] * d[1] + d[2] * d[2] <= PREDICT_NEAR * PREDICT_NEAR
+                });
             if !fighting.0.alive() || !near {
                 continue;
             }
@@ -704,6 +778,11 @@ pub(super) fn move_actors(
             .map(|_| Avatar(LEADER_SEAT));
         let keyed = keyed_by(avatar.map(|avatar| avatar.0), id.0, lent);
         let plays = keyed.is_some();
+        // A creature that a player rides goes where the player steers it, and
+        // not where its mind or a script wants.
+        if ridden.is_some() {
+            super::craft_mounts::reins(&mut fighting.0);
+        }
         let seat = keyed.filter(|_| !scripted).map(Avatar);
         let seat = seat.as_ref();
         // A script's lit saber is one act: `SetOverrideLightsaberState`
@@ -852,7 +931,21 @@ pub(super) fn move_actors(
                 .and_then(|avatar| crate::persona::of(&personas.0, avatar.0))
                 .map(|persona| persona.appearance)
         });
+        // The effects are in the speed of a ridden creature already, and the step applies them
+        // again.
+        let ridden_rate = ridden.map(|ridden| {
+            let times = super::ground_nav::kotor_speed_multiplier(
+                &fighting.0,
+                &player.0,
+                clock.time_ms,
+                rulebook,
+            );
+            ridden.speed.abs() / math::fmax(times, f32::MIN_POSITIVE)
+        });
         let rates = || {
+            if let Some(rate) = ridden_rate {
+                return Some((rate, rate));
+            }
             if disguise.is_some() {
                 return disguise;
             }
@@ -893,7 +986,7 @@ pub(super) fn move_actors(
             && fighting.0.alive()
             && !fighting.0.force.stunned(clock.time_ms)
             && !fighting.0.saber.floored()
-            && fighting.0.grapple.is_none()
+            && !fighting.0.is_held()
             && ps.flags & motion::motion_flags::KNOCKBACK_HOLD == 0
             && !force_leaps.0.contains_key(&id.0.0)
             && ps.ground.is_some()
@@ -974,7 +1067,7 @@ pub(super) fn move_actors(
             && (!fighting.0.alive()
                 || fighting.0.force.stunned(clock.time_ms)
                 || fighting.0.saber.floored()
-                || fighting.0.grapple.is_some())
+                || fighting.0.is_held())
         {
             link_crossings.0.remove(&id.0.0);
             if let Some(walker) = fighting.0.mind.walker.as_mut() {
@@ -1021,7 +1114,11 @@ pub(super) fn move_actors(
             let fighter = &fighting.0;
             let now = clock.time_ms;
             let creature = !plays;
-            let command = command_for(&inputs.0, seat, &player.0, fighter, now);
+            let able = fighter.alive() && !fighter.force.stunned(now);
+            let command = match ridden.filter(|_| able) {
+                Some(ridden) => ridden.command(&player.0, rulebook),
+                None => command_for(&inputs.0, seat, &player.0, fighter, now),
+            };
             // The aim step reads the body's own sheet (`sheet_of`: a player's,
             // or the one a creature's equipment changed), and only for a body
             // a seat plays, since a creature never aims.
@@ -1075,6 +1172,13 @@ pub(super) fn move_actors(
         let party = in_party(avatar, &fighting.0);
         player.0.flags &= !motion::motion_flags::PACED;
         fighting.0.last_command = command;
+        if ridden.is_some() {
+            // The creature does not go on when nobody rides it any more.
+            fighting.0.last_command = Command {
+                angles: command.angles,
+                ..Command::default()
+            };
+        }
         let own = id.0.0 | BODY;
         // The party is solid to itself, as KOTOR's is (issue 280). With
         // friendly fire off, a party member that a conversation holds
@@ -1257,7 +1361,7 @@ pub(super) fn move_actors(
         // held.
         if let Some(throw) = kit.throw
             && command.buttons & (buttons::FORCE_POWER | buttons::ALT_ATTACK) != 0
-            && let Some(module) = level.0.module()
+            && let Some(module) = level.0.script_module()
         {
             let barred = module.power_barred(throw.row, actor_sheet.gear.force_items);
             let caster = crate::combat::effects::sheet_now_with_rules(
@@ -1507,6 +1611,54 @@ pub(super) fn move_actors(
                 pass_through: false,
             })
         });
+        // A body off the ground (one stuck in the level never finds it), or
+        // carried last step, may be stuck in geometry that KOTOR's walker
+        // never meets (`step_stuck_actor`).
+        let walked_out = stepped
+            .is_none()
+            .then(|| {
+                let may_be_stuck = player.0.ground.is_none()
+                    || player.0.flags & motion::motion_flags::CARRIED != 0;
+                if !may_be_stuck
+                    || floorless
+                    || active_link.is_some()
+                    || ground_nav_arc.is_some()
+                    || force_leaps.0.contains_key(&id.0.0)
+                    || !arms.fighter.alive()
+                    || level.0.nav().is_none()
+                {
+                    return None;
+                }
+                let no_way = level.0.with(states.as_deref(), |world| {
+                    let nav = level.0.nav().map(|nav| &**nav);
+                    tucked(world, nav, player.0.origin, player.0.maxs_z)
+                        && motion::stuck(&player.0, world, &level.0.anims, rulebook)
+                });
+                if !no_way {
+                    return None;
+                }
+                let held = arms.fighter.force.stunned(clock.time_ms)
+                    || arms.fighter.saber.floored()
+                    || arms.fighter.is_held();
+                let command = if held { Command::default() } else { command };
+                let doors = |index: u32| object_state(index);
+                Some(super::ground_nav::step_stuck_actor(
+                    &level.0,
+                    &player.0,
+                    arms.fighter,
+                    &command,
+                    rates(),
+                    (clock.msec, clock.time_ms),
+                    &walk::Walled {
+                        doors: &doors,
+                        walled: &made_faces.0,
+                    },
+                    rulebook,
+                ))
+            })
+            .flatten();
+        let stuck = walked_out.is_some();
+        let stepped = stepped.or(walked_out);
         // Finding 17: because `active_link.is_some()` forces `kotor = None`
         // above, gating on `kotor.is_none() && stepped.is_none()` keeps
         // scripted movers crossing a link in `JaDefault` at their true
@@ -1560,6 +1712,11 @@ pub(super) fn move_actors(
                     walker.give_up_unable(&command, speed);
                 }
             }
+            if let Some(ridden) = ridden {
+                let speed = ridden.speed.abs();
+                paced_base = Some(walk::paced(&command, &player.0, speed, 0.0));
+                player.0.flags |= motion::motion_flags::PACED;
+            }
         }
         // One KOTOR's walker moved last step and no longer walking stops
         // dead, as KOTOR's bodies carry no momentum.
@@ -1582,8 +1739,9 @@ pub(super) fn move_actors(
         // A Force Leap, a walker's step and a mod's nav move turn the body
         // only. The step below may turn the heading with the body (`face`),
         // so the heading's offset is put back after it. A body that a mod
-        // moves takes its player's own look as well, not its mind's.
-        let heading = (modes.ground_nav() && plays).then(|| {
+        // moves takes its player's own look as well, not its mind's. A
+        // stuck body that walks out keeps its player's heading too.
+        let heading = ((modes.ground_nav() || stuck) && plays).then(|| {
             let look = keyed
                 .and_then(|seat| inputs.0.get(seat))
                 .map(|command| command.angles);
@@ -1684,7 +1842,7 @@ pub(super) fn move_actors(
             // turning and zero JA shooter physics (jump/roll/wallrun/air-drift).
             let immobilized = arms.fighter.force.stunned(clock.time_ms)
                 || arms.fighter.saber.floored()
-                || arms.fighter.grapple.is_some();
+                || arms.fighter.is_held();
             let mut nav_cmd = command;
             if immobilized {
                 nav_cmd.forward = 0;
@@ -1766,6 +1924,7 @@ pub(super) fn move_actors(
             // so without this a seat that stops would turn to face the
             // camera's heading on its first idle tick.
             let kept_yaw = (modes.ground_nav() && seat.is_some()).then_some(player.0.view[1]);
+            let pull = pull_on(&physics, &player.0, rulebook);
             let touches = level.0.with(states.as_deref(), |world| {
                 // A body walking a planned route passes through placeables'
                 // drawn shapes and is stopped by the walls round their
@@ -1804,6 +1963,7 @@ pub(super) fn move_actors(
                     &level.0.anims,
                     Some(&mut arms),
                     rulebook,
+                    pull,
                 )
             });
             if let Some(yaw) = kept_yaw {
@@ -1973,8 +2133,12 @@ pub(super) fn move_actors(
         // A body its walk carries on plays its walk or run: KOTOR's movement
         // replaces what a script or a line played on it, as reone's creature
         // takes its move clip and plays no other while it moves. A death's
-        // clip and a scene's blow play on.
+        // clip and a scene's blow play on. A body that only slides to a stop,
+        // or that something pushes, does not walk: Darth Malak kneels while
+        // his last run still carries him on.
+        let walks = routed || command.forward != 0 || command.right != 0;
         if fighting.0.alive()
+            && walks
             && math::flat_distance(before, player.0.origin) > WALKED
             && fighting.0.acting.is_some_and(|acting| {
                 acting.playing(clock.time_ms)
@@ -2280,7 +2444,7 @@ pub(super) fn move_actors(
 /// The bodies a move meets (`clear_of`): those given less the living ones
 /// the mover already stands inside, and those ones' centres (units, seen
 /// from above) with their entities.
-pub(crate) struct Inside<'b> {
+pub struct Inside<'b> {
     pub bodies: std::borrow::Cow<'b, [Body]>,
     centres: Vec<([f32; 2], u32)>,
 }
@@ -2296,7 +2460,7 @@ pub(super) use sim_world::round_of;
 /// walk not yet cleared, opened it, and its scene, kept for a party
 /// member's opening (`k_pend_room5_02`: IsObjectPartyMember of
 /// GetLastOpenedBy), never played.
-pub(crate) fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
+pub fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
     fighter.mind.walker.is_some() && fighter.alive()
 }
 
@@ -2307,7 +2471,7 @@ pub(crate) fn opens_doors(fighter: &crate::combat::Fighter) -> bool {
 /// from walking further in. Whichever of two overlapping bodies moves, it
 /// meets the other alike. Bodies overlap as they meet, round across, as
 /// KOTOR's creatures keep their personal space round them.
-pub(crate) fn clear_of<'b>(mine: &Body, bodies: &'b [Body]) -> Inside<'b> {
+pub fn clear_of<'b>(mine: &Body, bodies: &'b [Body]) -> Inside<'b> {
     let (centre, reach) = round_of(mine);
     let overlap_centre = |other: &Body| -> Option<[f32; 2]> {
         if other.contents != Contents::BODY
@@ -2359,7 +2523,7 @@ const TOUCH: f32 = 2.0 * collision::CONTACT_GAP;
 /// The box `clear_of` weighs a body by: a seat's player's grown across by
 /// `TOUCH`, so a body it touches counts as one it stands inside; a
 /// creature's as it is.
-pub(crate) fn met_as(mine: &Body, seated: bool) -> Body {
+pub fn met_as(mine: &Body, seated: bool) -> Body {
     let mut grown = *mine;
     if seated {
         for axis in 0..2 {
@@ -2395,7 +2559,7 @@ impl Inside<'_> {
     /// spaces leave a body's width. Taken back whole, a player pressed
     /// between a wall and a body it overlapped (Freyyr, come up to talk
     /// there) never got out: every way its walk tried led nearer him.
-    pub(crate) fn hold_off(
+    pub fn hold_off(
         &self,
         before: [f32; 3],
         ps: &mut MotionState,
@@ -2469,7 +2633,7 @@ impl Inside<'_> {
 /// step must still keep the body's waist out of the level's walls
 /// (`ground_nav::waist_passes`), as KOTOR's walker never leaves its
 /// walkmesh.
-pub(crate) fn slides_clear(
+pub fn slides_clear(
     world: &dyn CollisionWorld,
     bodies: &[Body],
     own: u32,
@@ -2493,7 +2657,7 @@ pub(crate) fn slides_clear(
 /// wall; buried there, every move out was taken back (Kashyyyk's Upper
 /// Shadowlands, the player between two tach in the pass to the repulsor
 /// field).
-pub(crate) fn standing_clear(
+pub fn standing_clear(
     world: &dyn CollisionWorld,
     from: [f32; 3],
     to: [f32; 3],
@@ -2522,7 +2686,7 @@ pub(crate) fn standing_clear(
 /// walkmesh's height on every update and test no drawn geometry. Without
 /// one, a point a body high is free over a walkable floor within a step
 /// below.
-pub(crate) fn tucked(
+pub fn tucked(
     world: &dyn CollisionWorld,
     nav: Option<&collision::nav::NavMesh>,
     origin: [f32; 3],

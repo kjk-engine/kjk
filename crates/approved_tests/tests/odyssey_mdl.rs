@@ -12,8 +12,8 @@ use fmt_odyssey::ResType;
 use fmt_odyssey::dxt;
 use fmt_odyssey::mdl::{
     Animation, CONTROLLER_ALPHA, CONTROLLER_ORIENTATION, CONTROLLER_POSITION,
-    CONTROLLER_SELF_ILLUM, Controller, Dangly, FLAG_DANGLY, FLAG_HEADER, FLAG_MESH, FLAG_SKIN,
-    Face, Mesh, Model, Node, Skin, pack_quaternion,
+    CONTROLLER_SELF_ILLUM, Controller, Dangly, FLAG_DANGLY, FLAG_HEADER, FLAG_MESH, FLAG_SABER,
+    FLAG_SKIN, Face, Mesh, Model, Node, Skin, pack_quaternion,
 };
 use fmt_odyssey::mdl_write::{
     AdjacencyMode, GameTarget, WriteOptions, compute_face_adjacency, write_model,
@@ -346,6 +346,76 @@ fn mdl_write_synthetic_roundtrip_k1_and_tsl() {
         assert_eq!(skin_mesh.faces[0].adjacent, [u16::MAX, u16::MAX, 1]);
         assert_eq!(skin_mesh.faces[1].adjacent, [0, u16::MAX, u16::MAX]);
         assert_eq!(skin_mesh.positions.len(), 4);
+    }
+}
+
+/// A lightsaber blade's vertices are read from the three arrays that its
+/// header names, in both games' layouts: rows 0 and 11 of 22 rows of 8. A
+/// blade whose header names none, as kjk's own tools write it, has none, and
+/// neither has one whose arrays run past the end of the file. The model is
+/// still read (issue 1409; proposed 2026-12-28, approved 2026-12-29).
+#[test]
+fn saber_blade_vertices_are_read() {
+    const TEXTURE: &str = "probe_blade";
+    const VERTICES: u16 = 22 * 8;
+    // The file's own header, before the part that offsets count from.
+    const FILE_HEADER: usize = 12;
+    let mut model = synthetic_character();
+    let blade = (model.root.children.iter_mut())
+        .find(|node| node.mesh.is_some())
+        .expect("a mesh");
+    blade.flags = FLAG_HEADER | FLAG_MESH | FLAG_SABER;
+    let mesh = blade.mesh.as_mut().expect("a mesh");
+    mesh.saber = true;
+    mesh.skin = None;
+    mesh.textures[0] = TEXTURE.into();
+    for list in [&mut mesh.positions, &mut mesh.normals] {
+        list.clear();
+    }
+    mesh.uv1.clear();
+    mesh.uv2.clear();
+    mesh.faces.clear();
+    mesh.indices.clear();
+    let saber = |mdl: &[u8], mdx: &[u8]| {
+        let model = Model::parse(mdl, mdx).expect("the model is read");
+        let found = (model.root.children.into_iter()).find_map(|node| node.mesh);
+        found.expect("the blade's mesh")
+    };
+    for (target, mesh_header) in [(GameTarget::Kotor1, 332), (GameTarget::Kotor2, 340)] {
+        let options = WriteOptions::for_game(target);
+        let (mut mdl, mdx) = write_model(&model, &options).expect("written");
+        let bare = saber(&mdl, &mdx);
+        assert!(bare.saber && bare.positions.is_empty() && bare.faces.is_empty());
+
+        // The texture's name is 88 bytes into the mesh's header, and the
+        // saber header follows the mesh's.
+        let name_at = (mdl.windows(TEXTURE.len()))
+            .position(|bytes| bytes == TEXTURE.as_bytes())
+            .expect("the texture's name");
+        let header = name_at - 88 + mesh_header;
+        for (slot, columns) in [3, 2, 3].into_iter().enumerate() {
+            let at = (mdl.len() - FILE_HEADER) as u32;
+            mdl[header + slot * 4..][..4].copy_from_slice(&at.to_le_bytes());
+            let values = (0..VERTICES * columns).map(f32::from);
+            mdl.extend(values.flat_map(|value| (value + slot as f32 * 0.25).to_le_bytes()));
+        }
+        let read = saber(&mdl, &mdx);
+        let rows: Vec<f32> = (0..8).chain(88..96).map(|v: u16| f32::from(v)).collect();
+        let first = |list: &[[f32; 3]]| list.iter().map(|v| v[0] / 3.0).collect::<Vec<_>>();
+        assert_eq!(first(&read.positions), rows, "{target:?}");
+        assert_eq!(
+            (read.normals.iter().map(|v| (v[0] - 0.5) / 3.0)).collect::<Vec<_>>(),
+            rows
+        );
+        assert_eq!(
+            (read.uv1.iter().map(|v| (v[0] - 0.25) / 2.0)).collect::<Vec<_>>(),
+            rows
+        );
+        assert_eq!((read.faces.len(), read.indices.len()), (12, 36));
+
+        mdl.truncate(mdl.len() - 4 * 3 * 8 * 11);
+        let cut = saber(&mdl, &mdx);
+        assert!(cut.positions.is_empty() && cut.faces.is_empty());
     }
 }
 

@@ -25,7 +25,10 @@ pub fn probes() -> Checks {
             "an item kind stays while any of it is carried",
             carried_item_stays(),
         ),
-        ("a mine is laid at a run", sim::traps::lay_while_running()),
+        (
+            "a mine is laid at a run",
+            sim_probes::traps::lay_while_running(),
+        ),
         ("a mine stops the run", mine_stops_run()),
         ("the mine kits have an arc", mine_kit_arc()),
         ("picks are queued in order", picks_queued()),

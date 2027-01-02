@@ -38,7 +38,7 @@ const SIDES: [Side; 2] = [("Jedi", Sheet::dev_jedi), ("soldiers", Sheet::dev_sol
 /// Open space, where nothing is built and the players can hurt each other.
 pub(crate) fn space() -> Level {
     approved_tests::init_stage_plugins();
-    let anims = Arc::clone(sim::timing::crowd(4, true, 0).0.anims());
+    let anims = Arc::clone(sim_probes::timing::crowd(4, true, 0).0.anims());
     Level::new("space", Arc::new(collision::BoxWorld::new()), anims)
         .with_friendly_fire(FriendlyFire::Full)
 }
@@ -402,9 +402,7 @@ fn rows_of_mods_move_as_declared() {
 /// none.
 #[test]
 fn a_place_at_the_origin_is_a_place() {
-    let way = RigidXform {
-        delta_mm: AWAY.map(|steps| i64::from(steps) * FRAME_STEP_MM),
-    };
+    let way = RigidXform::by_mm(AWAY.map(|steps| i64::from(steps) * FRAME_STEP_MM));
     let [there, back] = [way, way.inverse()].map(|way| way.delta_units()[2] as f32);
     for (jumps, start) in [(true, 0.0), (true, back), (true, 77.0), (false, 0.0)] {
         let mut body = MotionState::standing([0.0; 3], 0.0);

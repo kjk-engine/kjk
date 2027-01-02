@@ -1,0 +1,435 @@
+schema = 1
+
+# The Leviathan, the flagship of Saul Karath, 600 m long. Its bridge, its command deck, its prison
+# block and its hangar are the areas of the game. KOTOR shows the ship only in films and has no
+# model of it, so it is drawn from shapes.
+[[records]]
+record = "kjk.space:vehicle/leviathan"
+[records.fields]
+name = { strref = 32217 }
+mass_kg = 50000000
+hull = [
+    { at = [-30.0, 0.0, 0.0], half = [190.0, 45.0, 22.0] },
+    { at = [220.0, 0.0, 0.0], half = [80.0, 22.0, 14.0] },
+    { at = [-120.0, 0.0, 45.0], half = [30.0, 20.0, 20.0] },
+    { at = [-250.0, 0.0, 0.0], half = [40.0, 55.0, 28.0] },
+]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    # The hull with its decks above and below.
+    { at = [-30.0, 0.0, 0.0], half = [190.0, 45.0, 9.0], color = [0.38, 0.4, 0.44] },
+    { at = [-40.0, 0.0, 14.5], half = [179.0, 37.0, 6.5], front = [0.55, 0.5], color = [0.38, 0.4, 0.44] },
+    { at = [-40.0, 0.0, -14.5], half = [179.0, 37.0, 6.5], front = [0.55, 0.5], color = [0.38, 0.4, 0.44] },
+    { at = [-60.0, 0.0, 20.5], half = [150.0, 6.0, 1.5], color = [0.22, 0.23, 0.26] },
+    { at = [-60.0, 0.0, -20.5], half = [150.0, 6.0, 1.5], color = [0.22, 0.23, 0.26] },
+    { at = [-30.0, 45.0, 0.0], half = [186.0, 0.3, 0.4], glows = true, color = [1.0, 0.86, 0.58], both_sides = true },
+    { at = [-20.0, 34.0, 17.0], half = [130.0, 0.4, 0.3], glows = true, color = [1.0, 0.86, 0.58], turn_deg = [-4.0, 0.0, 0.0], both_sides = true },
+    # The two arms of the bow, with a gap between them.
+    { at = [222.0, 13.5, 0.0], half = [78.0, 8.5, 14.0], front = [0.4, 0.35], color = [0.38, 0.4, 0.44], both_sides = true },
+    { at = [182.0, 0.0, 0.0], half = [36.0, 6.0, 6.0], color = [0.22, 0.23, 0.26] },
+    { at = [150.0, 30.0, 0.0], half = [14.0, 14.0, 8.0], front = [0.3, 0.6], color = [0.38, 0.4, 0.44], both_sides = true },
+    # The tower with the bridge.
+    { at = [-122.0, 0.0, 32.0], half = [26.0, 13.0, 11.0], front = [0.8, 0.8], color = [0.38, 0.4, 0.44] },
+    { at = [-118.0, 0.0, 54.0], half = [22.0, 20.0, 9.0], front = [0.75, 0.55], color = [0.5, 0.52, 0.56] },
+    { at = [-124.0, 0.0, 64.0], half = [4.0, 8.0, 1.0], color = [0.22, 0.23, 0.26] },
+    { at = [-95.4, 0.0, 54.2], half = [0.6, 13.0, 0.9], glows = true, color = [1.0, 0.86, 0.58] },
+    # The engines.
+    { at = [-250.0, 0.0, 0.0], half = [40.0, 55.0, 16.0], color = [0.38, 0.4, 0.44] },
+    { at = [-250.0, 0.0, 0.0], half = [39.0, 38.0, 28.0], color = [0.22, 0.23, 0.26] },
+    { at = [-291.0, 35.0, 8.0], half = [6.0, 9.5, 9.5], kind = "cylinder", color = [0.22, 0.23, 0.26], both_sides = true },
+    { at = [-297.2, 35.0, 8.0], half = [0.4, 7.5, 7.5], kind = "cylinder", glows = true, color = [1.0, 0.42, 0.22], both_sides = true },
+    { at = [-291.0, 20.0, -12.0], half = [6.0, 9.5, 9.5], kind = "cylinder", color = [0.22, 0.23, 0.26], both_sides = true },
+    { at = [-297.2, 20.0, -12.0], half = [0.4, 7.5, 7.5], kind = "cylinder", glows = true, color = [1.0, 0.42, 0.22], both_sides = true },
+]
+tuning = { vacuum = "kjk.space:handling/capital_space" }
+hull_points = 120000
+armour = "capital"
+shield_sides = "quadrants"
+disabled_by = "parts"
+sensors_m = 14000.0
+signature = 3.5
+on_disconnect = "ai"
+autopilot = "kjk.vehicles:pilot/captain"
+
+[records.fields.inside.area]
+module = "lev_m40ad"
+more = ["lev_m40aa", "lev_m40ab", "lev_m40ac"]
+at = [372.0, 54.8, -42.0]
+facing_deg = 0.0
+
+[records.fields.inside.area.doors]
+airlock = { module = "lev_m40ac", at = [257.0, 155.0, 3.0], facing_deg = 180.0 }
+breach_left = { module = "lev_m40ac", at = [27.0, 155.0, 3.0], facing_deg = 0.0 }
+breach_right = { module = "lev_m40ac", at = [27.0, 155.0, 3.0], facing_deg = 0.0 }
+
+[records.fields.seats.captain]
+order = 0
+kind = "pilot"
+at = [-101.5, 1.2, 52.1]
+channels = ["flight"]
+camera = "chase"
+exits = [[-101.5, 1.2, 51.1], [-103.5, 1.2, 51.1]]
+
+[records.fields.seats.helm]
+order = 1
+kind = "copilot"
+at = [-101.5, -1.8, 52.1]
+channels = ["helm", "power", "systems"]
+camera = "chase"
+exits = [[-101.5, -1.8, 51.1], [-103.5, -1.8, 51.1]]
+
+[records.fields.seats.gunner_left]
+name = "Left turrets"
+order = 2
+kind = "gunner"
+at = [0.0, 43.0, 0.0]
+facing_deg = 90.0
+channels = ["turret", "weapon.1"]
+crew_skill = 8
+camera = "turret"
+exits = [[-108.0, 2.2, 51.0]]
+
+[records.fields.seats.gunner_right]
+name = "Right turrets"
+order = 3
+kind = "gunner"
+at = [0.0, -43.0, 0.0]
+facing_deg = -90.0
+channels = ["turret", "weapon.2"]
+crew_skill = 8
+camera = "turret"
+exits = [[-108.0, -1.8, 51.0]]
+
+[records.fields.seats.gunner_top]
+name = "Light turrets"
+order = 4
+kind = "gunner"
+at = [0.0, 0.0, 20.0]
+channels = ["turret", "weapon.3"]
+crew_skill = 8
+camera = "turret"
+exits = [[-114.0, 1.2, 51.0]]
+
+[records.fields.seats.engineer]
+order = 5
+kind = "engineer"
+at = [-114.0, -1.8, 52.0]
+channels = ["power", "repair"]
+crew_skill = 8
+camera = "chase"
+exits = [[-114.0, -1.8, 51.0]]
+
+[records.fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [60.0, 45.5, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[records.fields.hardpoints.breach_left]
+order = 1
+kinds = ["breach"]
+size = 2
+at = [30.0, 45.2, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[records.fields.hardpoints.breach_right]
+order = 2
+kinds = ["breach"]
+size = 2
+at = [30.0, -45.2, 0.25]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[records.fields.hardpoints.left_1]
+name = "Left turret 1"
+order = 3
+kinds = ["weapon"]
+size = 4
+at = [130.0, 45.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.left_2]
+name = "Left turret 2"
+order = 4
+kinds = ["weapon"]
+size = 4
+at = [85.0, 45.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.left_3]
+name = "Left turret 3"
+order = 5
+kinds = ["weapon"]
+size = 4
+at = [-10.0, 45.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.left_4]
+name = "Left turret 4"
+order = 6
+kinds = ["weapon"]
+size = 4
+at = [-60.0, 45.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.left_5]
+name = "Left turret 5"
+order = 7
+kinds = ["weapon"]
+size = 4
+at = [-110.0, 45.8, 1.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.right_1]
+name = "Right turret 1"
+order = 8
+kinds = ["weapon"]
+size = 4
+at = [130.0, -45.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.hardpoints.right_2]
+name = "Right turret 2"
+order = 9
+kinds = ["weapon"]
+size = 4
+at = [85.0, -45.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.hardpoints.right_3]
+name = "Right turret 3"
+order = 10
+kinds = ["weapon"]
+size = 4
+at = [-10.0, -45.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.hardpoints.right_4]
+name = "Right turret 4"
+order = 11
+kinds = ["weapon"]
+size = 4
+at = [-60.0, -45.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.hardpoints.right_5]
+name = "Right turret 5"
+order = 12
+kinds = ["weapon"]
+size = 4
+at = [-110.0, -45.8, 1.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-40.0, 70.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.hardpoints.light_1]
+name = "Light turret 1"
+order = 13
+kinds = ["weapon"]
+size = 2
+at = [60.0, 0.0, 22.8]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 100.0 }
+group = 3
+
+[records.fields.hardpoints.light_2]
+name = "Light turret 2"
+order = 14
+kinds = ["weapon"]
+size = 2
+at = [-190.0, 0.0, 22.8]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 100.0 }
+group = 3
+
+[records.fields.hardpoints.light_3]
+name = "Light turret 3"
+order = 15
+kinds = ["weapon"]
+size = 2
+at = [60.0, 0.0, -22.8]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 100.0 }
+group = 3
+
+[records.fields.hardpoints.light_4]
+name = "Light turret 4"
+order = 16
+kinds = ["weapon"]
+size = 2
+at = [-190.0, 0.0, -22.8]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 100.0 }
+group = 3
+
+[records.fields.hardpoints.shield_1]
+name = "Shield generator 1"
+order = 17
+kinds = ["shield"]
+size = 4
+at = [-60.0, 0.0, -14.0]
+half = [4.0, 4.0, 3.0]
+repair_at = [-176.7, -0.1, 45.0]
+
+[records.fields.hardpoints.shield_2]
+name = "Shield generator 2"
+order = 18
+kinds = ["shield"]
+size = 4
+at = [60.0, 0.0, -14.0]
+half = [4.0, 4.0, 3.0]
+repair_at = [-176.7, -0.1, 45.0]
+
+[records.fields.hardpoints.reactor_1]
+name = "Reactor 1"
+order = 19
+kinds = ["reactor"]
+size = 5
+at = [-150.0, 15.0, 0.0]
+half = [5.0, 6.0, 5.0]
+repair_at = [-267.9, 9.2, 45.0]
+required = true
+
+[records.fields.hardpoints.reactor_2]
+name = "Reactor 2"
+order = 20
+kinds = ["reactor"]
+size = 5
+at = [-150.0, -15.0, 0.0]
+half = [5.0, 6.0, 5.0]
+repair_at = [-267.9, 9.2, 45.0]
+required = true
+
+[records.fields.hardpoints.engine_1]
+name = "Engine 1"
+order = 21
+kinds = ["engine"]
+size = 5
+at = [-292.0, 35.0, 8.0]
+half = [4.0, 5.0, 6.0]
+repair_at = [-250.3, 8.6, 45.0]
+required = true
+
+[records.fields.hardpoints.engine_2]
+name = "Engine 2"
+order = 22
+kinds = ["engine"]
+size = 5
+at = [-292.0, -35.0, 8.0]
+half = [4.0, 5.0, 6.0]
+repair_at = [-250.3, 8.6, 45.0]
+required = true
+
+[records.fields.hardpoints.engine_3]
+name = "Engine 3"
+order = 23
+kinds = ["engine"]
+size = 5
+at = [-292.0, 20.0, -12.0]
+half = [4.0, 5.0, 6.0]
+repair_at = [-250.3, 8.6, 45.0]
+required = true
+
+[records.fields.hardpoints.engine_4]
+name = "Engine 4"
+order = 24
+kinds = ["engine"]
+size = 5
+at = [-292.0, -20.0, -12.0]
+half = [4.0, 5.0, 6.0]
+repair_at = [-250.3, 8.6, 45.0]
+required = true
+
+[records.fields.hardpoints.hyperdrive]
+order = 25
+kinds = ["hyperdrive"]
+size = 5
+at = [-190.0, 0.0, 0.0]
+half = [4.0, 4.0, 4.0]
+repair_at = [-217.0, 0.3, 45.0]
+
+[records.fields.hardpoints.tractor]
+name = "Tractor beam"
+order = 26
+kinds = ["utility"]
+size = 4
+at = [75.0, 44.6, 3.0]
+half = [2.0, 1.0, 1.0]
+repair_at = [-127.1, -1.5, 51.0]
+
+[records.fields.hardpoints.pod_1]
+name = "Escape pod 1"
+order = 27
+kinds = ["pod"]
+size = 1
+at = [-40.0, 45.2, 0.0]
+turn_deg = [90.0, 0.0, 0.0]
+enter_at = [-187.5, 19.4, 45.0]
+
+[records.fields.hardpoints.pod_2]
+name = "Escape pod 2"
+order = 28
+kinds = ["pod"]
+size = 1
+at = [-40.0, -45.2, 0.0]
+turn_deg = [-90.0, 0.0, 0.0]
+enter_at = [-249.7, 41.4, 45.0]
+
+[records.fields.loadout]
+left_1 = "kjk.vehicles:part/heavy_laser_turret"
+left_2 = "kjk.vehicles:part/heavy_laser_turret"
+left_3 = "kjk.vehicles:part/heavy_laser_turret"
+left_4 = "kjk.vehicles:part/heavy_laser_turret"
+left_5 = "kjk.vehicles:part/heavy_laser_turret"
+right_1 = "kjk.vehicles:part/heavy_laser_turret"
+right_2 = "kjk.vehicles:part/heavy_laser_turret"
+right_3 = "kjk.vehicles:part/heavy_laser_turret"
+right_4 = "kjk.vehicles:part/heavy_laser_turret"
+right_5 = "kjk.vehicles:part/heavy_laser_turret"
+light_1 = "kjk.vehicles:part/twin_laser_turret"
+light_2 = "kjk.vehicles:part/twin_laser_turret"
+light_3 = "kjk.vehicles:part/twin_laser_turret"
+light_4 = "kjk.vehicles:part/twin_laser_turret"
+shield_1 = "kjk.vehicles:part/heavy_shield"
+shield_2 = "kjk.vehicles:part/heavy_shield"
+reactor_1 = "kjk.vehicles:part/large_reactor"
+reactor_2 = "kjk.vehicles:part/large_reactor"
+engine_1 = "kjk.vehicles:part/heavy_engine"
+engine_2 = "kjk.vehicles:part/heavy_engine"
+engine_3 = "kjk.vehicles:part/heavy_engine"
+engine_4 = "kjk.vehicles:part/heavy_engine"
+hyperdrive = "kjk.vehicles:part/large_hyperdrive"
+tractor = "kjk.vehicles:part/tractor_beam"
+pod_1 = "kjk.vehicles:part/one_person_pod"
+pod_2 = "kjk.vehicles:part/one_person_pod"

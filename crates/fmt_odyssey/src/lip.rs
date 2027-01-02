@@ -37,6 +37,13 @@ impl Lip {
         Ok(Lip { length, keys })
     }
 
+    /// How far into the `talk` animation (0 to 1) the games' executables
+    /// play `shape`: each shape at the end of its sixteenth, the last one at
+    /// the animation's end.
+    pub fn clip_share(shape: u8) -> f32 {
+        (f32::from(shape) + 1.0) / f32::from(SHAPES)
+    }
+
     /// The two shapes around `at` seconds and how far from the first to
     /// the second (0 to 1), held at the first and last keys.
     pub fn shapes_at(&self, at: f32) -> (u8, u8, f32) {

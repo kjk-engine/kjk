@@ -1,0 +1,147 @@
+# The factions of KOTOR and TSL. Each one stands for a row of the games' own table.
+schema = 1
+
+[[records]]
+record = "kjk.kotor:faction/player"
+[records.fields]
+name = "The players"
+game_faction = 0
+
+[[records]]
+record = "kjk.kotor:faction/hostile_1"
+[records.fields]
+name = "Hostile"
+game_faction = 1
+
+[[records]]
+record = "kjk.kotor:faction/friendly_1"
+[records.fields]
+name = "Friendly"
+game_faction = 2
+
+[[records]]
+record = "kjk.kotor:faction/hostile_2"
+[records.fields]
+name = "Hostile, second group"
+game_faction = 3
+
+[[records]]
+record = "kjk.kotor:faction/friendly_2"
+[records.fields]
+name = "Friendly, second group"
+game_faction = 4
+
+[[records]]
+record = "kjk.kotor:faction/neutral"
+[records.fields]
+name = "Neutral"
+game_faction = 5
+
+[[records]]
+record = "kjk.kotor:faction/insane"
+[records.fields]
+name = "Insane"
+game_faction = 6
+
+[[records]]
+record = "kjk.kotor:faction/ptat_tuskan"
+[records.fields]
+name = "Sand People of Tatooine"
+game_faction = 7
+
+[[records]]
+record = "kjk.kotor:faction/glb_xor"
+[records.fields]
+name = "Faction for scripts"
+game_faction = 8
+
+[[records]]
+record = "kjk.kotor:faction/surrender_1"
+[records.fields]
+name = "Surrendered"
+game_faction = 9
+
+[[records]]
+record = "kjk.kotor:faction/surrender_2"
+[records.fields]
+name = "Surrendered, second group"
+game_faction = 10
+
+[[records]]
+record = "kjk.kotor:faction/predator"
+[records.fields]
+name = "Predators"
+game_faction = 11
+
+[[records]]
+record = "kjk.kotor:faction/prey"
+[records.fields]
+name = "Prey"
+game_faction = 12
+
+[[records]]
+record = "kjk.kotor:faction/trap"
+[records.fields]
+name = "Traps"
+game_faction = 13
+
+[[records]]
+record = "kjk.kotor:faction/endar_spire"
+[records.fields]
+name = "Crew of the Endar Spire"
+game_faction = 14
+
+[[records]]
+record = "kjk.kotor:faction/rancor"
+[records.fields]
+name = "Rancors"
+game_faction = 15
+
+[[records]]
+record = "kjk.kotor:faction/gizka_1"
+[records.fields]
+name = "Gizka"
+game_faction = 16
+
+[[records]]
+record = "kjk.kotor:faction/gizka_2"
+[records.fields]
+name = "Gizka, second group"
+game_faction = 17
+
+[[records]]
+record = "kjk.kotor:faction/czerka"
+[records.fields]
+name = "Czerka"
+game_faction = 18
+
+[[records]]
+record = "kjk.kotor:faction/zone_controller"
+[records.fields]
+name = "Zone controllers"
+game_faction = 19
+
+[[records]]
+record = "kjk.kotor:faction/sacrifice"
+[records.fields]
+name = "Sacrifices"
+game_faction = 20
+
+# Only the table of TSL has the next three rows. In KOTOR nobody is a member of them.
+[[records]]
+record = "kjk.kotor:faction/self_loathing"
+[records.fields]
+name = "Self-loathing"
+game_faction = 21
+
+[[records]]
+record = "kjk.kotor:faction/one_on_one"
+[records.fields]
+name = "Fighters of a duel"
+game_faction = 22
+
+[[records]]
+record = "kjk.kotor:faction/party_puppet"
+[records.fields]
+name = "Puppets of the party"
+game_faction = 23

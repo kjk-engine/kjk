@@ -40,6 +40,10 @@ stands only where the executables were silent, and those points are marked
   from being drawn behind the blended texels; where only the sky is behind
   the grass, the sky's motion stays. Without a motion prepass (multisampling)
   there are no twins. Its texture takes the view's mip bias, as the scene's do.
+- **Near a doorway into another cell:** the grass of both cells leaves out the
+  points that the camera does not see through the opening
+  (`game_grass::cut_at_doorways`, `game_render::doorway_view`). Its material
+  reads the openings only while such a doorway is in the picture.
 - **The option:** `display.grass` on the options page, on by default, saved
   with the other settings. Off hides the patches (nothing is rebuilt).
 - **In the games:** K1's Dantooine (`danm13`, `danm14aa` to `ad`, `danm16`),

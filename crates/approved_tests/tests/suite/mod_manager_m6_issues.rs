@@ -2,6 +2,7 @@
 //! an issue always works, and one broken file hides no issue of another mod.
 
 use std::fs;
+#[cfg(feature = "rig")]
 use std::path::PathBuf;
 
 use mod_manager::issues::Issue;

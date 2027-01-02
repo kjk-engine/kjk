@@ -1,0 +1,104 @@
+schema = 1
+
+# A tram for a driver and three passengers. It has no wheels and floats along its track.
+[[records]]
+record = "desert-machines:vehicle/tram"
+[records.fields]
+name = "Dune tram"
+mass_kg = 6000
+hull = [
+    { at = [0.0, 0.0, -0.7], half = [3.4, 1.1, 0.3] },
+    { at = [2.6, 0.0, 0.1], half = [0.6, 1.0, 0.5] },
+]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    { at = [0.0, 0.0, -0.75], half = [3.4, 1.1, 0.2], color = [0.52, 0.42, 0.3] },
+    { at = [0.0, 0.0, -1.0], half = [2.8, 0.5, 0.1], glows = true, color = [0.5, 0.74, 1.0] },
+    { at = [2.9, 0.0, -0.1], half = [0.4, 1.0, 0.5], color = [0.42, 0.34, 0.25] },
+    { at = [-3.2, 0.0, -0.1], half = [0.15, 1.0, 0.5], color = [0.42, 0.34, 0.25] },
+    { at = [-0.2, 1.05, -0.2], half = [2.9, 0.04, 0.35], both_sides = true, color = [0.6, 0.5, 0.36] },
+]
+tuning = { air = "desert-machines:handling/tram_track" }
+# A new tram begins at the place of this track that is nearest to it.
+path = "desert-machines:path/dune_round"
+hull_points = 800
+
+[records.fields.seats.driver]
+order = 0
+kind = "pilot"
+at = [1.9, 0.0, 0.0]
+channels = ["flight"]
+camera = "chase"
+open = true
+# The last two are beside the middle, so that whoever comes from there gets this seat first.
+exits = [[1.9, 2.3, -1.2], [1.9, -2.3, -1.2], [0.0, 2.3, -1.2], [0.0, -2.3, -1.2]]
+
+[records.fields.seats.passenger_front]
+order = 1
+kind = "passenger"
+at = [0.6, 0.45, 0.0]
+open = true
+exits = [[0.6, 2.3, -1.2], [0.6, -2.3, -1.2]]
+
+[records.fields.seats.passenger_middle]
+order = 2
+kind = "passenger"
+at = [-0.7, -0.45, 0.0]
+open = true
+exits = [[-0.7, -2.3, -1.2], [-0.7, 2.3, -1.2]]
+
+[records.fields.seats.passenger_rear]
+order = 3
+kind = "passenger"
+at = [-2.0, 0.45, 0.0]
+open = true
+exits = [[-2.0, 2.3, -1.2], [-2.0, -2.3, -1.2]]
+
+# The driver sets the speed and can leave the middle of the track by 1 m. With `driver = "itself"`
+# the tram would go at its top speed without anybody.
+[[records]]
+record = "desert-machines:handling/tram_track"
+[records.fields]
+model = "rail"
+driver = "pilot"
+top_speed_m_s = 18.0
+reverse_speed_m_s = 6.0
+accel_m_s2 = 4.0
+brake_m_s2 = 8.0
+half_width_m = 1.0
+side_speed_m_s = 2.0
+bank = 0.4
+
+# A round of about 280 m in the middle of the Dune Sea (`tat_m18ab`). The places are in metres of
+# the area. They are for the middle of the tram, which is between 1.4 and 2.6 m over the sand on this
+# track. The lowest part of the tram is 1.1 m below its middle. The game does not draw the track.
+[[records]]
+record = "desert-machines:path/dune_round"
+[records.fields]
+closed = true
+points = [
+    [274.0, 224.0, 91.8],
+    [272.5, 235.6, 90.0],
+    [268.0, 246.5, 88.5],
+    [260.8, 255.8, 88.7],
+    [251.5, 263.0, 90.2],
+    [240.6, 267.5, 90.5],
+    [229.0, 269.0, 91.1],
+    [217.4, 267.5, 92.2],
+    [206.5, 263.0, 93.1],
+    [197.2, 255.8, 93.0],
+    [190.0, 246.5, 94.0],
+    [185.5, 235.6, 96.8],
+    [184.0, 224.0, 98.3],
+    [185.5, 212.4, 97.4],
+    [190.0, 201.5, 97.6],
+    [197.2, 192.2, 96.1],
+    [206.5, 185.0, 97.5],
+    [217.4, 180.5, 97.4],
+    [229.0, 179.0, 96.8],
+    [240.6, 180.5, 95.3],
+    [251.5, 185.0, 93.4],
+    [260.8, 192.2, 93.1],
+    [268.0, 201.5, 93.6],
+    [272.5, 212.4, 93.3],
+]

@@ -10,13 +10,13 @@ use std::collections::BTreeMap;
 
 use crate::action::Action;
 use crate::wire::{DecodeError, Reader, Writer};
-pub use sim_world::input::{Command, SEATS, Seat, buttons, holds};
+pub use sim_world::input::{Command, SEATS, Seat, VehicleAxes, buttons, holds};
 
 /// A command's held flags (`Command::holds`) as these bytes hold them.
 /// They take two bytes since the flags grew past eight
 /// (`bumps/held-flags-wide.toml`). Before that they took one byte, and
 /// `stored` says whether that byte is there at all.
-pub(crate) fn held_flags(input: &mut Reader, stored: bool) -> Result<u16, DecodeError> {
+pub fn held_flags(input: &mut Reader, stored: bool) -> Result<u16, DecodeError> {
     if input.since(crate::since::snapshot::HELD_FLAGS_WIDE) {
         return input.u16();
     }
@@ -24,6 +24,12 @@ pub(crate) fn held_flags(input: &mut Reader, stored: bool) -> Result<u16, Decode
         return Ok(0);
     }
     Ok(u16::from(input.u8()?))
+}
+
+/// How fast a pilot turns the vehicle (`Command::vehicle_axes`).
+pub(crate) fn vehicle_axes(input: &mut Reader) -> Result<VehicleAxes, DecodeError> {
+    let at = input.at();
+    (u32::try_from(input.varint()?).map(VehicleAxes)).map_err(|_| input.invalid("vehicle axes", at))
 }
 
 /// The commands of one tick, in canonical order, and how far behind each
@@ -103,7 +109,7 @@ impl TickInput {
 
     /// The count takes two bytes: every seat a `Seat` can name (256) has
     /// room, so encoding cannot fail.
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u16(self.commands.len() as u16);
         for (seat, command) in &self.commands {
             out.u8(seat.0);
@@ -121,6 +127,7 @@ impl TickInput {
                 aim,
                 holds,
                 extra,
+                vehicle_axes,
             } = *command;
             for angle in angles {
                 out.u16(angle as u16);
@@ -137,6 +144,7 @@ impl TickInput {
             }
             out.u16(holds);
             out.varint(extra);
+            out.varint(u64::from(vehicle_axes.0));
         }
         out.u16(self.views.len() as u16);
         for (seat, lag) in &self.views {
@@ -154,7 +162,7 @@ impl TickInput {
         Self::decode_with_retired(input, false)
     }
 
-    pub(crate) fn decode_with_retired(
+    pub fn decode_with_retired(
         input: &mut Reader,
         drop_retired: bool,
     ) -> Result<Self, DecodeError> {
@@ -193,6 +201,11 @@ impl TickInput {
                     input.varint()?
                 } else {
                     0
+                },
+                vehicle_axes: if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                    vehicle_axes(input)?
+                } else {
+                    VehicleAxes::default()
                 },
             };
             commands.insert(Seat(seat), command);

@@ -4,7 +4,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
 use script_ncs::vm::{Deferred, Handle, ObjectId, Value};
-use sim_core::{EffectIds, ItemIds};
+use sim_core::{EffectIds, InternId, ItemIds};
+use space_api::GeneratedGalaxies;
 
 use super::actions::{Action, Goal, Intent, Queued, Target, Use};
 use super::dialogue::Talk;
@@ -15,6 +16,7 @@ use super::{Cast, SpellEvent, key};
 use crate::inventory::Item;
 use crate::module::ObjectData;
 use crate::remains::Corpse;
+use crate::shared::Shared;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// Code a script deferred, waiting to run.
@@ -87,6 +89,11 @@ pub struct Pending {
     pub params: Option<Arc<fmt_odyssey::dlg::Call>>,
     /// The cell whose script library owns this pending script run (`PR 4.0b` / `M1`).
     pub origin_cell: crate::CellId,
+    /// A signalled event (`SignalEvent`) waits behind the code deferred
+    /// before it: its `State::next` when it was signalled. Code with a lower
+    /// `Delayed::order` that is due runs first, as KOTOR keeps both in one
+    /// queue. 0 for an event that waits for none.
+    pub after: u64,
 }
 
 impl Pending {
@@ -103,6 +110,7 @@ impl Pending {
             script_var: 0,
             params: None,
             origin_cell: crate::CellId::ROOT,
+            after: 0,
         }
     }
 }
@@ -146,19 +154,19 @@ pub fn set_global<V>(globals: &mut BTreeMap<String, V>, name: &str, value: V) {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct State {
     /// Globals by name (`SetGlobalNumber`, `Boolean`, `String`).
-    pub numbers: BTreeMap<String, i32>,
-    pub booleans: BTreeMap<String, bool>,
-    pub strings: BTreeMap<String, String>,
+    pub numbers: Shared<BTreeMap<String, i32>>,
+    pub booleans: Shared<BTreeMap<String, bool>>,
+    pub strings: Shared<BTreeMap<String, String>>,
     /// Location globals by name (`SetGlobalLocation`): a place and facing.
-    pub places: BTreeMap<String, ([f32; 3], f32)>,
+    pub places: Shared<BTreeMap<String, ([f32; 3], f32)>>,
     /// Cell qualification for `places` (`PR 4.0b` / `B6`, defaults to `CellId::ROOT`).
-    pub place_cells: BTreeMap<String, crate::CellId>,
+    pub place_cells: Shared<BTreeMap<String, crate::CellId>>,
     /// The modules whose area the party may not leave for the Ebon Hawk
     /// (`SetAreaUnescapable`).
     pub unescapable: BTreeSet<String>,
     /// What scripts left waiting in each module the party left, by
     /// lowercase name (`Left`).
-    pub left: BTreeMap<String, Left>,
+    pub left: Shared<BTreeMap<String, Left>>,
     /// Objects' locals: (collision-free owner key, 0 for booleans or 1 for numbers, index).
     pub locals: BTreeMap<(crate::LocalOwnerKey, u8, i32), i32>,
     pub pending: VecDeque<Pending>,
@@ -242,6 +250,8 @@ pub struct State {
     pub heartless: BTreeSet<u32>,
     /// The trades under way (`OpenStore`, `script::stores`), by player id.
     pub trades: BTreeMap<u32, crate::inventory::Trade>,
+    /// The prices of mods in those trades, by player id.
+    pub quotes: BTreeMap<u32, super::quotes::Quotes>,
     /// The entry each quest has reached, by lowercase tag, the latest
     /// updated last (`script::journal`).
     pub journal: Vec<(String, i32)>,
@@ -250,7 +260,7 @@ pub struct State {
     pub xp: BTreeMap<u32, i32>,
     /// The classes and levels each character took here, by id
     /// (`script::levelling`), and the levels asked for, not yet taken.
-    pub careers: BTreeMap<u32, crate::levels::Career>,
+    pub careers: Shared<BTreeMap<u32, crate::levels::Career>>,
     /// The skill points each character left unspent, by id: its next level
     /// adds its own to them (`CSWCLevelUpStats::AddSkillPointsPerLevel`).
     pub unspent: BTreeMap<u32, u8>,
@@ -263,7 +273,7 @@ pub struct State {
     /// The facts of items in play whose templates the module's catalog
     /// lacks: made where their template was a module's own (Gadon's papers),
     /// carried on (`SimWorld::install`). KOTOR's item keeps its own data.
-    pub known: BTreeMap<String, crate::inventory::ItemFacts>,
+    pub known: Shared<BTreeMap<String, crate::inventory::ItemFacts>>,
     /// Creatures kept after death (`SetIsDestroyable(FALSE)`); the rest
     /// are taken away a while after it (`world::remains`).
     pub kept: BTreeSet<u32>,
@@ -382,10 +392,10 @@ pub struct State {
     pub credits_started: bool,
     /// Lowercased datapad templates previously carried by the party (`PARTY`),
     /// persisted across module transitions and saves for UI preview toasts.
-    pub seen_templates: BTreeSet<String>,
+    pub seen_templates: Shared<BTreeSet<String>>,
     /// True after decoding an older save before `seen_templates` existed so
     /// the next step with an item catalog seeds carried datapads (not saved).
-    pub(crate) seed_seen_datapads: bool,
+    pub seed_seen_datapads: bool,
     /// Whether the world is a story restore of a module the party was
     /// already in (`saves::Story::restore`) whose first step has not run
     /// yet. `GetLoadFromSaveGame` returns 1 while it is set, as both games
@@ -398,6 +408,10 @@ pub struct State {
     /// Whether this cell never stops for a conversation (`TimeRule::Shared`;
     /// not saved, because the cell's frame says it).
     pub time_runs_on: bool,
+    /// How the fight between ships in this area goes on (`Level::ship_fight`).
+    pub ship_fight: Option<crate::minigame::ShipFight>,
+    /// What mods added to the campaign.
+    pub mods: super::mods::ModCampaign,
 }
 
 /// Universe-global campaign partition of [`State`] (`PR 4.0a`).
@@ -408,13 +422,13 @@ pub struct State {
 /// in [`State::split_campaign_cell`] / [`State::join_campaign_cell`].
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CampaignScriptState {
-    pub numbers: BTreeMap<String, i32>,
-    pub booleans: BTreeMap<String, bool>,
-    pub strings: BTreeMap<String, String>,
-    pub places: BTreeMap<String, ([f32; 3], f32)>,
-    pub place_cells: BTreeMap<String, crate::CellId>,
+    pub numbers: Shared<BTreeMap<String, i32>>,
+    pub booleans: Shared<BTreeMap<String, bool>>,
+    pub strings: Shared<BTreeMap<String, String>>,
+    pub places: Shared<BTreeMap<String, ([f32; 3], f32)>>,
+    pub place_cells: Shared<BTreeMap<String, crate::CellId>>,
     pub unescapable: BTreeSet<String>,
-    pub left: BTreeMap<String, Left>,
+    pub left: Shared<BTreeMap<String, Left>>,
     pub next: u64,
     pub spawned: BTreeSet<String>,
     pub next_effect: EffectIds,
@@ -425,10 +439,10 @@ pub struct CampaignScriptState {
     pub talk: super::dialogue::TalkCampaign,
     pub journal: Vec<(String, i32)>,
     pub xp: BTreeMap<u32, i32>,
-    pub careers: BTreeMap<u32, crate::levels::Career>,
+    pub careers: Shared<BTreeMap<u32, crate::levels::Career>>,
     pub unspent: BTreeMap<u32, u8>,
     pub levelling: Vec<(u32, crate::levels::Choices)>,
-    pub known: BTreeMap<String, crate::inventory::ItemFacts>,
+    pub known: Shared<BTreeMap<String, crate::inventory::ItemFacts>>,
     pub galaxy: Galaxy,
     pub reputation: std::sync::Arc<crate::module::Adjustments>,
     pub hints: Hints,
@@ -448,9 +462,11 @@ pub struct CampaignScriptState {
     pub button_mash: i32,
     pub subscreen: u8,
     pub credits_started: bool,
-    pub seen_templates: BTreeSet<String>,
+    pub seen_templates: Shared<BTreeSet<String>>,
     pub(crate) seed_seen_datapads: bool,
     pub load_from_save: bool,
+    /// [`State::mods`].
+    pub mods: super::mods::ModCampaign,
 }
 
 /// Per-cell script state partition of [`State`] (`PR 4.0a`).
@@ -486,6 +502,7 @@ pub struct CellScriptState {
     pub talk: super::dialogue::TalkCell,
     pub heartless: BTreeSet<u32>,
     pub trades: BTreeMap<u32, crate::inventory::Trade>,
+    pub quotes: BTreeMap<u32, super::quotes::Quotes>,
     pub strikes: Vec<Strike>,
     pub swung: BTreeMap<u32, u64>,
     pub kept: BTreeSet<u32>,
@@ -509,6 +526,8 @@ pub struct CellScriptState {
     pub current_cell: crate::CellId,
     /// [`State::time_runs_on`].
     pub time_runs_on: bool,
+    /// [`State::ship_fight`].
+    pub ship_fight: Option<crate::minigame::ShipFight>,
     /// This cell's own `next`, `next_item` and `next_effect`. In a universe of
     /// several cells each counts through its own numbers, so what is kept of a
     /// cell must keep them too.
@@ -544,6 +563,8 @@ impl CellScriptState {
         self.talk.barks.clear();
         self.talk.picked = None;
         self.trades.clear();
+        self.quotes.clear();
+        self.ship_fight = None;
         left
     }
 }
@@ -593,6 +614,7 @@ impl State {
             talk,
             heartless,
             trades,
+            quotes,
             journal,
             xp,
             careers,
@@ -642,6 +664,8 @@ impl State {
             load_from_save,
             current_cell,
             time_runs_on,
+            ship_fight,
+            mods,
         } = self;
         let (talk_campaign, talk_cell) = talk.split_campaign_cell();
         (
@@ -668,7 +692,11 @@ impl State {
                 levelling,
                 known,
                 galaxy,
-                reputation,
+                // What belongs to one area alone is no part of the campaign.
+                reputation: match reputation.allegiances {
+                    Some(_) => std::sync::Arc::new(reputation.with_allegiances(None)),
+                    None => reputation,
+                },
                 hints,
                 stealth_xp,
                 pazaak_won,
@@ -689,6 +717,7 @@ impl State {
                 seen_templates,
                 seed_seen_datapads,
                 load_from_save,
+                mods,
             },
             CellScriptState {
                 locals,
@@ -718,6 +747,7 @@ impl State {
                 talk: talk_cell,
                 heartless,
                 trades,
+                quotes,
                 strikes,
                 swung,
                 kept,
@@ -739,6 +769,7 @@ impl State {
                 floor,
                 current_cell,
                 time_runs_on,
+                ship_fight,
                 next,
                 next_item,
                 next_effect,
@@ -793,6 +824,7 @@ impl State {
             seen_templates,
             seed_seen_datapads,
             load_from_save,
+            mods,
         } = campaign;
         let CellScriptState {
             locals,
@@ -822,6 +854,7 @@ impl State {
             talk: talk_cell,
             heartless,
             trades,
+            quotes,
             strikes,
             swung,
             kept,
@@ -843,6 +876,7 @@ impl State {
             floor,
             current_cell,
             time_runs_on,
+            ship_fight,
             next,
             next_item,
             next_effect,
@@ -889,6 +923,7 @@ impl State {
             talk: super::dialogue::Talk::join_campaign_cell(talk_campaign, talk_cell),
             heartless,
             trades,
+            quotes,
             journal,
             xp,
             careers,
@@ -938,6 +973,8 @@ impl State {
             load_from_save,
             current_cell,
             time_runs_on,
+            ship_fight,
+            mods,
         }
     }
 }
@@ -1115,6 +1152,10 @@ pub struct Galaxy {
     pub selectable: BTreeSet<u8>,
     pub selected: Option<u8>,
     pub current: Option<u8>,
+    /// The galaxies that a generator fills. The game keeps the generator, its
+    /// version and the seed that it began with, so a later version of kjk or of a
+    /// mod does not change the star systems of a saved game.
+    pub generated: GeneratedGalaxies,
 }
 
 impl Galaxy {
@@ -1126,8 +1167,8 @@ impl Galaxy {
     }
 
     /// The map `ShowGalaxyMap` opens on `planet` (or none), as the screen
-    /// shows it.
-    pub fn shown(&self, planet: Option<u8>) -> crate::notice::Screen {
+    /// shows it, with the `sites` of the star systems it offers.
+    pub fn shown(&self, planet: Option<u8>, sites: Vec<InternId>) -> crate::notice::Screen {
         let bits = |planets: &BTreeSet<u8>| {
             planets
                 .iter()
@@ -1138,6 +1179,7 @@ impl Galaxy {
             planet,
             available: bits(&self.available),
             selectable: bits(&self.selectable),
+            sites,
         }
     }
 }
@@ -1170,9 +1212,10 @@ impl State {
             })
     }
 
-    /// Whether `who` turns to face whom it talks with: as a script's last
-    /// `SetOrientOnClick` set it, else unless its file says
-    /// `NotReorienting`.
+    /// Whether `who` turns to a player who uses it to start a conversation:
+    /// as a script's last `SetOrientOnClick` set it, else unless its file
+    /// says `NotReorienting`. The turns at the starts of lines do not ask
+    /// this (`dialogue::lines::face_pair`).
     pub fn turns_on_click(&self, who: u32, not_reorienting: bool) -> bool {
         self.orient_on_click
             .get(&who)
@@ -1182,7 +1225,7 @@ impl State {
 
     /// The locals of object `of`, each as its kind (0 for a boolean, 1 for
     /// a number), its index and its value.
-    pub(crate) fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
+    pub fn locals_of(&self, of: u32) -> impl Iterator<Item = (u8, i32, i32)> + '_ {
         self.locals_of_owner(crate::LocalOwnerKey::Entity(of))
     }
 
@@ -1206,7 +1249,7 @@ impl State {
         self.locals.extend(copied);
     }
 
-    pub(super) fn defer(
+    pub fn defer(
         &mut self,
         due_ms: u64,
         caller: ObjectId,
@@ -1287,14 +1330,20 @@ impl State {
 
     /// The deferred code due at `now_ms` that was deferred first.
     pub(super) fn next_due(&mut self, now_ms: u64) -> Option<Delayed> {
-        let at = self
-            .delayed
+        let at = self.due_at(now_ms, |_| true)?;
+        Some(self.delayed.remove(at))
+    }
+
+    /// Where in `delayed` the code stands that is due at `now_ms` and was
+    /// deferred first, among the code that `wanted` picks.
+    pub(super) fn due_at(&self, now_ms: u64, wanted: impl Fn(&Delayed) -> bool) -> Option<usize> {
+        self.delayed
             .iter()
             .enumerate()
             .filter(|(_, d)| d.due_ms <= now_ms && !(d.bench && self.bench_up.is_some()))
+            .filter(|(_, d)| wanted(d))
             .min_by_key(|(_, d)| (d.due_ms, d.order))
-            .map(|(at, _)| at)?;
-        Some(self.delayed.remove(at))
+            .map(|(at, _)| at)
     }
 
     /// The upgrade bench a script showed closed at `now_ms`: the code it
@@ -1318,6 +1367,25 @@ impl State {
             action,
             started_ms: None,
         });
+    }
+
+    /// `object` does `action` before everything else that it has to do.
+    pub(crate) fn queue_first(&mut self, object: ObjectId, action: Action) {
+        let queued = Queued {
+            action,
+            started_ms: None,
+        };
+        self.actions.entry(object.0).or_default().insert(0, queued);
+    }
+
+    /// `who` no longer walks to a seat of a vehicle, or not to one of `vehicle`.
+    pub(crate) fn forget_seat(&mut self, who: ObjectId, vehicle: Option<ObjectId>) {
+        if let Some(queue) = self.actions.get_mut(&who.0) {
+            queue.retain(|queued| match queued.action {
+                Action::EnterSeat { vehicle: to, .. } => vehicle.is_some_and(|only| only != to),
+                _ => true,
+            });
+        }
     }
 
     /// `who`'s queue cleared (`host` the host's two bodies, `View::host`).
@@ -1525,7 +1593,7 @@ impl State {
         self.spell_events.get(n).copied()
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         out.u32(self.numbers.len() as u32);
         for (name, value) in &self.numbers {
             out.string(name);
@@ -1754,12 +1822,7 @@ impl State {
             encode_use(out, intent.talent);
         }
         self.watch.encode(out);
-        out.u32(self.reputation.len() as u32);
-        for (&(a, b), by) in self.reputation.iter() {
-            out.u8(a);
-            out.u8(b);
-            out.u16(*by as u16);
-        }
+        crate::snapshot::encode_standing(&self.reputation, out);
         out.u32(self.traps.len() as u32);
         for (id, trap) in &self.traps {
             out.u32(*id);
@@ -1872,6 +1935,18 @@ impl State {
         for cell in &self.location_cells {
             out.u32(cell.0);
         }
+        self.encode_newest(out);
+    }
+
+    /// What `since::save::M5_SPACE_VEHICLES_SHIPS` added at the end.
+    pub fn encode_newest(&self, out: &mut Writer) {
+        self.galaxy.generated.encode(out);
+        out.u8(u8::from(self.ship_fight.is_some()));
+        if let Some(fight) = &self.ship_fight {
+            fight.encode(out);
+        }
+        self.mods.encode(out);
+        super::quotes::encode(&self.quotes, out);
     }
 
     /// An item template's facts in play (`inventory::facts_in_play`).
@@ -1900,7 +1975,7 @@ impl State {
     /// `known` for a module whose catalog is `next`, leaving one whose
     /// catalog was `last`: the facts of every item in play `next` lacks,
     /// and of every upgrade fitted to one (TSL's `Item::fitted`).
-    pub(crate) fn carry_known(
+    pub fn carry_known(
         &mut self,
         last: &crate::inventory::Catalog,
         next: &crate::inventory::Catalog,
@@ -1917,7 +1992,7 @@ impl State {
         self.items.touch();
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<State, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<State, DecodeError> {
         let mut state = State::default();
         for _ in 0..input.u32()? {
             state.numbers.insert(input.string()?, input.u32()? as i32);
@@ -2125,7 +2200,8 @@ impl State {
         state.watch = Watch::decode(input)?;
         let by_cell = input.since(crate::since::save::REPUTATION_HELD);
         let rep = std::sync::Arc::make_mut(&mut state.reputation);
-        for _ in 0..input.u32()? {
+        let count = input.u32()?;
+        for _ in 0..crate::snapshot::standings_in(count) {
             let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
             if by_cell {
                 rep.insert((a, b), by);
@@ -2133,6 +2209,7 @@ impl State {
                 rep.extend(crate::module::adjustment_cells(a, b, by));
             }
         }
+        crate::snapshot::decode_after_standings(input, count, rep)?;
         for _ in 0..input.u32()? {
             let id = input.u32()?;
             let detected_by = decode_ids(input)?;
@@ -2280,6 +2357,14 @@ impl State {
                 }
                 state.locals.insert((new_owner, kind, idx), val);
             }
+        }
+        if input.since(crate::since::save::M5_SPACE_VEHICLES_SHIPS) {
+            state.galaxy.generated = GeneratedGalaxies::decode(input)?;
+            if input.u8()? != 0 {
+                state.ship_fight = Some(crate::minigame::ShipFight::decode(input)?);
+            }
+            state.mods = super::mods::ModCampaign::decode(input)?;
+            state.quotes = super::quotes::decode(input)?;
         }
         Ok(state)
     }
@@ -2746,6 +2831,13 @@ fn encode_action(out: &mut Writer, action: &Action) {
             out.u32(item.0);
             out.u8(u8::from(*played));
         }
+        Action::EnterSeat { vehicle, seat, run } => {
+            out.u8(ENTER_SEAT);
+            out.u32(vehicle.0);
+            seat.encode(out);
+            out.u8(u8::from(*run));
+        }
+        Action::LeaveSeat => out.u8(LEAVE_SEAT),
     }
 }
 
@@ -2762,6 +2854,9 @@ const PICK_UP: u8 = 60;
 const PUT_DOWN: u8 = 61;
 /// A queued `PlaySound`'s code in a save.
 const SOUND: u8 = 62;
+/// `ActionEnterSeat`'s and `ActionLeaveVehicle`'s codes in a save.
+const ENTER_SEAT: u8 = 63;
+const LEAVE_SEAT: u8 = 64;
 
 fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
     let at = input.at();
@@ -2778,6 +2873,12 @@ fn decode_action(input: &mut Reader) -> Result<Action, DecodeError> {
             },
         },
         1 => Action::Wait { ms: input.u32()? },
+        ENTER_SEAT => Action::EnterSeat {
+            vehicle: ObjectId(input.u32()?),
+            seat: sim_core::InternId::decode(input)?,
+            run: input.u8()? != 0,
+        },
+        LEAVE_SEAT => Action::LeaveSeat,
         9 => Action::Animate {
             animation: input.u16()?,
             ms: input.u32()?,
@@ -2955,6 +3056,7 @@ fn encode_pendings(out: &mut Writer, pendings: &VecDeque<Pending>) {
             }
         }
         out.u32(pending.origin_cell.0);
+        out.u64(pending.after);
     }
 }
 
@@ -3017,12 +3119,16 @@ fn decode_pendings(input: &mut Reader) -> Result<VecDeque<Pending>, DecodeError>
                 },
                 params: None,
                 origin_cell: crate::CellId::ROOT,
+                after: 0,
             };
             if input.since(crate::since::save::CONSOLE_MOD_COMMANDS) {
                 pending.params = decode_params(input, &pending.script)?;
             }
             if input.since(crate::since::save::M4_WORLD_STREAMING) {
                 pending.origin_cell = crate::CellId(input.u32()?);
+            }
+            if input.since(crate::since::save::FIX_MISSING_SAEDHE_AND_CONVERSATION_FACING) {
+                pending.after = input.u64()?;
             }
             Ok(pending)
         })
@@ -3237,11 +3343,13 @@ fn decode_corpses(input: &mut Reader) -> Result<BTreeMap<u32, Corpse>, DecodeErr
 }
 
 impl State {
-    /// The gold `holder` has: the party's (`inventory::PARTY`), else a
-    /// creature's own.
+    /// The gold `holder` has: the party's (`inventory::PARTY`), that of a
+    /// group or a player (`State::payer`), else a creature's own.
     pub fn gold_of(&self, holder: u32) -> i32 {
         if holder == crate::inventory::PARTY {
             self.gold
+        } else if let Some(purse) = self.kept_purse(holder) {
+            i32::try_from(self.mods.money(purse)).unwrap_or(i32::MAX)
         } else {
             self.purses.get(&holder).copied().unwrap_or(0)
         }
@@ -3249,7 +3357,13 @@ impl State {
 
     /// `amount` more gold for `holder` (less for a negative one, never
     /// under none); how much it moved.
-    pub(crate) fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
+    pub fn add_gold(&mut self, holder: u32, amount: i32) -> i32 {
+        if let Some(purse) = self.kept_purse(holder) {
+            let was = self.gold_of(holder);
+            let amount = was.saturating_add(amount).max(0) - was;
+            self.mods.add(purse, i64::from(amount));
+            return amount;
+        }
         let gold = if holder == crate::inventory::PARTY {
             &mut self.gold
         } else {

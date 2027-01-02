@@ -34,7 +34,7 @@ use crate::material::{self, OdysseyMaterial, OdysseyMaterialPlugin};
 use crate::parted_spawn::SpawnJobs;
 use crate::quad_list::{QuadList, Quads};
 use kjk_game::asset_shelf::Shelf;
-use kjk_game::left_scenes::{ForNow, Left};
+use kjk_game::left_scenes::ForNow;
 use kjk_game::lights::{AreaLight, GpuLight, LightList, Lighting, MAX_LIGHTS};
 use kjk_game::room_queries::corners;
 use kjk_game::scene::{
@@ -174,6 +174,7 @@ impl Plugin for ScenePlugin {
                 kjk_game::detail_normals::DetailNormalsPlugin,
                 crate::shadow_rays::ShadowRaysPlugin,
                 kjk_game::surroundings::SurroundingsPlugin,
+                crate::doorway_view::DoorwayViewPlugin,
             ))
             .add_plugins(crate::atmosphere::WeatherAndFogPlugin)
             .add_systems(Startup, kjk_game::scene_camera::spawn_camera)
@@ -187,6 +188,7 @@ impl Plugin for ScenePlugin {
                 // loading-screen swaps, sliced for seamless background evictions).
                 (
                     crate::vram_pressure::enforce_vram_pressure,
+                    follow_camera_with_origin,
                     apply_render_origin_rebase,
                     mark_hidden,
                     (crate::parted_spawn::place_parts, spawn_cells, activate_area)
@@ -230,6 +232,7 @@ impl Plugin for ScenePlugin {
             .init_resource::<DrawnBlades>()
             .init_resource::<RetiredBlades>();
         init_streaming_resources(app);
+        add_step_systems(app);
         app.add_systems(
             Update,
             (
@@ -2167,6 +2170,10 @@ impl<'t> Spawner<'t> {
         if crate::sky_box::is_sky(&placed.ir.name) {
             commands.entity(model_root).insert(crate::sky_box::SkyBox);
         }
+        if placed.ir.name == kjk_game::ship_rooms::SHUTTERS {
+            let shutters = kjk_game::ship_rooms::Shutters;
+            commands.entity(model_root).insert(shutters);
+        }
         commands.entity(parent).add_child(model_root);
         let room_merge =
             is_room && self.room.is_some() && kjk_game::render_options::merge_rooms_enabled();
@@ -3367,11 +3374,21 @@ impl<'t> Spawner<'t> {
                     .vertex_light(light.is_some())
                     .room_glow(placed.room_glow)
                     .culled(culled)
+                    .of_room(is_room)
                     .ranked(match (is_room, surface) {
                         (true, Surface::OpaqueAlpha) => texture
                             .and_then(|name| self.irs.get(name))
                             .map_or(0.0, |texture| 1.0 - texture.sort_key().clamp(0.0, 1.0)),
-                        (false, Surface::OpaqueAlpha) => crate::material::OBJECTS_RANK,
+                        (false, Surface::OpaqueAlpha) => {
+                            let key = texture
+                                .and_then(|name| self.irs.get(name))
+                                .map_or(1.0, |texture| texture.sort_key());
+                            if key == asset_odyssey::texture::ON_THE_FLOOR {
+                                crate::material::FLOOR_RANK
+                            } else {
+                                crate::material::OBJECTS_RANK
+                            }
+                        }
                         _ => 0.0,
                     });
                     if character && !any_water {
@@ -4072,15 +4089,22 @@ impl<'t> Spawner<'t> {
     /// The material one mesh of a blade a mod ships is drawn with
     /// (`BladeSpec::meshes`): by its texture's TXI, as KOTOR draws a hilt's
     /// mesh (its glows added), lit as `Lighting::shipped_blade` says, its
-    /// flip-book cycling. `None` when its texture did not load.
+    /// flip-book cycling. `plane` says for one of the blade's own planes
+    /// (`BladeSpec::planes`) whether it covers what is behind it. `None`
+    /// when its texture did not load.
     fn shipped_material(
         &mut self,
         stores: &mut Stores,
         part: &asset_odyssey::model::MeshIr,
+        plane: Option<bool>,
     ) -> Option<Handle<OdysseyMaterial>> {
         let (name, image) = self.textures.get_key_value(part.texture.as_deref()?)?;
         let facts = &self.irs.get(*name)?.facts;
-        let made = shipped_odyssey_material(Some(image.clone()), part, facts, &self.area);
+        let image = Some(image.clone());
+        let made = match plane {
+            Some(covers) => blade_plane_material(image, part, (facts, covers), &self.area),
+            None => shipped_odyssey_material(image, part, facts, &self.area),
+        };
         let material = stores.materials.add(made);
         if let Some((frames, fps)) = self.frames.get(*name) {
             self.flipbooks
@@ -4102,9 +4126,18 @@ impl<'t> Spawner<'t> {
     ) {
         let mut parts = Vec::new();
         let mut shipped = Vec::new();
+        let facts = |name: &str| self.irs.get(name).map(|texture| &texture.facts);
+        let planes = kjk_game::weapons::blade_planes(&spec.planes, facts);
+        let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
+        let reach = if spec.meshes.is_empty() {
+            kjk_game::weapons::planes_reach(&planes, origin, dir)
+        } else {
+            spec.reach
+        };
         if !spec.trail_only {
-            for part in &spec.meshes {
-                let Some(material) = self.shipped_material(stores, part) else {
+            let own = planes.iter().map(|&(plane, covers)| (plane, Some(covers)));
+            for (part, plane) in spec.meshes.iter().map(|part| (part, None)).chain(own) {
+                let Some(material) = self.shipped_material(stores, part, plane) else {
                     continue;
                 };
                 let mesh = stores.meshes.add(blade_mesh(Vec::new(), Vec::new()));
@@ -4129,6 +4162,19 @@ impl<'t> Spawner<'t> {
             .own
             .as_deref()
             .and_then(|name| kjk_game::weapons::own_colour(name, self.irs.get(name)?));
+        // A blade of its own planes is as bright as those that add light, or
+        // as its texture is when none does.
+        let own = match planes.first().filter(|_| spec.meshes.is_empty()) {
+            Some((plane, covers)) => plane.texture.as_deref().and_then(|name| {
+                let texture = self.irs.get(name)?;
+                if *covers {
+                    Some(kjk_game::weapons::covering_colour(texture))
+                } else {
+                    kjk_game::weapons::own_colour(name, texture)
+                }
+            }),
+            None => own,
+        };
         // The trail keeps its texture: its colour is its vertices'.
         let material = |name: &str, recolour: bool, glow: f32| {
             let made = OdysseyMaterial::new(
@@ -4210,7 +4256,6 @@ impl<'t> Spawner<'t> {
             glow_parts.push(glow.drawn());
             glow_parts.push(core.drawn());
         }
-        let (origin, dir) = (Vec3::from_array(spec.origin), Vec3::from_array(spec.dir));
         if !spec.trail.is_empty() || spec.live {
             trail_parts.push(trail_quads.drawn());
             if let Some(core) = &trail_core {
@@ -4275,7 +4320,8 @@ impl<'t> Spawner<'t> {
             })
             .id();
         self.join_cell(commands, parent);
-        commands.entity(parent).insert(Blade {
+        let belongs = kjk_game::doorways::GoesWith(hilt);
+        commands.entity(parent).insert(belongs).insert(Blade {
             spec: index,
             live: spec.live.then(Live::default),
             trail_only: spec.trail_only,
@@ -4309,7 +4355,7 @@ impl<'t> Spawner<'t> {
             glow_entities,
             trail_entities,
             shipped,
-            reach: spec.reach,
+            reach,
             capsule: capsule_parts,
         });
     }
@@ -5497,6 +5543,16 @@ pub(crate) fn add_spawn_systems(app: &mut App) {
             )
                 .chain(),
         );
+    add_step_systems(app);
+}
+
+/// Registers what runs at the end of a frame in which the player stepped through a doorway. The
+/// game and the headless streaming probes both call it.
+fn add_step_systems(app: &mut App) {
+    app.add_systems(
+        Last,
+        forget_left_models.run_if(resource_exists::<ModelsLeft>),
+    );
 }
 
 /// Active shifted `WATER_SDF_PARAMS` mirror so `apply_render_origin_rebase`
@@ -5520,6 +5576,38 @@ pub(crate) struct RebaseResources<'w> {
     water_sdf: Option<ResMut<'w, ActiveWaterSdfParams>>,
     rain_params: Option<ResMut<'w, crate::rain::MapParams>>,
     rain_exposure: Option<ResMut<'w, crate::rain::RainExposure>>,
+}
+
+/// Keeps the render origin near the camera, so that a ship far from the middle
+/// of its area is drawn without trembling (`RenderOrigin::follow_camera`).
+pub(crate) fn follow_camera_with_origin(
+    cameras: Query<&Transform, With<FlyCamera>>,
+    mut origin: Option<ResMut<RenderOrigin>>,
+    temporal: Option<Res<kjk_game::temporal::Temporal>>,
+    mut facts: Option<ResMut<console::DumpFacts>>,
+) {
+    let (Ok(camera), Some(origin)) = (cameras.single(), origin.as_mut()) else {
+        return;
+    };
+    if let Some(facts) = facts.as_mut().filter(|facts| facts.wanted()) {
+        let used = temporal.map(|temporal| temporal.used.name());
+        facts.0.insert(
+            "render_origin".into(),
+            serde_json::json!({
+                "at_m": origin.origin_mm.map(|mm| mm as f64 / 1_000.0),
+                "moves": origin.generation,
+                "antialias": used,
+            }),
+        );
+    }
+    let mut now = **origin;
+    let within = kjk_game::scene::origin_distances();
+    if now
+        .follow_camera_within(camera.translation, within)
+        .is_some()
+    {
+        **origin = now;
+    }
 }
 
 /// Applies a snapped [`RenderOrigin`] floating-origin rebase atomically across
@@ -5554,6 +5642,8 @@ pub(crate) fn apply_render_origin_rebase(
         return;
     }
     let epoch_changed = origin.epoch != last_state.0;
+    // `RenderOrigin::follow_frame` begins an epoch too, and nothing that is drawn moves then.
+    let stays = epoch_changed && origin.frame.is_some() && origin.frame == last_state.1;
     // On an epoch discontinuity (`RenderOrigin::reset()` or `enter_frame()`),
     // resync cached origin and recompute cell roots WITHOUT applying a stale
     // translation delta to cameras, atmosphere, or temporal caches (`H2`).
@@ -5644,8 +5734,12 @@ pub(crate) fn apply_render_origin_rebase(
         }
     }
 
-    // 5. Honest 1-frame TAA/DLSS temporal cut (`H2`).
-    if let Some(cut) = res.temporal_cut.as_deref_mut() {
+    // 5. Honest 1-frame TAA/DLSS temporal cut (`H2`). After a shift the history moves along
+    // (`kjk_game::temporal`).
+    if shift_bevy == Vec3::ZERO
+        && !stays
+        && let Some(cut) = res.temporal_cut.as_deref_mut()
+    {
         cut.0 = true;
     }
 
@@ -5742,10 +5836,34 @@ pub(crate) struct ActivateAreaState<'w, 's> {
     /// The blades are no children of their cell's root.
     blades: Query<'w, 's, (Entity, &'static CellMember), With<Blade>>,
     lives: Option<ResMut<'w, LiveBlades>>,
-    /// How many live blades each scene that the player left has.
-    left_lives: Local<'s, Left<usize>>,
+    /// The cell whose blades `lives` has.
+    lives_of: Local<'s, Option<RenderCell>>,
     for_now: Query<'w, 's, Entity, With<ForNow>>,
     parents: Query<'w, 's, &'static ChildOf>,
+    swap: Option<Res<'w, kjk_game::sim_host::SceneSwap>>,
+}
+
+/// The player stepped through a doorway in this frame, so models for a moment can be left in the
+/// scene before.
+#[derive(Resource)]
+pub(crate) struct ModelsLeft;
+
+/// Removes the models for a moment that no view took along through a doorway.
+fn forget_left_models(
+    models: Query<Entity, With<ForNow>>,
+    parents: Query<&ChildOf>,
+    roots: Query<(), (With<CellSceneRoot>, With<DormantCell>)>,
+    mut commands: Commands,
+) {
+    commands.remove_resource::<ModelsLeft>();
+    for model in &models {
+        if parents
+            .iter_ancestors(model)
+            .any(|parent| roots.contains(parent))
+        {
+            commands.entity(model).try_despawn();
+        }
+    }
 }
 
 /// An entity of a cell, for `activate_area`: whether it sleeps, whether it is a
@@ -5807,12 +5925,18 @@ pub(crate) fn activate_area(
             .entity(blade)
             .try_insert((Visibility::Hidden, DormantCell));
     }
-    // Some of them are on a hook of a body, and not right under the root.
-    for model in &state.for_now {
+    // Some of them are on a hook of a body, and not right under the root. After a
+    // step through a doorway the views take them along in this frame, and
+    // `forget_left_models` removes the others.
+    let is_step = (state.swap.as_deref()).is_some_and(|swap| swap.step.is_some());
+    for model in state.for_now.iter().filter(|_| !is_step) {
         let mut above = state.parents.iter_ancestors(model);
         if above.any(|parent| hidden_roots.contains(&parent)) {
             commands.entity(model).try_despawn();
         }
+    }
+    if is_step {
+        commands.insert_resource(ModelsLeft);
     }
     // Wait until the primary cell has been spawned by `spawn_cells` (`M2`):
     // do NOT bump `PrimarySceneRev` until activation actually runs.
@@ -5860,6 +5984,14 @@ pub(crate) fn activate_area(
         scenes.mark_activated();
         return;
     };
+    // The scene that was left also has the blades that the views added to it.
+    if let Some(left) = state.lives_of.filter(|left| *left != primary_cell)
+        && let Some(area) = (scenes.entry_mut(left)).and_then(|entry| entry.area_data.as_mut())
+        && let Some(lives) = state.lives.as_deref()
+    {
+        area.blades_count = area.blades_count.max(lives.0.len());
+    }
+    *state.lives_of = Some(primary_cell);
     let Some(entry) = scenes.entry(primary_cell) else {
         scenes.mark_activated();
         return;
@@ -6046,12 +6178,8 @@ pub(crate) fn activate_area(
             }
         }
 
-        // Every blade is out until a view lights it. A scene that the player
-        // comes back to also has the blades that the views added to it.
-        let mut blades = (state.lives.as_ref()).map_or(0, |lives| lives.0.len());
-        state.left_lives.follow(&mut blades, Some(&*scenes), true);
-        let lives = LiveBlades(vec![LiveBlade::default(); blades.max(area.blades_count)]);
-        commands.insert_resource(lives);
+        // Every blade is out until a view lights it.
+        commands.insert_resource(LiveBlades(vec![LiveBlade::default(); area.blades_count]));
         let mut shifted_lights = area.lights.clone();
         if cell_offset_bevy != Vec3::ZERO {
             for light in &mut shifted_lights {
@@ -7013,12 +7141,7 @@ pub(crate) fn shipped_odyssey_material(
     // Shipped blade materials never bind an envmap, so a blade texture's
     // alpha is always coverage rather than an envmap mask (`OpaqueEnvMasked`).
     blade_facts.envmap = None;
-    if blade_facts.blending == asset_odyssey::texture::Blending::Default
-        && blade_facts
-            .odd_blending
-            .as_deref()
-            .is_some_and(|v| v.eq_ignore_ascii_case("additive"))
-    {
+    if blade_facts.adds_light() {
         blade_facts.blending = asset_odyssey::texture::Blending::Additive;
     }
     let raw_surface = kjk_game::surface::surface(
@@ -7039,6 +7162,27 @@ pub(crate) fn shipped_odyssey_material(
         .culled(!blade_facts.decal)
         .glowing(shipped_glow(surface, has_alpha))
         .unlit_unshadowed()
+}
+
+/// The material of one of a blade's own planes (`BladeSpec::planes`), which
+/// the games draw from both sides. One that `covers` what is behind it is
+/// blended by its alpha and drawn over the blade's other planes, which lie in
+/// the same place. A cut-out one (`blending punchthrough`) is too, because
+/// the solid surfaces are drawn before the ones that add light, and the
+/// blade's halo would then brighten its dark core.
+fn blade_plane_material(
+    image: Option<Handle<Image>>,
+    part: &asset_odyssey::model::MeshIr,
+    (facts, covers): (&asset_odyssey::texture::TextureFacts, bool),
+    area: &kjk_game::lights::AreaLight,
+) -> OdysseyMaterial {
+    let mut facts = facts.clone();
+    if covers {
+        facts.blending = asset_odyssey::texture::Blending::Default;
+    }
+    shipped_odyssey_material(image, part, &facts, area)
+        .culled(false)
+        .over(covers)
 }
 
 /// How many times as bright one mesh of a blade a mod ships is drawn under
@@ -7147,7 +7291,7 @@ fn flicker(seconds: f32, salt: u32) -> f32 {
 /// exactly one scene camera.
 #[allow(clippy::too_many_arguments)]
 fn draw_blades(
-    (time, held): (Res<Time>, Res<AnimationTime>),
+    (time, held, render_origin): (Res<Time>, Res<AnimationTime>, Option<Res<RenderOrigin>>),
     mut blades: Query<&mut Blade, Without<DormantCell>>,
     lives: Res<LiveBlades>,
     mut drawn: ResMut<DrawnBlades>,
@@ -7372,7 +7516,8 @@ fn draw_blades(
         if blade.live.is_some()
             && let Some(slot) = drawn.0.get_mut(blade.spec)
         {
-            *slot = Some([to_game * origin, to_game * start]);
+            // In the level, wherever the render origin is now.
+            *slot = Some([origin, start].map(|at| to_game_world(at, render_origin.as_deref())));
         }
         // A blade its mod ships: its own meshes, stretched to the length.
         if !blade.shipped.is_empty() {
@@ -7710,6 +7855,10 @@ pub fn visual_probes() -> sim::probe::Checks {
         (
             "shipped 3D blade core is unlit and unshadowed",
             shipped_blade_unlit_unshadowed_probe(),
+        ),
+        (
+            "a drawn blade's place in the level does not move with the render origin",
+            drawn_blade_origin_probe(),
         ),
         (
             "empty creature weapon model falls back to variation 001",
@@ -8093,6 +8242,148 @@ fn shipped_blade_unlit_unshadowed_probe() -> Result<String, String> {
             blended.is_unlit_unshadowed()
         ),
     )
+}
+
+/// One lit blade drawn with the render origin at the level's and with it moved
+/// off, as in a world of several levels: `DrawnBlades` has it at its place in
+/// the level both times.
+#[cfg(feature = "probes")]
+fn drawn_blade_origin_probe() -> Result<String, String> {
+    use bevy::ecs::system::{RunSystemOnce, SystemState};
+
+    let hilt_at = Vec3::new(40.0, -12.0, 1.0);
+    let drawn = |origin_mm: [i64; 3]| -> Result<[Vec3; 2], String> {
+        let origin = RenderOrigin {
+            origin_mm,
+            ..default()
+        };
+        let mut world = World::new();
+        world.init_resource::<Time>();
+        world.init_resource::<AnimationTime>();
+        world.init_resource::<Assets<Mesh>>();
+        world.init_resource::<Assets<ShaderBuffer>>();
+        world.init_resource::<Assets<OdysseyMaterial>>();
+        world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+        world.init_resource::<BladeLights>();
+        world.init_resource::<DumpFacts>();
+        world.init_resource::<DrawnBlades>();
+        world.insert_resource(origin);
+        world.insert_resource(LiveBlades(vec![LiveBlade {
+            lit: true,
+            trail_ms: 0.0,
+        }]));
+        world.spawn((GlobalTransform::IDENTITY, FlyCamera::default()));
+        let at = kjk_game::scene::to_bevy_world(hilt_at, Some(&origin));
+        let hilt = world.spawn(GlobalTransform::from_translation(at)).id();
+        let mut state: SystemState<crate::quad_list::SprayStores> = SystemState::new(&mut world);
+        let mut quads = {
+            let mut stores = (state.get_mut(&mut world)).map_err(|error| format!("{error:?}"))?;
+            [(); 3].map(|()| {
+                let area = kjk_game::lights::AreaLight::ambient([0.2; 3]);
+                let facts = TextureFacts::default();
+                let look = shipped_odyssey_material(None, &probe_blade_core(), &facts, &area);
+                let (meshes, buffers, materials) = stores.assets();
+                Some(QuadList::new(look, false, (meshes, buffers, materials)))
+            })
+        };
+        let mut quads = || {
+            quads
+                .iter_mut()
+                .find_map(Option::take)
+                .expect("three are made")
+        };
+        world.spawn(Blade {
+            spec: 0,
+            live: Some(Live::default()),
+            trail_only: false,
+            hilt,
+            origin: Vec3::ZERO,
+            dir: Vec3::Y,
+            length: 40.0,
+            radius: 3.0,
+            glow: quads(),
+            core: quads(),
+            extend: Vec::new(),
+            period: 0.0,
+            trail: Vec::new(),
+            trail_quads: quads(),
+            trail_core: None,
+            trail_color: [1.0; 3],
+            shown: Vec::new(),
+            glow_empty: true,
+            trail_empty: true,
+            glow_entities: Vec::new(),
+            trail_entities: Vec::new(),
+            shipped: Vec::new(),
+            reach: 0.0,
+            capsule: Vec::new(),
+        });
+        (world.run_system_once(draw_blades)).map_err(|error| format!("{error:?}"))?;
+        let drawn = world.resource::<DrawnBlades>().0.first().copied();
+        drawn.flatten().ok_or("no blade was drawn".to_string())
+    };
+    let (here, moved) = (drawn([0; 3])?, drawn([144_000, -72_000, 24_000])?);
+    let off = |ends: [Vec3; 2]| ends[0].distance(hilt_at);
+    sim::probe::check(
+        off(here) < 1e-3 && off(moved) < 1e-3 && here[1].distance(moved[1]) < 1e-3,
+        format!(
+            "the hilt is off by {} m, and by {} m",
+            off(here),
+            off(moved)
+        ),
+    )
+}
+
+/// The planes of a mod's blade with a black core (`blade_plane_material`).
+/// The halo adds light. The core is blended over it, whether its TXI says
+/// `blending punchthrough`, `decal 1` or nothing. Both are drawn from both
+/// sides, unlit, and no brighter than their textures.
+#[cfg(feature = "probes")]
+pub fn blade_plane_probes() -> sim::probe::Checks {
+    use asset_odyssey::texture::Blending;
+    let part = probe_blade_core();
+    let area = kjk_game::lights::AreaLight::ambient([0.2; 3]);
+    let halo = (Blending::Additive, true);
+    let cores = [
+        (Blending::PunchThrough, false),
+        (Blending::Default, true),
+        (Blending::Default, false),
+    ];
+    let mut wrong = Vec::new();
+    let mut bias = |(blending, decal), covers| {
+        let facts = TextureFacts {
+            blending,
+            decal,
+            alpha: true,
+            ..Default::default()
+        };
+        let made = blade_plane_material(None, &part, (&facts, covers), &area);
+        let surface = if covers {
+            Surface::Blend
+        } else {
+            Surface::Additive
+        };
+        if made.surface != surface
+            || made.culled
+            || made.params.glow.x != 1.0
+            || !made.is_unlit_unshadowed()
+        {
+            wrong.push(format!(
+                "{blending:?}, decal {decal}: {:?}, culled {}, glow {}",
+                made.surface, made.culled, made.params.glow.x
+            ));
+        }
+        Material::depth_bias(&made)
+    };
+    let halo = bias(halo, false);
+    let over = cores.map(|core| bias(core, true));
+    vec![(
+        "a dark core is drawn over its halo",
+        sim::probe::check(
+            wrong.is_empty() && over.iter().all(|&core| core > halo),
+            format!("wrong {wrong:?}, the halo sorts at {halo}, the cores at {over:?}"),
+        ),
+    )]
 }
 
 #[cfg(feature = "probes")]

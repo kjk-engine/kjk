@@ -30,6 +30,7 @@ use crate::cast::Hitboxes;
 use crate::fight_effects::Added;
 use crate::fx_model::{Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
+use crate::left_scenes::TakenAlong;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_spawn::{Batch, SpawnModels};
@@ -137,9 +138,9 @@ pub(crate) fn uninstall(world: &mut World) {
 }
 
 /// The grenade rows' `projmodel`, read for `module`.
-fn table(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
+pub(crate) fn table(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
     let Some(spells) = installer
-        .resolver(module)
+        .resolver_of_place(module)
         .ok()
         .and_then(|resolver| resolver.two_da("spells"))
     else {
@@ -326,6 +327,20 @@ fn draw_with(
     mut commands: Commands,
 ) {
     let view = &mut *view;
+    if let Some(step) = swap.step_since(view.generation)
+        && let Some((root, cell)) = roots.iter().next().zip(primary.cell())
+    {
+        view.generation = swap.generation;
+        let along = TakenAlong::new(step, (root, cell), None);
+        let (_, turn, _) = along.by.to_scale_rotation_translation();
+        for live in view.live.values_mut() {
+            live.spawned.go_on(&along, &mut commands);
+            live.turn = turn * live.turn;
+        }
+        for (spawned, _) in view.held.values_mut() {
+            spawned.go_on(&along, &mut commands);
+        }
+    }
     if swap.generation != view.generation {
         view.generation = swap.generation;
         view.table = None;

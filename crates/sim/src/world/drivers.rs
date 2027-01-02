@@ -49,11 +49,17 @@
 //! party (`kjk sim probes`), and that a save made alone, hosted for three
 //! (`Save::world`), gives its companions to the guests who join.
 
+mod absent;
+mod newcomers;
+
+pub(in crate::world) use newcomers::own_only;
+
 use bevy_ecs::prelude::*;
 
 use super::{Avatar, Fighting, Id, Inputs, Object, Player, SeatsHeld};
 use crate::combat::fighter::Life;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::script::dialogue::Release;
 use crate::snapshot::SimId;
 
@@ -192,13 +198,17 @@ fn plays(
 /// first seat's switch (`switch::sync`) first: the creature it plays is no
 /// guest's to drive or keep.
 pub(super) fn assign(world: &mut World) {
+    absent::settle(world);
+    newcomers::arrive(world);
     super::switch::sync(world);
     let held = world.resource::<SeatsHeld>().0;
     let now = world.resource::<super::Clock>().time_ms;
     // A phantom seat speaks for no body: it only flies a droid.
     let phantoms = world.resource::<Phantoms>().0;
     let mut inputs = world.resource::<Inputs>().0.clone();
-    for seat in (1..held).filter(|seat| phantoms & (1 << seat) != 0) {
+    // Neither does a guest in a project whose guests play characters of their own.
+    let own_only = newcomers::own_only(world);
+    for seat in (1..held).filter(|seat| own_only || phantoms & (1 << seat) != 0) {
         inputs.remove(Seat(seat));
     }
     let table = &world.resource::<super::scripts::Scripts>().state.party;
@@ -213,12 +223,12 @@ pub(super) fn assign(world: &mut World) {
     // The companion leading the party is seat 0's body (`super::lent`).
     let lent = super::lent(table);
     let players: Vec<Seat> = world
-        .query_filtered::<&Avatar, Without<Object>>()
+        .kept_filtered::<&Avatar, Without<Object>>()
         .iter(world)
         .map(|avatar| avatar.0)
         .collect();
     let mut members: Vec<Member> = world
-        .query_filtered::<(Entity, &Id, &Fighting), (With<Object>, With<Player>)>()
+        .kept_filtered::<(Entity, &Id, &Fighting), (With<Object>, With<Player>)>()
         .iter(world)
         .map(|(entity, id, fighting)| {
             let follows = fighting.0.mind.leader.is_some();
@@ -393,12 +403,3 @@ pub(super) fn assign(world: &mut World) {
         super::switch::look_on(&mut body, Some(angles));
     }
 }
-
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub(in crate::world) mod probes;
-#[cfg(feature = "probes")]
-pub use probes::{droid_take, led_party, probes};

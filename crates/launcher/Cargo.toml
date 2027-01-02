@@ -28,6 +28,7 @@ game_heat.workspace = true
 game_eyes.workspace = true
 game_impostors.workspace = true
 game_crowns.workspace = true
+game_space.workspace = true
 # Bevy's own features from the command line (`--features bevy/...`), as CI's
 # screenshot job builds kjk. kjk already builds Bevy, so this adds nothing.
 bevy.workspace = true
@@ -40,18 +41,23 @@ bevy.workspace = true
 embed-resource = "3.0.12"
 
 [features]
-default = ["checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "steam", "wasm-mods"]
+# `kjk/default` is the same list. The approved tests build kjk with it, and
+# they can only reuse `cargo kjk-probes`'s kjk when both name it.
+default = ["kjk/default", "checks", "combat-action", "combat-rtwp", "editor_tools", "relay", "script-mods", "space", "steam", "vehicles", "wasm-mods"]
 checks = ["kjk/checks"]
 combat-action = ["kjk/combat-action"]
 combat-rtwp = ["kjk/combat-rtwp"]
-probes = ["kjk/probes", "game_grass/probes", "game_effects/probes", "game_water/probes", "game_fires/probes", "game_impostors/probes", "game_sky/probes", "game_distance/probes", "game_blown_sand/probes", "game_heat/probes", "game_eyes/probes", "game_crowns/probes"]
+vehicles = ["kjk/vehicles"]
+space = ["kjk/space"]
+probes = ["kjk/probes", "game_space/probes", "game_grass/probes", "game_effects/probes", "game_water/probes", "game_fires/probes", "game_impostors/probes", "game_sky/probes", "game_distance/probes", "game_blown_sand/probes", "game_heat/probes", "game_eyes/probes", "game_crowns/probes"]
 editor_tools = ["kjk/editor_tools"]
 steam = ["kjk/steam"]
 relay = ["kjk/relay"]
 dlss = ["kjk/dlss"]
 wasm-mods = ["kjk/wasm-mods"]
+script-mods = ["kjk/script-mods"]
 fsr = ["kjk/fsr"]
-disk-shaders = ["kjk/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_fires/disk-shaders", "game_impostors/disk-shaders", "game_sky/disk-shaders", "game_distance/disk-shaders", "game_blown_sand/disk-shaders", "game_heat/disk-shaders", "game_eyes/disk-shaders", "game_crowns/disk-shaders"]
+disk-shaders = ["kjk/disk-shaders", "game_space/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_fires/disk-shaders", "game_impostors/disk-shaders", "game_sky/disk-shaders", "game_distance/disk-shaders", "game_blown_sand/disk-shaders", "game_heat/disk-shaders", "game_eyes/disk-shaders", "game_crowns/disk-shaders"]
 
 [lints]
 workspace = true

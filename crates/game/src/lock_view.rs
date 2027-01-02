@@ -94,10 +94,12 @@ fn send(
             told.0.push(words(&line, Some(&mut ui)));
             continue;
         };
+        let me = snapshot.body(own.0).map_or(0, |me| me.id.0);
+        let pack = snapshot.goods.pack_of(me);
         let carried = |template: &str| {
             snapshot
                 .goods
-                .carried(sim::inventory::PARTY)
+                .carried(pack)
                 .find(|(_, item)| item.is(template))
                 .map(|(id, _)| id)
         };

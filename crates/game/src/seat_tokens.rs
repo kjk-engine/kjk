@@ -11,6 +11,10 @@
 //! 306). With the token kept here, the restarted game joins with it and the
 //! host gives it back its own seat and companion.
 //!
+//! A running server (`kjk-server`) keeps the seat of every player who has a character, also after
+//! the player left on purpose. A player who flies to another server keeps the same token there,
+//! so the file gets an entry for that server too.
+//!
 //! Only a player's game keeps and reads the file (`crash::PlayerRun`), so
 //! scripted and headless runs join as they always did.
 

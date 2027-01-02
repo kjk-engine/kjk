@@ -454,7 +454,7 @@ const TRAITS: u8 = traits::LIGHT
 const WEAPON_TRAITS: u8 = weapon_traits::DOOR_CUTTING | weapon_traits::DOOR_SABERING;
 
 impl Property {
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         match self {
             Property::Enhancement(by) => {
                 out.u8(0);
@@ -535,7 +535,7 @@ impl Property {
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Property, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Property, DecodeError> {
         let at = input.at();
         let damage_row = |input: &mut Reader| -> Result<u8, DecodeError> {
             let at = input.at();

@@ -13,8 +13,9 @@ pub mod atmosphere;
 pub mod bake_swap;
 mod blade_debug;
 mod built_material;
-mod hide_material;
 pub mod cell_streamer;
+pub mod creature_prints;
+pub mod doorway_view;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;
@@ -24,19 +25,19 @@ pub mod fitted_lights;
 pub mod fog_beams;
 pub mod fog_grid;
 mod footprints;
-pub mod ground_canvas;
-pub mod creature_prints;
-pub mod sand_maps;
 pub mod fx_looks;
+pub mod ground_canvas;
 mod gui_scene_view;
+mod hide_material;
 pub mod lanes;
 mod leaf_outline;
 pub mod legacy_blend;
-pub mod shader_clock;
 #[cfg(feature = "probes")]
 pub mod m2_stream_probes;
 #[cfg(feature = "probes")]
 pub mod m3_stream_probes;
+pub mod sand_maps;
+pub mod shader_clock;
 #[cfg(feature = "probes")]
 pub use entity_cull::probes as entity_cull_probes;
 #[cfg(feature = "probes")]
@@ -49,6 +50,8 @@ pub use legacy_blend::probes as legacy_blend_probes;
 pub use mesh_shapes::probes as mesh_shapes_probes;
 pub mod gpu_particles;
 pub mod hiz;
+#[cfg(feature = "probes")]
+pub use sky_box::probes as sky_box_probes;
 mod long_spans;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;

@@ -75,8 +75,3 @@ pub(crate) fn decode(input: &mut Reader) -> Result<Vec<OnObject>, DecodeError> {
     }
     Ok(visuals)
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;

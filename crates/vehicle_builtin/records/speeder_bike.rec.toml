@@ -1,0 +1,71 @@
+schema = 1
+record = "kjk.vehicles:vehicle/speeder_bike"
+
+[fields]
+name = "Speeder bike"
+model = "plc_swpbike1"
+# The origin of the model is on the ground, and its front is on its other side.
+model_at = [0.0, 0.0, -0.9]
+model_turn_deg = [180.0, 0.0, 0.0]
+mass_kg = 320
+hull = [
+    { at = [-1.4, 0.0, -0.13], half = [2.0, 0.32, 0.37] },
+    { at = [1.35, 0.68, -0.18], half = [2.0, 0.4, 0.23] },
+    { at = [1.35, -0.68, -0.18], half = [2.0, 0.4, 0.23] },
+]
+tuning = { air = "kjk.vehicles:handling/speeder_hover" }
+hull_points = 400
+armour = "light"
+# A bike is small.
+signature = 0.3
+
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [-0.75, 0.0, 0.2]
+pose = "kjk.vehicles:anim/ride_low"
+enter = "kjk.vehicles:anim/mount"
+enter_ms = 900
+leave = "kjk.vehicles:anim/dismount"
+leave_ms = 800
+channels = ["flight"]
+camera = "chase_low"
+# The eyes of the pilot, who leans over the handles.
+camera_at = [-0.2, 0.0, 0.88]
+exits = [[-1.2, 1.2, -0.4], [-1.2, -1.2, -0.4]]
+open = true
+
+# The model looks to its other side, so its right pedal is on the left of the pilot.
+[fields.seats.pilot.ik]
+hands = ["SWBk_Handles04", "SWBk_Handles04"]
+hands_at = [[-0.14, 0.28, 0.03], [-0.14, -0.28, 0.03]]
+feet = ["SWBk_PedR04", "SWBk_PedL04"]
+feet_at = [[0.03, 0.10, 0.11], [0.03, -0.10, 0.11]]
+
+[fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-1.45, 0.0, 0.4]
+pose = "kjk.vehicles:anim/ride_upright"
+enter = "kjk.vehicles:anim/mount"
+enter_ms = 900
+leave = "kjk.vehicles:anim/dismount"
+leave_ms = 800
+exits = [[-1.8, 1.2, -0.4], [-1.8, -1.2, -0.4]]
+open = true
+
+# The passenger holds on to the pilot.
+[fields.seats.passenger.ik]
+hands_at = [[-0.85, 0.2, 0.45], [-0.85, -0.2, 0.45]]
+feet_at = [[-1.65, 0.42, -0.25], [-1.65, -0.42, -0.25]]
+
+[fields.hardpoints.booster]
+kinds = ["booster", "engine"]
+size = 1
+socket = "exhaust_root"
+at = [-3.0, 0.0, 0.0]
+
+[fields.hardpoints.paint]
+order = 1
+kinds = ["paint"]
+size = 1

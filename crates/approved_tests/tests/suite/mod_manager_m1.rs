@@ -25,6 +25,11 @@ pub(crate) struct Temp(pub(crate) PathBuf);
 
 impl Temp {
     pub(crate) fn new(name: &str) -> Temp {
+        // The program says this at its start. Without it, a game that a test
+        // opens has no vehicles and no star systems of kjk, and the check
+        // refuses a mod that uses them.
+        #[cfg(feature = "rig")]
+        kjk_game::installs::set_engine(kjk::engine().clone());
         let dir = std::env::temp_dir().join(format!("kjk-m1-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("makes the test folder");

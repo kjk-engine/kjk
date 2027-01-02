@@ -226,12 +226,12 @@ fn a_layer_is_loose_sand_when_its_material_says_so() {
         Ground::parse_with(&text, Path::new("x.toml"), Some(&table)).map(|g| g.loose_layers())
     };
     let wind = "sand_wind = [-3.76, 1.37]";
-    let both = layer("clay", "") + &layer("drift", "");
+    let both = layer("clay", "") + layer("drift", "").as_str();
     // Only the marked layer is loose sand, with a wind or without one.
     assert_eq!(loose("", &both).unwrap(), [0.0, 1.0, 0.0, 0.0]);
     assert_eq!(loose(wind, &both).unwrap(), [0.0, 1.0, 0.0, 0.0]);
     // The layer's own key wins over its material's.
-    let own = layer("clay", "loose = true\n") + &layer("drift", "loose = false\n");
+    let own = layer("clay", "loose = true\n") + layer("drift", "loose = false\n").as_str();
     assert_eq!(loose("", &own).unwrap(), [1.0, 0.0, 0.0, 0.0]);
     // No layer is marked: a wind makes all of it loose sand, as before.
     assert_eq!(loose(wind, &layer("clay", "")).unwrap(), [1.0; 4]);

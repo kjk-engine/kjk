@@ -896,12 +896,37 @@ pub(crate) fn change_area_run(state: &mut EditorState, change: studio_core::sett
     use studio_core::settings::AreaChange;
     let key = match &change {
         AreaChange::Property(label, _) | AreaChange::Are(label, _) => format!("area {label}"),
+        // Every room at once is one step to undo.
+        AreaChange::RoomAcoustics(..) => "area echo".to_string(),
         _ => return change_area(state, change),
     };
     let base = (state.editor.project.map.is_none() && state.editor.project.are.is_none())
         .then(|| install_are(state))
         .flatten();
     state.apply_run(&key, Edit::Area { change, base });
+}
+
+/// The rooms of the level, each with its number of the kind of room it is, if
+/// it has one. A new map's rooms have an entry in its ARE, `are`, once one is
+/// set.
+pub(crate) fn echoing_rooms(
+    state: &EditorState,
+    are: &fmt_odyssey::gff::Gff,
+) -> Vec<(String, Option<u32>)> {
+    let listed = studio_core::settings::room_acoustics(are);
+    let project = &state.editor.project;
+    match &project.map {
+        Some(map) => (0..map.rooms.len())
+            .map(|at| {
+                let name = map_build::kotor::room_name(&project.module, at);
+                let kind = (listed.iter())
+                    .find(|(room, _)| room.eq_ignore_ascii_case(&name))
+                    .and_then(|(_, kind)| *kind);
+                (name, kind)
+            })
+            .collect(),
+        None => listed,
+    }
 }
 
 /// `edit area ...`: the area's music, ambient sound, fog, ambient light and
@@ -1011,6 +1036,23 @@ pub(super) fn area_command(state: &mut EditorState, words: &[&str]) -> Result<()
             AreaChange::Are("Flags".into(), GffValue::Dword(flags))
         }
         ["dry", room, on @ ("on" | "off")] => AreaChange::DryRoom((*room).to_string(), *on == "on"),
+        ["echo", room, kind] => {
+            let kind = match *kind {
+                "none" => None,
+                kind => Some(
+                    (kind.parse::<u8>())
+                        .map_err(|_| format!("{kind:?} is not a kind of room from 0 to 23"))?,
+                ),
+            };
+            if *room == "all" {
+                let are = area_are(state).ok_or("the area's ARE was not read")?;
+                for (room, _) in echoing_rooms(state, &are) {
+                    change_area_run(state, AreaChange::RoomAcoustics(room, kind));
+                }
+                return Ok(());
+            }
+            AreaChange::RoomAcoustics(room.to_string(), kind)
+        }
         ["sky", "none"] => AreaChange::JaSky(None),
         ["sky", name] => {
             let name = name.to_ascii_lowercase();
@@ -1023,7 +1065,7 @@ pub(super) fn area_command(state: &mut EditorState, words: &[&str]) -> Result<()
         }
         _ => {
             return Err(
-                "edit area takes music, ambience, volume, fog, ambient, weather, wind, indoors, dry, script, module script or sky"
+                "edit area takes music, ambience, volume, fog, ambient, weather, wind, indoors, dry, echo, script, module script or sky"
                     .into(),
             );
         }

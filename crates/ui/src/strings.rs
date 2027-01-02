@@ -25,6 +25,8 @@ pub const RESUME: &str = "Resume";
 pub const INVERT_CAMERA: &str = "Invert camera";
 /// The main menu options' way into the combat sandbox.
 pub const DEBUG: &str = "Debug";
+/// The button in the main menu's options that starts the space stage.
+pub const SPACE_STAGE: &str = "Space";
 pub const CONTROLLER: &str = "Controller";
 pub const CONTROLLER_SETTINGS: &str = "Controller Settings";
 pub const CONTROLLER_OPTIONS: &str = "Controller Options";
@@ -70,6 +72,10 @@ pub const STIM_EFFECT_HELP: &str = "When on, a brief cyan surge washes in from t
 pub const FORCE_VIGNETTE: &str = "Force Vignette";
 pub const FORCE_VIGNETTE_HELP: &str = "When on, a soft cyan-blue glow swells in from the edges of the screen and slowly fades when a Force Heal lands on you, whether you cast it or a companion did. It is calmer than the medpac's surge: one slow swell over a second, with no colour split, no bending of the view and no change to its width. Small cyan-white sparkles twinkle round the edges of the screen while it shows. It stops at once if you take damage, and nothing of it covers the middle of the screen. While it shows, the low health vignette clears.\n\nThe same glow, without the sparkles, shows when you cast a Force power on yourself, such as Force Speed, Force Aura, Resist Force, Force Valor, Energy Resistance, Fury or Force Sight. Powers you use on others, such as Force Drain, do not show it.\n\nWhen off, nothing is drawn for either of these.\n\nDefault: On.";
 pub const LOW_HEALTH_VIGNETTE_HELP: &str = "When on, a red vignette creeps in from the edges of the screen while your health is at a quarter or less, and creeps back out when it rises above a quarter.\n\nWhen off, no vignette is shown at low health.\n\nDefault: On.";
+pub const SPACE_SOUND_CINEMATIC: &str = "Sound in Space: Cinematic";
+pub const SPACE_SOUND_COCKPIT: &str = "Sound in Space: Cockpit";
+pub const SPACE_SOUND_VACUUM: &str = "Sound in Space: Vacuum";
+pub const SPACE_SOUND_HELP: &str = "What you hear of ships in space.\n\nCinematic: The engines and the guns of all ships, up to 10 km away.\n\nCockpit: Only your own ship and what hits it.\n\nVacuum: Nothing outside of a ship. Inside of a ship you hear this ship and what hits it.\n\nDefault: Cinematic.";
 pub const CAMERA_PRESET_HELP: &str =
     "Camera presets. Changing a slider switches the preset to Custom.";
 pub const DEFAULT_CAMERA: &str = "Default Camera";
@@ -212,6 +218,15 @@ pub const COLLISION_HELP: &str = "Restricted: Characters collide with the world 
 pub const CONTROLLER_HELP: &str = "Controller settings.";
 pub const LOOK_SPEED_HELP: &str = "How fast the right stick looks around.";
 pub const ADS_LOOK_SPEED: &str = "ADS Look Speed";
+pub const ROOM_ECHO_OFF: &str = "Room Echo: Off";
+pub const ROOM_ECHO_LOW: &str = "Room Echo: Low";
+pub const ROOM_ECHO_MEDIUM: &str = "Room Echo: Medium";
+pub const ROOM_ECHO_HIGH: &str = "Room Echo: High";
+pub const ROOM_ECHO_HELP: &str = "How much the place around you echoes. Hangars ring for a long time, sewers sound hollow, and open fields barely answer.\n\nMusic, ambience, movies and menu sounds never echo.\n\nDefault: Low.";
+pub const HEADPHONES_OFF: &str = "Headphones: Off";
+pub const HEADPHONES_ON: &str = "Headphones: On";
+pub const HEADPHONES_AUTO: &str = "Headphones: Auto";
+pub const HEADPHONES_HELP: &str = "Places sounds around you for headphones, so that you can hear whether one is in front, behind, above or below.\n\nOff: Best for speakers.\n\nAuto: On when your sound device reports that it is headphones. Many do not.\n\nTurn off other headphone surround sound, such as Windows Sonic or Dolby Atmos.\n\nDefault: Off.";
 pub const LOOK_CURVE_NONLINEAR: &str = "Look Curve: Non-linear";
 pub const LOOK_CURVE_LINEAR: &str = "Look Curve: Linear";
 pub const LOOK_CURVE_EXPONENTIAL: &str = "Look Curve: Exponential";
@@ -336,8 +351,7 @@ pub const DUEL_SLOW_MOTION_HELP: &str =
 pub const DISMEMBERMENT_HELP: &str = "Controls how often killing slashes slice enemies along the blade's swing plane. Off disables dismemberment; Classic cuts on heavy kills and about one in three ordinary kills; Full cuts on every fast slashing kill.";
 pub const DISMEMBER_HITSTOP_HELP: &str = "Adds a brief impact freeze on heavy dismemberments, decapitations, multi-kills and the final kill of a fight. Solo play only.";
 pub const REDUCE_GLARE_HELP: &str = "Some areas have very bright sunlight. There, the picture is blinding for a moment when your character steps from the shade into the sun, and the suns wash out part of the view.\n\nTick this option if flashes and glare bother you. The picture then stays steady in those areas.";
-pub const CAMERA_SHAKE_HELP: &str =
-    "Adds brief camera impact shakes on perfect blocks and lightsaber dismemberments.";
+pub const CAMERA_SHAKE_HELP: &str = "Adds brief camera impact shakes on perfect blocks, on lightsaber dismemberments, and when a hit damages the hull of the ship or vehicle that your character is in.";
 pub const AIM_SIGHTS_HELP: &str = "This option applies to the first-person view. When it is ticked, holding Aim raises a rifle, a repeating blaster or a pistol to your character's eye, and you look along its sights. A heavy repeating blaster is never raised to the eye. When it is not ticked, holding Aim pulls the gun a little closer to the middle of the screen instead.\n\nAim always slows your character to a walk and steadies the shot, whatever this option says.";
 /// What the sabers' page says of the saber rules while a game runs.
 pub const SABER_RULES_FIXED: &str =
@@ -753,9 +767,20 @@ pub const LOBBY_READY: &str = "Ready";
 pub const LOBBY_CONNECTING: &str = "Connecting";
 pub const LOBBY_OPEN: &str = "Open";
 pub const LOBBY_WAITING: &str = "Waiting for a player";
+pub const LOBBY_NO_GUESTS: &str = "Other players cannot join this game.";
+
+/// The heading over the players of a lobby with more places than fit on the screen.
+pub fn lobby_players(here: usize, places: usize) -> String {
+    format!("{LOBBY_PLAYERS}: {here} of {places}")
+}
 pub const COMPUTER_WAITING_HOST: &str = "Waiting for the host...";
 pub const RECONNECTING_HOST: &str = "Connection to the host lost. Reconnecting...";
 pub const LOBBY_DROID: &str = "Remote droid";
+/// The title and the first row of the screen on which a guest chooses a character.
+pub const OWN_CHARACTER_TITLE: &str = "Your Character";
+pub const NEW_CHARACTER: &str = "New Character";
+pub const LOBBY_OWN_CHARACTER: &str = "Own character";
+pub const LOBBY_OWN_CHARACTERS: &str = "In this game every guest plays a character of their own. You choose yours when the game has started.";
 pub const LOBBY_SAVE: &str = "Save";
 pub const LOBBY_AREA: &str = "Area";
 pub const LOBBY_GAME_ROW: &str = "Game";
@@ -851,6 +876,40 @@ pub fn lobby_fill(name: &str) -> String {
         "Choose {name} to add them to the party. The game controls a companion no player has chosen."
     )
 }
+
+/// The screen for a vehicle (`screens::vehicle`): its pages, its buttons and its texts.
+pub const VEHICLE: &str = "Vehicle";
+pub const VEHICLE_PAGES: [&str; 3] = ["Crew", "Squad", "Parts"];
+pub const VEHICLE_NONE: &str = "Your character does not sit in a vehicle.";
+pub const SEAT_FREE: &str = "Free";
+pub const SEAT_CREW: &str = "Own crew";
+pub const SEAT_LOCKED: &str = "Locked";
+pub const SEAT_TAKE: &str = "Take this seat";
+pub const SEAT_LEAVE: &str = "Get out";
+pub const SEAT_HELP: &str = "Choose a seat and a companion. A companion who is outside walks to the vehicle and gets in. Your companions also get out when you do.";
+pub const SEAT_PILOT_HELP: &str =
+    "Only a player can fly the vehicle. Companions can take every other seat.";
+pub const SEAT_NOBODY: &str = "You have no companion whom you can tell where to sit. Only the first player gives orders to the companions.";
+pub const SQUAD_ALL: &str = "The whole squad";
+pub const SQUAD_ORDERS: [&str; 4] = [
+    "Attack my target",
+    "Attack freely",
+    "Follow me",
+    "Stay here",
+];
+pub const SQUAD_HELP: &str = "Choose one ship or the whole squad, then give the order.";
+pub const SQUAD_NONE: &str = "No other ship flies in your squad.";
+pub const SQUAD_NOT_PILOT: &str = "Only the pilot and others who can fly the vehicle or give it orders can give orders to the squad.";
+pub const PART_NONE: &str = "Empty";
+pub const PART_FIT: &str = "Fit this part";
+pub const PART_REMOVE: &str = "Take the part out";
+pub const PART_NO_CHOICE: &str = "No other part fits here";
+/// It follows the name of the part that is there.
+pub const PART_CHANGES: &str = " changes these numbers of the vehicle: ";
+pub const PART_NEEDED: &str = "The vehicle needs a part in this place.";
+pub const PART_NO_COMMAND: &str =
+    "Only the pilot and others who can fly the vehicle or give it orders can change its parts.";
+pub const PART_NO_WORKSHOP: &str = "The parts can only be changed at a workshop. The vehicle has to be docked at a station with a workshop, or stand beside a workshop on the ground.";
 
 /// `text` as the game's bytes.
 pub fn bytes(text: &str) -> Vec<u8> {

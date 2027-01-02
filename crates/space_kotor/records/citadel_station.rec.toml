@@ -1,0 +1,254 @@
+schema = 1
+
+# Citadel Station above Telos, 800 m high. KOTOR 2 shows the whole of it only in films and has no
+# model of it, so it is drawn from shapes.
+[[records]]
+record = "kjk.space:vehicle/citadel_station"
+[records.fields]
+name = { strref = 125862 }
+mass_kg = 20000000000
+hull = [
+    # The large disc in the middle.
+    { at = [0.0, 0.0, 0.0], half = [380.0, 96.0, 26.0] },
+    { at = [0.0, 0.0, 0.0], half = [350.0, 176.0, 26.0] },
+    { at = [0.0, 0.0, 0.0], half = [277.0, 277.0, 26.0] },
+    { at = [0.0, 0.0, 0.0], half = [176.0, 350.0, 26.0] },
+    { at = [0.0, 0.0, 0.0], half = [96.0, 380.0, 26.0] },
+    # The disc above it.
+    { at = [0.0, 0.0, 95.0], half = [223.0, 92.0, 18.0] },
+    { at = [0.0, 0.0, 95.0], half = [223.0, 92.0, 18.0], turn_deg = [45.0, 0.0, 0.0] },
+    { at = [0.0, 0.0, 95.0], half = [223.0, 92.0, 18.0], turn_deg = [90.0, 0.0, 0.0] },
+    { at = [0.0, 0.0, 95.0], half = [223.0, 92.0, 18.0], turn_deg = [135.0, 0.0, 0.0] },
+    # The disc below it.
+    { at = [0.0, 0.0, -105.0], half = [252.0, 104.0, 20.0] },
+    { at = [0.0, 0.0, -105.0], half = [252.0, 104.0, 20.0], turn_deg = [45.0, 0.0, 0.0] },
+    { at = [0.0, 0.0, -105.0], half = [252.0, 104.0, 20.0], turn_deg = [90.0, 0.0, 0.0] },
+    { at = [0.0, 0.0, -105.0], half = [252.0, 104.0, 20.0], turn_deg = [135.0, 0.0, 0.0] },
+    # The small discs, and the trunk with its mast.
+    { at = [0.0, 0.0, 180.0], half = [100.0, 100.0, 14.0] },
+    { at = [0.0, 0.0, -200.0], half = [110.0, 110.0, 16.0] },
+    { at = [0.0, 0.0, -30.0], half = [46.0, 46.0, 320.0] },
+    { at = [0.0, 0.0, 370.0], half = [10.0, 10.0, 80.0] },
+    # The arm with the dock.
+    { at = [408.0, 0.0, 0.0], half = [40.0, 6.0, 6.0] },
+    { at = [459.0, 0.0, 0.0], half = [11.0, 2.0, 2.0] },
+]
+outside = [
+    # The trunk with its mast.
+    { at = [0.0, 0.0, -30.0], half = [50.0, 50.0, 230.0], kind = "cylinder", along = "z", color = [0.4, 0.43, 0.48] },
+    { at = [0.0, 0.0, 240.0], half = [50.0, 50.0, 50.0], kind = "cylinder", turn_deg = [0.0, 90.0, 0.0], front = [0.4, 0.4], color = [0.4, 0.43, 0.48] },
+    { at = [0.0, 0.0, 370.0], half = [80.0, 9.0, 9.0], kind = "cylinder", turn_deg = [0.0, 90.0, 0.0], front = [0.3, 0.3], color = [0.27, 0.3, 0.35] },
+    { at = [0.0, 0.0, -305.0], half = [45.0, 50.0, 50.0], kind = "cylinder", turn_deg = [0.0, -90.0, 0.0], front = [0.5, 0.5], color = [0.27, 0.3, 0.35] },
+    # The large disc with the docks and the homes.
+    { at = [0.0, 0.0, 0.0], half = [380.0, 380.0, 13.0], kind = "cylinder", along = "z", color = [0.53, 0.55, 0.58] },
+    { at = [0.0, 0.0, 19.0], half = [7.0, 350.0, 350.0], kind = "cylinder", turn_deg = [0.0, 90.0, 0.0], front = [0.93, 0.93], color = [0.4, 0.43, 0.48] },
+    { at = [0.0, 0.0, -19.0], half = [7.0, 350.0, 350.0], kind = "cylinder", turn_deg = [0.0, -90.0, 0.0], front = [0.93, 0.93], color = [0.4, 0.43, 0.48] },
+    { at = [0.0, 0.0, 6.0], half = [380.6, 380.6, 1.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.88, 0.62] },
+    { at = [0.0, 0.0, 0.0], half = [380.6, 380.6, 0.7], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.88, 0.62] },
+    { at = [0.0, 0.0, -6.0], half = [380.6, 380.6, 1.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.88, 0.62] },
+    # The modules on the large disc.
+    { at = [0.0, 0.0, 28.0], half = [330.0, 14.0, 4.0], color = [0.53, 0.55, 0.58] },
+    { at = [0.0, 0.0, 28.0], half = [330.0, 14.0, 4.0], turn_deg = [60.0, 0.0, 0.0], color = [0.53, 0.55, 0.58] },
+    { at = [0.0, 0.0, 28.0], half = [330.0, 14.0, 4.0], turn_deg = [120.0, 0.0, 0.0], color = [0.53, 0.55, 0.58] },
+    { at = [225.0, 130.0, 30.0], half = [26.0, 26.0, 9.0], turn_deg = [30.0, 0.0, 0.0], color = [0.27, 0.3, 0.35], both_sides = true },
+    { at = [0.0, 260.0, 30.0], half = [26.0, 26.0, 9.0], color = [0.27, 0.3, 0.35], both_sides = true },
+    { at = [-225.0, 130.0, 30.0], half = [26.0, 26.0, 9.0], turn_deg = [-30.0, 0.0, 0.0], color = [0.27, 0.3, 0.35], both_sides = true },
+    # The hangars of the docks, in the edge of the disc.
+    { at = [300.0, 235.0, 0.0], half = [3.0, 26.0, 7.0], turn_deg = [38.0, 0.0, 0.0], glows = true, color = [0.55, 0.78, 1.0], both_sides = true },
+    # The disc above it.
+    { at = [0.0, 0.0, 90.0], half = [230.0, 230.0, 10.0], kind = "cylinder", along = "z", color = [0.53, 0.55, 0.58] },
+    { at = [0.0, 0.0, 106.0], half = [6.0, 205.0, 205.0], kind = "cylinder", turn_deg = [0.0, 90.0, 0.0], front = [0.9, 0.9], color = [0.4, 0.43, 0.48] },
+    { at = [0.0, 0.0, 92.0], half = [230.6, 230.6, 1.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.88, 0.62] },
+    { at = [0.0, 0.0, 180.0], half = [118.0, 118.0, 12.0], kind = "cylinder", along = "z", color = [0.53, 0.55, 0.58] },
+    { at = [0.0, 0.0, 182.0], half = [118.5, 118.5, 1.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.88, 0.62] },
+    # The disc below it.
+    { at = [0.0, 0.0, -102.0], half = [260.0, 260.0, 10.0], kind = "cylinder", along = "z", color = [0.53, 0.55, 0.58] },
+    { at = [0.0, 0.0, -118.0], half = [6.0, 230.0, 230.0], kind = "cylinder", turn_deg = [0.0, -90.0, 0.0], front = [0.9, 0.9], color = [0.4, 0.43, 0.48] },
+    { at = [0.0, 0.0, -102.0], half = [260.6, 260.6, 1.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.88, 0.62] },
+    { at = [0.0, 0.0, -200.0], half = [128.0, 128.0, 14.0], kind = "cylinder", along = "z", color = [0.4, 0.43, 0.48] },
+    { at = [0.0, 0.0, -200.0], half = [128.6, 128.6, 1.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.88, 0.62] },
+    # The arm with the dock.
+    { at = [408.0, 0.0, 0.0], half = [40.0, 6.0, 6.0], color = [0.4, 0.43, 0.48] },
+    { at = [459.0, 0.0, 0.0], half = [11.0, 2.0, 2.0], color = [0.27, 0.3, 0.35] },
+    { at = [410.0, 6.05, 1.0], half = [32.0, 0.2, 0.6], glows = true, color = [1.0, 0.88, 0.62], both_sides = true },
+    { at = [469.6, 0.0, 0.0], half = [0.45, 2.06, 2.06], color = [0.53, 0.55, 0.58] },
+    # The shield generators and the reactor.
+    { at = [0.0, 160.0, 118.0], half = [12.0, 12.0, 8.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, 160.0, 121.2], half = [12.3, 12.3, 0.96], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, -160.0, 118.0], half = [12.0, 12.0, 8.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, -160.0, 121.2], half = [12.3, 12.3, 0.96], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, 0.0, -356.0], half = [20.0, 20.0, 8.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [226.0, 226.0, 20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [226.0, -226.0, 20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-226.0, 226.0, -20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-226.0, -226.0, -20.0], half = [5.0, 5.0, 6.4], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+]
+# Nobody can damage a station of the story.
+# The story needs the station, so its hull never has less than a quarter of its points.
+hull_points = 400000
+least_hull_points = 100000
+armour = "capital"
+shield_sides = "quadrants"
+spared = true
+sensors_m = 14000.0
+# The docks repair every ship.
+repairs_docked = true
+signature = 5.0
+
+[records.fields.hardpoints.dock]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [470.0, 0.0, 0.25]
+half = [0.5, 0.8, 1.25]
+
+# The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
+
+[records.fields.hardpoints.shield_left]
+name = "Left shield generator"
+order = 1
+kinds = ["shield"]
+size = 4
+at = [0.0, 160.0, 118.0]
+half = [12.0, 12.0, 8.0]
+
+[records.fields.hardpoints.shield_right]
+name = "Right shield generator"
+order = 2
+kinds = ["shield"]
+size = 4
+at = [0.0, -160.0, 118.0]
+half = [12.0, 12.0, 8.0]
+
+[records.fields.hardpoints.reactor]
+name = "Reactor"
+order = 3
+kinds = ["reactor"]
+size = 5
+at = [0.0, 0.0, -356.0]
+half = [20.0, 20.0, 8.0]
+
+# The security force of Telos guards the station with two turrets above and two below. Their
+# shots are fast, because raiders fly out of the way of a heavy laser.
+[records.fields.hardpoints.turret_top_left]
+name = "Top left turret"
+order = 4
+kinds = ["weapon"]
+size = 4
+at = [226.0, 226.0, 28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.turret_top_right]
+name = "Top right turret"
+order = 5
+kinds = ["weapon"]
+size = 4
+at = [226.0, -226.0, 28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 40.0 }
+group = 1
+
+[records.fields.hardpoints.turret_bottom_left]
+name = "Bottom left turret"
+order = 6
+kinds = ["weapon"]
+size = 4
+at = [-226.0, 226.0, -28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.hardpoints.turret_bottom_right]
+name = "Bottom right turret"
+order = 7
+kinds = ["weapon"]
+size = 4
+at = [-226.0, -226.0, -28.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-85.0, 5.0], turn_deg_s = 40.0 }
+group = 2
+
+[records.fields.loadout]
+shield_left = "kjk.vehicles:part/heavy_shield"
+shield_right = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/large_reactor"
+turret_top_left = "kjk.space:part/defence_laser_turret"
+turret_top_right = "kjk.space:part/defence_laser_turret"
+turret_bottom_left = "kjk.space:part/defence_laser_turret"
+turret_bottom_right = "kjk.space:part/defence_laser_turret"
+
+# A crew member without a body repairs the parts.
+[records.fields.seats.engineer]
+order = 0
+kind = "engineer"
+at = [0.0, 0.0, 0.0]
+channels = ["repair"]
+crew_skill = 8
+locked = true
+exits = [[0.0, 0.0, 0.0]]
+
+[records.fields.seats.gunner_top]
+name = "Top turrets"
+order = 1
+kind = "gunner"
+at = [0.0, 0.0, 0.0]
+channels = ["turret", "weapon.1"]
+crew = "kjk.vehicles:gunner/veteran"
+crew_skill = 8
+locked = true
+camera = "turret"
+exits = [[0.0, 0.0, 0.0]]
+
+[records.fields.seats.gunner_bottom]
+name = "Bottom turrets"
+order = 2
+kind = "gunner"
+at = [0.0, 0.0, 0.0]
+channels = ["turret", "weapon.2"]
+crew = "kjk.vehicles:gunner/veteran"
+crew_skill = 8
+locked = true
+camera = "turret"
+exits = [[0.0, 0.0, 0.0]]
+
+# It reaches 3,000 m. The shot is fast and wide, so that it meets a small ship that turns away.
+[[records]]
+record = "kjk.space:shot/defence_laser"
+[records.fields]
+speed_m_s = 2500.0
+life_ms = 1200
+radius_m = 1.5
+damage = 80
+damage_type = "kjk.vehicles:damage_type/energy"
+color = [0.15, 1.0, 0.25]
+length_m = 30.0
+width_m = 0.6
+sound = "mgs_sith_fire"
+hit_sound = "mgs_sith_hit"
+
+[[records]]
+record = "kjk.space:part/defence_laser_turret"
+[records.fields]
+name = "Defence laser turret"
+kind = "weapon"
+model = "mgg_turret"
+model_scale = 5.0
+size = 4
+mass_kg = 9000
+price = 15000
+points = 900
+power_draw = 8
+[records.fields.gun]
+shot = "kjk.space:shot/defence_laser"
+interval_ms = 500
+
+[[records]]
+record = "kjk.space:port/citadel_station_dock"
+[records.fields]
+station = "kjk.space:station/citadel_station"
+hardpoint = "dock"
+site = "kjk.space:site/citadel_docks"
+at = [-3.85, 11.6, 13.14]
+facing_deg = 180.0

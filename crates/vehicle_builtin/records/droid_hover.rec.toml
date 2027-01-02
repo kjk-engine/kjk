@@ -1,0 +1,15 @@
+schema = 1
+record = "kjk.vehicles:handling/droid_hover"
+
+[fields]
+model = "hover"
+hover_height_m = 1.4
+spring_hz = 3.0
+damping = 0.9
+top_speed_m_s = 6.0
+boost_speed_m_s = 10.0
+reverse_speed_m_s = 4.0
+strafe_speed_m_s = 4.0
+coast_m_s2 = 12.0
+accel_m_s2 = 9.0
+turn_deg_s = 160.0

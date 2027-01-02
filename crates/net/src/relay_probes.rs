@@ -1,17 +1,19 @@
 //! Deterministic sans-IO probes for join-code STUN UDP hole-punching and
 //! E2E X25519 + ChaCha20-Poly1305 encryption (`kjk net probes`, group "relay").
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::sync::Arc;
 
 use x25519_dalek::{PublicKey, StaticSecret};
 
+use crate::io::{Clock, MAX_READS_IN_A_ROW, Relay, Socket, Udp};
 use crate::probes::Probes;
 use crate::relay_peer::{
-    CandidateKind, PeerCrypto, RelayEngine, Role, RouteKind, STUN_REFRESH_US, decode_hex32,
-    encode_hex32, is_valid_candidate_addr,
+    Candidate, CandidateKind, PeerCrypto, RelayEngine, Role, RouteKind, STUN_REFRESH_US,
+    decode_hex32, encode_hex32, is_valid_candidate_addr,
 };
 use crate::stun;
-use crate::{NetTime, Peer};
+use crate::{MAX_DATAGRAM, NetTime, Peer, Transport};
 
 /// Runs all deterministic sans-IO STUN/P2P/crypto probes.
 pub fn probes() -> Probes {
@@ -388,6 +390,7 @@ pub fn probes() -> Probes {
     );
 
     stun_servers_and_refresh(&mut probes);
+    flood_beside_the_relay(&mut probes);
 
     probes
 }
@@ -525,4 +528,84 @@ fn stun_servers_and_refresh(probes: &mut Probes) {
             refresh.iter().map(|(a, _)| a).collect::<Vec<_>>()
         ),
     );
+}
+
+/// 7. Datagrams that are too long come by UDP without an end, and datagrams of a guest wait in the
+///    relay meanwhile. The ones that are thrown away count for the whole socket.
+fn flood_beside_the_relay(probes: &mut Probes) {
+    let most = u64::from(MAX_READS_IN_A_ROW);
+    let (passed, saw) = match flooded() {
+        Ok((reads, thrown_away, later)) => (
+            reads == WAITING && thrown_away == most && later > 0,
+            format!(
+                "{reads} of the relay were read and {thrown_away} long ones thrown away, and {later} at the next read"
+            ),
+        ),
+        Err(why) => (false, format!("no socket: {why}")),
+    };
+    probes.check(
+        "relay: a flood of long datagrams beside it",
+        "a loop that reads until nothing is there reads all 240 datagrams of the relay and throws 1,024 long ones away, and the next loop reads again",
+        passed,
+        saw,
+    );
+}
+
+/// How many datagrams wait in the relay.
+const WAITING: u32 = 240;
+
+/// The datagrams of the relay that a loop reads until nothing is there, how many long ones it
+/// throws away, and how many the next read throws away.
+fn flooded() -> std::io::Result<(u32, u64, u64)> {
+    /// So many long datagrams come before each read.
+    const LONG: u32 = 32;
+    let now = NetTime(0);
+    let engine = |role, secret| {
+        RelayEngine::new(
+            role,
+            "K7P-4MX".into(),
+            1,
+            [secret; 32],
+            [0x94u8; 32],
+            Vec::new(),
+        )
+    };
+    let (mut host, mut guest) = (engine(Role::Host, 0x61), engine(Role::Guest, 0x62));
+    let at = SocketAddr::from(([192, 168, 0, 2], 50_000));
+    let lan = [Candidate {
+        kind: CandidateKind::Host,
+        addr: at,
+    }];
+    host.add_peer(now, 1, guest.local_pubkey(), &lan);
+    guest.add_peer(now, 1, host.local_pubkey(), &lan);
+    drain(&mut guest);
+    for _ in 0..WAITING {
+        guest.send_app(now, 1, &[0; 32]);
+        for (_, bytes) in drain(&mut guest) {
+            host.on_udp(now, at, &bytes);
+        }
+    }
+    // Nothing leaves this computer: the clock stands still, so no timer of the engine ends.
+    drain(&mut host);
+    let clock: Clock = Arc::new(|| NetTime(0));
+    let udp = Udp::bind((Ipv4Addr::LOCALHOST, 0).into(), clock.clone())?;
+    let Peer::Addr(to) = udp.local() else {
+        return Err(std::io::Error::other("the socket has no address"));
+    };
+    let mut socket = Socket::udp(udp).with_relay(Relay::without_server(host, clock)?);
+    let sender = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    let long = |socket: &Socket| socket.udp_end().map_or(0, |udp| udp.stats().oversized);
+    let mut reads = 0;
+    loop {
+        for _ in 0..LONG {
+            sender.send_to(&[0; MAX_DATAGRAM + 1], to)?;
+        }
+        if socket.recv().is_none() {
+            break;
+        }
+        reads += 1;
+    }
+    let thrown_away = long(&socket);
+    socket.recv();
+    Ok((reads, thrown_away, long(&socket) - thrown_away))
 }

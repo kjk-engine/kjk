@@ -1,0 +1,8 @@
+schema = 1
+record = "kjk.vehicles:damage_type/energy"
+
+# The damage of blasters and of laser cannons. Row 12 of damagetypes.2da is
+# energy.
+[fields]
+name = "Energy"
+row = 12

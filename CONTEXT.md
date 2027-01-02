@@ -8,7 +8,7 @@ This file is tracked; a fresh clone has these rules and an empty `context/`.
 This is the **maintainer's** workflow. Contributors do not need it; their door
 is `CONTRIBUTING.md`.
 
-Read in this order: this file → `AGENT.md` → `ROADMAP.md` → `docs/INDEX.md`.
+Read in this order: this file → `AGENTS.md` → `ROADMAP.md` → `docs/INDEX.md`.
 
 ## Layout
 
@@ -126,7 +126,7 @@ breaks tomorrow if this is gone?* "Nothing" means it goes now:
 Permanent tests live only in `crates/approved_tests`, for scenarios the owner
 approved by name. A probe worth rerunning is kept in the artifact
 (`probe.rs.txt`), not in `crates/`. Its output stays in the journal as
-evidence. Then run `cargo fmt` and `cargo clippy` on what you touched.
+evidence. Then run the checks in `AGENTS.md`.
 
 ## Making a public push
 

@@ -387,11 +387,20 @@ pub const SUMS: &str = "SHA256SUMS";
 
 /// The SHA-256 of the file at `path`, hexadecimal.
 pub fn sha256_of(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+
     use sha2::Digest as _;
     let failed = |error: std::io::Error| format!("{}: {error}", path.display());
     let mut file = std::fs::File::open(path).map_err(failed)?;
     let mut hasher = sha2::Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(failed)?;
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = file.read(&mut buffer).map_err(failed)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
     Ok(hasher
         .finalize()
         .iter()

@@ -152,10 +152,13 @@ fn chosen(snapshot: &sim::Snapshot, own: Seat, clicked: Option<u32>, key: bool) 
 }
 
 /// The leader view's probes: a guest flying a droid takes a free companion
-/// with its leader key, and with a click on its portrait
-/// (`sim::drivers::droid_take`).
+/// with its leader key, and with a click on its portrait. `droid_take` plays
+/// the scene, and the guest does what the function given to it picks
+/// (`sim_probes::drivers::droid_take`, which the game must not depend on).
 #[cfg(feature = "probes")]
-pub fn probes() -> sim::probe::Checks {
+pub fn probes(
+    droid_take: impl Fn(&dyn Fn(&sim::Snapshot, Seat) -> Option<Action>) -> Result<String, String>,
+) -> sim::probe::Checks {
     // A click on each of the HUD's two companion portraits in turn
     // (`ui::screens::hud::portrait_at`), until one sends an action.
     let clicked = |snapshot: &sim::Snapshot, seat: Seat| {
@@ -169,11 +172,11 @@ pub fn probes() -> sim::probe::Checks {
     vec![
         (
             "a droid's leader key takes a companion",
-            sim::drivers::droid_take(|snapshot, seat| chosen(snapshot, seat, None, true)),
+            droid_take(&|snapshot, seat| chosen(snapshot, seat, None, true)),
         ),
         (
             "a droid's portrait click takes a companion",
-            sim::drivers::droid_take(clicked),
+            droid_take(&clicked),
         ),
     ]
 }

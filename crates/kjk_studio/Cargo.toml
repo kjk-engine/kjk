@@ -35,11 +35,14 @@ level_data.workspace = true
 map_build.workspace = true
 mod_manager.workspace = true
 notify.workspace = true
+record.workspace = true
+record_types.workspace = true
 rfd.workspace = true
+rules.workspace = true
 script_ncs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-session.workspace = true
+session = { workspace = true, features = ["wasm-mods"] }
 sim.workspace = true
 combat_builtin = { workspace = true, features = ["combat-action"] }
 store.workspace = true
@@ -47,6 +50,11 @@ store.workspace = true
 image.workspace = true
 studio_core.workspace = true
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
+vehicle_api.workspace = true
+faction_builtin.workspace = true
+vehicle_builtin = { workspace = true, optional = true }
+space_builtin = { workspace = true, optional = true }
+space_kotor = { workspace = true, optional = true }
 vfs.workspace = true
 # The window's panels: egui on Bevy 0.20 (bevy_egui 0.43 is the release for
 # it), without egui's own fonts, whose licences are not kjk's. Studio's fonts are
@@ -63,6 +71,12 @@ resvg = { version = "0.49", default-features = false }
 windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 
 [features]
+default = ["space", "vehicles"]
+# The vehicles and ships that come with kjk (`vehicle_builtin`).
+vehicles = ["dep:vehicle_builtin"]
+# The star systems that come with kjk (`space_builtin`), and those of KOTOR and KOTOR 2
+# (`space_kotor`). The traders in them fly the ships of `vehicles`.
+space = ["vehicles", "dep:space_builtin", "dep:space_kotor"]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
 disk-shaders = ["game/disk-shaders", "game_render/disk-shaders"]
 

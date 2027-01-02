@@ -5,20 +5,8 @@
 //! measure and the playthroughs are the binary's (`launcher`, library `kjk`),
 //! built on this one so that a change to them rebuilds only them.
 
-/// `println!` that exits quietly when stdout is a closed pipe (`kjk ls | head`)
-/// instead of panicking. Exported for the binary's verbs.
-#[macro_export]
-macro_rules! outln {
-    ($($arg:tt)*) => {{
-        use std::io::Write as _;
-        if let Err(error) = writeln!(std::io::stdout().lock(), $($arg)*) {
-            if error.kind() == std::io::ErrorKind::BrokenPipe {
-                std::process::exit(0);
-            }
-            panic!("writing to stdout: {error}");
-        }
-    }};
-}
+#[macro_use]
+extern crate outln;
 
 pub(crate) use sim::pending;
 
@@ -68,6 +56,7 @@ pub mod asset_shelf;
 pub mod bake_fingerprint;
 pub mod bark_view;
 pub mod battle_music;
+pub mod behind;
 pub mod blade_fx;
 pub mod blaster_view;
 mod blasts;
@@ -75,20 +64,25 @@ pub mod bolt_hits;
 pub mod by_hand;
 pub mod camera_trace;
 pub mod camera_tune;
+pub mod campaign_cells;
+pub mod campaign_host;
+mod campaign_view;
 pub mod cast;
 pub mod cell_frames;
 pub mod cell_loader;
 pub mod character;
+mod charts;
 pub mod clip_events;
-pub mod combat_modes;
 pub mod cloth_wind;
 pub mod cloud_shade;
+pub mod combat_modes;
 pub mod console_view;
 pub mod course;
+pub mod crafts_around;
 pub mod crash;
-pub mod crowns;
 pub mod creature_file;
 pub mod creature_prints;
+pub mod crowns;
 pub mod dangly;
 pub mod debug_terminal;
 pub mod detail_normals;
@@ -97,6 +91,11 @@ pub mod dismemberment;
 pub mod display;
 #[cfg(dlss)]
 mod dlss_pass;
+pub mod doorway_cut;
+#[cfg(feature = "probes")]
+pub mod doorway_probes;
+pub mod doorway_walls;
+pub mod doorways;
 mod dotenv;
 pub mod draw_anim;
 pub mod drawn_floor;
@@ -104,21 +103,23 @@ pub mod drawn_map;
 pub mod emitter_view;
 mod executors;
 pub mod exposure;
+pub mod exterior_sun;
 pub mod face;
 mod fade_view;
 pub mod fight_effects;
 pub mod fight_rooms;
 pub mod first_person;
 pub mod fixed_bounds;
+pub mod flight_autosave;
 pub mod flight_writer;
 pub mod floaty_view;
 mod floor_arena;
 pub mod flora;
 pub mod flora_rules;
 pub mod foot_plant;
-pub mod footprints;
 #[cfg(feature = "probes")]
 pub mod foot_plant_probes;
+pub mod footprints;
 pub mod force_fx;
 mod form_view;
 mod fp_block;
@@ -131,38 +132,47 @@ mod frames_in_flight;
 mod fsr_pass;
 #[cfg(feature = "probes")]
 pub use fsr_pass::release_probes as fsr_release_probes;
+pub mod dunes;
+pub mod falls;
 pub mod fx_model;
 mod gait;
 #[cfg(feature = "probes")]
 pub mod gait_probes;
 pub mod going_view;
 mod gpu_load;
-pub mod dunes;
-pub mod falls;
 pub mod gpu_particles;
+pub mod port_sky;
+pub mod server_ports;
+pub mod ship_inside;
+pub mod ship_rooms;
+pub mod ship_sounds;
+pub mod space_arena;
+pub mod space_bodies;
+pub mod space_sky;
+pub mod space_trips;
+mod space_view;
+pub mod stage_cells;
 pub use gpu_load::{GpuLoad, gpu_pressure_bps, set_test_gpu_pressure_bps_override};
+pub mod floor_bake;
+pub mod floor_pieces;
+pub mod floor_shape;
 pub mod graphics_guard;
 pub mod grapple_view;
 pub mod grass_blades;
 pub mod grass_load;
-pub mod hanging;
-pub mod hanging_bake;
-pub mod impostor;
-pub mod impostor_bake;
-pub mod impostor_band;
 mod grenade_view;
-pub mod floor_bake;
-pub mod floor_pieces;
-pub mod floor_shape;
 pub mod ground;
+mod ground_lean;
 pub mod ground_query;
 pub mod ground_shake;
 pub mod ground_stamps;
 pub mod ground_stones;
-mod ground_lean;
 pub mod grunts;
 pub mod gui_scene;
+pub mod hanging;
+pub mod hanging_bake;
 pub mod hardware_budget;
+pub mod hatches;
 mod head_look;
 #[cfg(feature = "probes")]
 pub mod head_look_probes;
@@ -174,12 +184,22 @@ pub mod holster_view;
 pub mod host_cells;
 mod hud;
 pub mod hud_api;
+pub mod hull_shake;
 pub mod import_verbs;
+pub mod impostor;
+pub mod impostor_bake;
+pub mod impostor_band;
 pub mod input_devices;
 pub mod installs;
 mod ja_footsteps;
+pub mod joystick;
 pub mod lamps;
 mod landing_fx;
+mod landing_view;
+#[cfg(feature = "probes")]
+pub use landing_view::probes as landing_view_probes;
+#[cfg(feature = "probes")]
+pub use space_view::probes as space_view_probes;
 pub mod latency;
 pub mod launch_times;
 pub mod leader_view;
@@ -187,8 +207,9 @@ pub mod leaf_sheets;
 pub mod left_scenes;
 pub mod level_data;
 pub mod lifecycle;
-pub mod limb_sway;
 pub mod lifecycle_view;
+pub mod limb_sway;
+mod mod_costs;
 pub mod surface_bark;
 pub mod surface_built;
 pub mod surface_ground;
@@ -201,20 +222,22 @@ pub mod light_mode;
 pub mod light_probes;
 pub mod lighting_bakes;
 pub mod lights;
+pub mod limbs;
 pub mod line_map;
+pub mod load_memory;
+mod loaded_look;
 pub mod lobby_guest;
 pub mod lobby_host;
 mod lock_view;
-pub mod load_memory;
 pub mod look_file;
-pub mod lost_work;
 pub mod loose_parts;
 pub mod loose_view;
 mod loot;
+pub mod lost_work;
 pub mod model_file;
 pub mod speech;
 #[cfg(feature = "probes")]
-pub use loot::pointer_probes as loot_pointer_probes;
+pub use loot::{dumped as dumped_loot, pointer_probes as loot_pointer_probes};
 pub mod made;
 mod map_view;
 pub mod material_maps;
@@ -229,14 +252,20 @@ mod message_log;
 #[cfg(feature = "checks")]
 pub mod minigame_bot;
 mod minigame_view;
+#[cfg(feature = "probes")]
+pub mod mod_anim_probes;
+pub mod mod_anims;
 pub mod mod_hooks;
+#[cfg(all(feature = "probes", feature = "wasm-mods"))]
+pub mod mod_screen_probes;
+mod mod_screens;
 pub mod mod_sync;
 pub mod model_fx;
 pub mod model_spawn;
 pub mod modules;
 pub mod movie_verbs;
-pub mod moving_parts;
 mod movie_view;
+pub mod moving_parts;
 pub mod net_cells;
 pub mod net_feel;
 mod net_graph;
@@ -244,6 +273,10 @@ pub mod net_join;
 mod net_thread;
 pub mod night_eye;
 pub mod odyssey_anim;
+pub mod own_character;
+pub mod own_host;
+#[cfg(feature = "probes")]
+pub mod own_host_probes;
 pub mod pad;
 mod party_calls;
 pub mod passes;
@@ -277,6 +310,7 @@ pub mod report_perf;
 mod rulebook_text;
 pub mod screens;
 pub mod scripted_input;
+pub mod scripted_walk;
 pub mod splash;
 pub mod stream_loader;
 pub mod stream_policy;
@@ -285,14 +319,16 @@ pub mod stream_probes;
 pub mod sun;
 pub mod surface;
 pub mod surroundings;
+#[cfg(feature = "probes")]
+pub mod system_probes;
 pub mod systems;
 pub mod teardown;
 pub mod tone;
 pub mod unlit_lightmap;
 pub mod view_mods;
+pub mod vram_pool;
 pub mod water_field;
 pub mod water_files;
-pub mod vram_pool;
 pub mod water_sdf;
 pub mod water_spectrum;
 pub use minigame_view::takes_view;
@@ -332,10 +368,11 @@ pub mod room_queries;
 pub use room_queries::probes as room_query_probes;
 pub mod run_files;
 mod saber_flight;
-pub mod save_shot;
 pub mod sand_gust;
 pub mod sand_relief;
 pub mod sand_rise;
+pub mod save_shot;
+mod save_thread;
 pub mod save_view;
 pub mod scene;
 pub mod scene_camera;
@@ -348,6 +385,7 @@ pub mod settings;
 pub mod setup;
 pub use crate::pipelines::LATE_PIPELINE;
 pub use settings::{key_bindings, key_rows};
+pub mod distance_file;
 pub mod shader_checks;
 pub mod shader_data;
 pub mod shading_file;
@@ -361,11 +399,10 @@ pub mod sim_host;
 mod sim_view;
 pub mod sim_worker;
 pub mod skeleton;
-pub mod distance_file;
 pub mod sky_file;
 pub mod sky_now;
-pub mod split_light;
 pub mod solo;
+pub mod split_light;
 pub mod stim_fx;
 #[cfg(feature = "probes")]
 pub use solo::reload_probes as solo_reload_probes;
@@ -394,6 +431,10 @@ pub mod ui_sounds;
 pub mod ui_view;
 pub mod upscale;
 mod use_view;
+pub mod vehicle_says;
+pub mod vehicle_screen;
+mod vehicle_shots;
+pub mod vehicle_use;
 pub mod video_effect;
 pub mod video_memory;
 pub mod view_cache;
@@ -517,6 +558,10 @@ pub struct HostSpec<'a> {
     /// A saved game to go on from (its module is the stage; the seats stay
     /// these, its guests taking its companions).
     pub save: Option<&'a sim::Save>,
+    /// The id of `save` in the folder of the saves, when it is there.
+    pub save_id: Option<&'a str>,
+    /// The settings of the player count in the world. A run without a window has none.
+    pub has_settings: bool,
     pub party: ByHandParty<'a>,
     /// Only players who prove this password join.
     pub password: Option<&'a str>,
@@ -598,16 +643,6 @@ pub fn host_session(
     if !(1..=sim::MAX_SEATS).contains(&spec.seats) {
         return Err(format!("seats: 1 to {}", sim::MAX_SEATS));
     }
-    let socket = match spec.lobby {
-        Some(open) => solo::Listening::Lobby(Box::new(open)),
-        None => {
-            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
-            if spec.relay {
-                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
-            }
-            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
-        }
-    };
     let ByHandParty {
         followers,
         gold,
@@ -640,6 +675,42 @@ pub fn host_session(
         combat_modes: spec.combat_modes.clone(),
         force_stand_in: spec.force_stand_in,
         ..net_play_options(spec.stage, spec.arrive, spec.moves, spec.seats, spec.sheet)
+    };
+    if let Some(save) = spec.save_id {
+        campaign_host::check_space(save, campaign_host::flies(profile.as_deref()))?;
+    }
+    if campaign_host::has_universe(&play_options) {
+        let settings =
+            (spec.has_settings).then(|| settings::Settings::load().of_profile(profile.as_deref()));
+        let own = own_host::Spec {
+            joins: own_host::Joins::Players {
+                seats: spec.seats,
+                address: spec.address,
+                password: spec.password,
+                steam: spec.steam,
+                relay: spec.relay,
+                relay_url: spec.relay_url,
+                allow_client_mods: spec.allow_client_mods,
+                hides_ships: own_host::hides_ships(),
+            },
+            sheet: spec.sheet,
+            conditions: spec.conditions,
+            profile: profile.as_ref(),
+            combat_modes: &spec.combat_modes,
+            status: &|text| (spec.status)(text),
+        };
+        let from = (spec.save_id, settings.as_ref());
+        return campaign_host::start(discovery, play_options, from, &own, spec.lobby, spec.status);
+    }
+    let socket = match spec.lobby {
+        Some(open) => solo::Listening::Lobby(Box::new(open)),
+        None => {
+            let mut raw = listen_socket_for(spec.address, spec.steam, spec.seats)?;
+            if spec.relay {
+                raw = beside_relay(raw, true, spec.relay_url, spec.seats)?;
+            }
+            solo::Listening::Socket(Box::new(net::netem::Netem::new(raw, spec.conditions)))
+        }
     };
     let mut loaded = play::load(discovery, &play_options)?;
     // Players must have this build and the data the world is built from:
@@ -745,7 +816,7 @@ fn beside_steam(socket: net::io::Socket) -> net::io::Socket {
 /// `socket` with a STUN join-code room beside it (`io::Relay`). When `required`
 /// is false (menu lobby), `KJK_RELAY=0` or signaling errors are logged without
 /// blocking local hosting.
-fn beside_relay(
+pub(crate) fn beside_relay(
     socket: net::io::Socket,
     required: bool,
     url_override: Option<&str>,
@@ -929,6 +1000,13 @@ pub struct JoinSpec<'a> {
     pub sim_blades: bool,
     pub plan_delay: std::time::Duration,
     pub trace: Option<&'a std::path::Path>,
+    /// The character that the player brings along, by quick creation: a class
+    /// (a row of `classes.2da`), a player portrait and a name.
+    pub made: Option<(u8, &'a str, &'a str)>,
+    /// The same, but the main character of this save of the player.
+    pub bring: Option<&'a str>,
+    /// The token of a seat that the host keeps for this player (`own_host`).
+    pub token: Option<u64>,
     /// A player's game: it joins with the seat token it kept for this host
     /// and keeps the one it is given (`seat_tokens`).
     pub remember: bool,
@@ -950,6 +1028,16 @@ pub struct JoinSpec<'a> {
 pub fn join_session(
     discovery: &vfs::Discovery,
     spec: JoinSpec<'_>,
+) -> Result<play::Loaded, String> {
+    join_with(discovery, spec, None)
+}
+
+/// [`join_session`] for a player whose program has loaded a stage already. When the session
+/// begins in `begun` with the same animations, it is not loaded again.
+fn join_with(
+    discovery: &vfs::Discovery,
+    spec: JoinSpec<'_>,
+    begun: Option<play::Loaded>,
 ) -> Result<play::Loaded, String> {
     // Every game this machine has: the host's check names the ones its
     // world needs. Each game is fingerprinted with its own profile.
@@ -1008,15 +1096,36 @@ pub fn join_session(
         }
         profiles.push(lists);
     }
-    let ways = net_join::join_ways(&profiles, data);
+    let mut ways = net_join::join_ways(&profiles, data);
+    // A server without the files of a game compares only the mods.
+    for way in &mut ways {
+        let Some(loaded) = &way.profile else {
+            continue;
+        };
+        let game = loaded.profile.game;
+        if discovery.get(game).is_none() {
+            continue;
+        }
+        let install = installs::open_with_profile(discovery, game, loaded, None)?;
+        if let Some(mods) = install.same_mods()? {
+            way.data.push(net::handshake::GameFingerprint {
+                game: net::wire::SERVER_MODS.to_string(),
+                digest: mods.digest(),
+                groups: Vec::new(),
+            });
+        }
+    }
     let credentials = |way: &net_join::JoinWay| {
-        solo::credentials_with_rules_and_client_mods(
+        let own = solo::credentials_with_rules_and_client_mods(
             spec.name,
             way.data.clone(),
             &way.rules,
             &way.client_mods,
-        )
-        .with_combat_modes(spec.combat_modes.mode_versions())
+        );
+        net::handshake::Credentials {
+            reconnect: spec.token,
+            ..own.with_combat_modes(spec.combat_modes.mode_versions())
+        }
     };
     (spec.status)(format!("Connecting to {}", spec.host));
     if solo::dirty() {
@@ -1038,8 +1147,21 @@ pub fn join_session(
             )
         })
         .map_err(|error| format!("join: {error}"))?;
-    let (stage, arrive, seats, players, announced) = match &joining.begins {
-        net_join::Begins::Module(install) | net_join::Begins::Cell(_, install) => {
+    use net::session::cells_msg::CellPlace;
+    let place = match &joining.begins {
+        net_join::Begins::Module(install) => Ok(install),
+        net_join::Begins::Stage(name) => Err(name.clone()),
+        // A record is a stage. The host of a ship's inside sends none that a game can load.
+        net_join::Begins::Cell(_, place) => match place.files() {
+            Some(CellPlace::Module(install)) => Ok(install),
+            Some(CellPlace::Record(name)) => Err(name.clone()),
+            Some(CellPlace::Space { .. } | CellPlace::Inside { .. }) | None => {
+                return Err(net_cells::CANNOT_LOAD.into());
+            }
+        },
+    };
+    let (stage, arrive, seats, players, announced) = match place {
+        Ok(install) => {
             let request = net_join::planned(install);
             let players = Some(request.players);
             let game = Game::from_key(&install.game);
@@ -1051,7 +1173,7 @@ pub fn join_session(
                 game,
             )
         }
-        net_join::Begins::Stage(name) => (name.clone(), None, joining.seats, None, None),
+        Err(stage) => (stage, None, joining.seats, None, None),
     };
     // The session plays the profile of the host's game, with the mods that
     // need Jedi Academy exactly when the host's session has Jedi Academy.
@@ -1069,6 +1191,19 @@ pub fn join_session(
         ));
     }
     let profile = ways[way].profile.clone();
+    // The areas of the stations have airlocks in a world with flights, and the level has to be that
+    // of the host. The mods of the profile say whether ships fly in a campaign. A server has flights
+    // without a mod too.
+    let is_in_space = match &joining.begins {
+        net_join::Begins::Cell(cell, place) => {
+            server_port::cells::is_area(*cell) || matches!(place, CellPlace::Space { .. })
+        }
+        net_join::Begins::Module(_) | net_join::Begins::Stage(_) => false,
+    };
+    let loads = match is_in_space && stage::is_area(&stage) {
+        true => format!("{}{stage}", stage::IN_SPACE),
+        false => stage.clone(),
+    };
     joining.set_rules(std::sync::Arc::clone(&ways[way].rules));
     outln!("joined as seat {}: loading {stage}", joining.seat.0);
     joining.plan_delay = spec.plan_delay;
@@ -1083,7 +1218,7 @@ pub fn join_session(
         combat_modes: spec.combat_modes,
         force_stand_in: !joining.ja_assets,
         ..net_play_options(
-            &stage,
+            &loads,
             arrive.as_deref(),
             spec.moves,
             seats.max(1),
@@ -1095,8 +1230,94 @@ pub fn join_session(
     // here stand in no set as the host's do.
     let sets = joining.stances && joining.ja_assets;
     let guest = play::Guest { players };
-    let mut loaded = play::load_for(discovery, &options, Some(guest), sets)?;
+    let is_begun = |here: &play::Loaded| {
+        let first = here
+            .sim
+            .lifecycle
+            .as_ref()
+            .and_then(|own| own.first.as_ref());
+        let has_sets = (here.sim.level.anims().stances()).is_some_and(|sets| !sets.is_empty());
+        first.is_some_and(|first| {
+            first.module.eq_ignore_ascii_case(&stage)
+                && Some(first.players) == players
+                && first.seats == seats
+        }) && here.view.seats >= joining.seats
+            && has_sets == sets
+            && here.sim.level.odyssey_only() != joining.ja_assets
+    };
+    let mut loaded = match begun.filter(is_begun) {
+        Some(begun) => begun,
+        None => play::load_joined(discovery, &options, Some(guest), sets, joining.seats)?,
+    };
+    if spec.made.is_some() || spec.bring.is_some() {
+        let level = &loaded.sim.level;
+        let is_only = level.session_rules().guests == sim_core::campaign::GuestPlays::Character;
+        let own = |resolver: &vfs::resolver::Resolver| {
+            if let Some(save) = spec.bring {
+                let own = own_character::of_save(save, level, resolver)?;
+                return Ok(Some(own_character::Brought::old(own, is_only)));
+            }
+            let made = spec
+                .made
+                .map(|made| persona::guest(level, resolver, joining.seat, made));
+            let made = made.transpose()?;
+            Ok(made.map(|made| own_character::Brought::new(made, is_only)))
+        };
+        let brought = match &loaded.sim.lifecycle {
+            Some(lifecycle) => lifecycle.installer.base_resolver().and_then(own),
+            None => {
+                viewer::resolver(discovery, Game::Kotor1, None).and_then(|resolver| own(&resolver))
+            }
+        };
+        joining.brought = brought.map_err(|error| format!("join: your character: {error}"))?;
+    }
     loaded.sim.net = sim_host::Net::Join(Box::new(joining));
+    Ok(loaded)
+}
+
+/// How the player sees a session with a host of its own ([`own_host_session`]).
+pub struct OwnView<'a> {
+    pub sim_blades: bool,
+    pub trace: Option<&'a std::path::Path>,
+    /// The player's character by quick creation, as in [`JoinSpec::made`].
+    pub made: Option<(u8, &'a str, &'a str)>,
+    /// What the player has from the beginning.
+    pub outfit: by_hand::Outfit<'a>,
+    pub bake: Option<std::path::PathBuf>,
+}
+
+/// Starts a host inside of this program (`own_host`) and joins it. The host ends with the
+/// session.
+pub fn own_host_session(
+    discovery: &vfs::Discovery,
+    spec: &own_host::Spec<'_>,
+    view: OwnView<'_>,
+    status: &(dyn Fn(String) + Sync),
+) -> Result<play::Loaded, String> {
+    let host = own_host::OwnHost::start(discovery, spec, view.outfit)?;
+    let address = host.address().to_string();
+    let join = JoinSpec {
+        sim_blades: view.sim_blades,
+        trace: view.trace,
+        made: view.made,
+        bake: view.bake,
+        ..own_host::joins((&address, host.token()), spec, status)
+    };
+    join_own_host(discovery, join, None, host)
+}
+
+/// Joins `host`, which runs inside of this program and ends with the session. `here` is what the
+/// program has loaded already, if anything ([`join_with`]).
+fn join_own_host(
+    discovery: &vfs::Discovery,
+    join: JoinSpec<'_>,
+    here: Option<play::Loaded>,
+    host: own_host::OwnHost,
+) -> Result<play::Loaded, String> {
+    let mut loaded = join_with(discovery, join, here)?;
+    if let sim_host::Net::Join(joining) = &mut loaded.sim.net {
+        joining.own_host = Some(host);
+    }
     Ok(loaded)
 }
 

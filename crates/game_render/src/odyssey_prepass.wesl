@@ -19,6 +19,7 @@ import bevy_pbr::render::mesh_functions::get_tag;
 @if(COMPUTE_SHADOW_RAYS && PREPASS_FRAGMENT && NORMAL_PREPASS && MOTION_VECTOR_PREPASS) import bevy_pbr::render::mesh_functions::get_world_from_local;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
 @if(SAND_RELIEF) import kjk::sand_relief::{sand_bed, sand_depth, sand_normal, sand_found, sand_floor, sand_is_deep, sand_raised, sand_rise_slope};
+@if(DOORWAY) import kjk::odyssey_doorway::{hidden_by_doorway};
 
 // As `odyssey.wesl` has them.
 struct OdysseyParams {
@@ -260,6 +261,12 @@ fn near_cut(instance_index: u32, position: vec3<f32>) -> bool {
 // surface that is neither near the first-person eye nor two-sided keeps no
 // discard at all, so the early depth test stays on.
 fn cut(in: VertexOutput, front: bool) {
+@if(DOORWAY) {
+    // A shadow map's view is not the camera, so it keeps the whole surface.
+    if view.clip_from_view[3][3] == 0.0 && hidden_by_doorway(in.world_position.xyz) {
+        discard;
+    }
+}
 @if(NEAR_CUT && VERTEX_OUTPUT_INSTANCE_INDEX) {
     let cut_away = near_cut(in.instance_index, in.world_position.xyz);
 } @else {

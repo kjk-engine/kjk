@@ -41,5 +41,10 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_System_Threading",
 ] }
 
+[features]
+# Writes 7z archives, which only the approved tests do. `game/probes` turns it
+# on, so that `cargo kjk-probes` and the tests share one build of the game.
+probes = ["sevenz-rust2/compress"]
+
 [lints]
 workspace = true

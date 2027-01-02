@@ -23,7 +23,6 @@ use sim::action::Action;
 use sim::combat::bar::{Bar, Content};
 use sim::combat::items::Shelf;
 use sim::combat::{Fighter, Sheet};
-use sim::inventory::PARTY;
 use sim::notice::Notice;
 use sim::{SimId, Snapshot};
 
@@ -263,13 +262,14 @@ pub fn kinds(
     fighter: &Fighter,
     library: Option<&Arc<sim::script::Library>>,
 ) -> [Vec<Kind>; SHELVES] {
+    let pack = snapshot.goods.pack_of(body.0);
     let held: Vec<_> = library.map_or_else(Vec::new, |library| {
         let catalog = library.items();
         snapshot
             .goods
             .items
             .iter()
-            .filter(|(_, item)| item.holder == PARTY || item.holder == body.0)
+            .filter(|(_, item)| item.holder == pack || item.holder == body.0)
             .filter_map(|(_, item)| {
                 let facts = snapshot.goods.facts(catalog, &item.template)?;
                 facts.ready(item.slot.is_some()).then_some((

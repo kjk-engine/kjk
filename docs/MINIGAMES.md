@@ -9,6 +9,11 @@ approach (`421dxn`) and Onderon (`505ond`); what its executable adds is
 under "TSL's rules". Pazaak is no module but a conversation's game:
 `PAZAAK.md`.
 
+A mod can put a fight with freely flying ships in the place of a turret fight. The
+module is then no minigame for the player, but its scripts still run.
+[`VEHICLES.md`](VEHICLES.md) describes this under "Ship fights in the place of the
+turret fights", and `minigame::ShipFight` reports the fight to the scripts.
+
 ## The level's rules (`minigame::Rules`)
 - `asset_odyssey::minigame` reads the ARE's struct (`Type` 1 the swoop, 2
   the turret; the player, the enemies, the obstacles: models, track, radius,
@@ -206,7 +211,7 @@ or not) or its hooks; K1's minigames play as before.
   are fought inside (`peragus_escape`, the walkthrough's way).
 - **Engines**: a follower's `Sounds` `Engine` (Dxun's fighters') loops
   where it is while it lives.
-- Checked by `sim::minigame::tsl_probes` (`kjk sim probes --only
+- Checked by `sim_probes::minigame::tsl_probes` (`kjk sim probes --only
   "minigame tsl"`, no install): the keys, the jump's arc, the push, the
   pads, the obstacles' one hook and heights, the bump's numbers, a jump
   clearing a mine, hit points, a destroyed obstacle, the encoding, the
@@ -373,7 +378,7 @@ Every seat sending commands plays, a watching guest too (M12).
     module's encounter file's `per_player hp` of their hit points
     (`Rules::per_player_hp`; `m12ab.encounter`, x0.5), one coming
     mid-fight to each fighter still flying.
-- Checked by `sim::minigame::probes` (the approved test `minigame_coop`:
+- Checked by `sim_probes::minigame::probes` (the approved test `minigame_coop`:
   runs, hooks by run, the held module, gunners, scaling (a late gunner
   too), guns held by a conversation, the encoding, two runs alike, a
   two-seat race whose scripts keep their globals apart, each run's sound objects, and the turret's

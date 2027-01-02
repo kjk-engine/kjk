@@ -644,6 +644,22 @@ fn old_unpause_snapshot_loads() {
                 .expect("last_command.holds high byte offset");
             strip_ranges.push((pos3, pos3 + 1));
 
+            // Strip the last command's axes of a pilot (1 B while the character
+            // steers nothing, added in `M5_SPACE_VEHICLES_SHIPS`).
+            let mut axes = paused.clone();
+            axes.entities[idx]
+                .fighter
+                .as_mut()
+                .unwrap()
+                .last_command
+                .vehicle_axes = sim::VehicleAxes(1);
+            let axes_at = current
+                .iter()
+                .zip(&axes.encode())
+                .position(|(a, b)| a != b)
+                .expect("last_command.vehicle_axes offset");
+            strip_ranges.push((axes_at, axes_at + 1));
+
             // Strip `started_ms` + `delivered_ms` (16 B per fixed contact slot,
             // added in `FIX_KATA_HITS`).
             let mut p4 = paused.clone();
@@ -656,6 +672,24 @@ fn old_unpause_snapshot_loads() {
             for slot in 0..4usize {
                 let slot_start = pos4 + 8 + slot * 61;
                 strip_ranges.push((slot_start + 19, slot_start + 35));
+            }
+
+            // Strip each lasting effect slot's subtype (its last byte, added in
+            // `EFFECT_SUBTYPES`). A filled first slot changes the slot's flag,
+            // so the first difference is where the slots start.
+            use sim::combat::effects::{LASTING_SLOTS, Lasting};
+            let mut p5 = paused.clone();
+            let lasting = &mut p5.entities[idx].fighter.as_mut().unwrap().effects.lasting;
+            assert_eq!(lasting[0], None);
+            lasting[0] = Some(Lasting::BLANK);
+            let pos5 = current
+                .iter()
+                .zip(&p5.encode())
+                .position(|(a, b)| a != b)
+                .expect("lasting effects offset");
+            for slot in 0..LASTING_SLOTS {
+                let subtype_at = pos5 + slot * 36 + 35;
+                strip_ranges.push((subtype_at, subtype_at + 1));
             }
         }
         if paused.entities[idx].sheet.is_some() {
@@ -702,6 +736,13 @@ fn old_unpause_snapshot_loads() {
     }
     strip_ranges.sort_by_key(|&(start, _)| start);
 
+    // What `M5_SPACE_VEHICLES_SHIPS` added at the end, before the areas that the party left:
+    // the contacts of the sensors and the campaign data of mods.
+    let mut newest = sim_core::wire::Writer::default();
+    paused.mod_data.encode(&mut newest);
+    let newest_end = current.len() - paused.stash.bytes().len();
+    let newest_at = newest_end - newest.0.len() - paused.contacts.bytes().len();
+
     let make_old = |rule_byte: u8, ready_mask: u64| -> Vec<u8> {
         let mut out = Vec::with_capacity(current.len());
         let mut cursor = 0usize;
@@ -716,9 +757,12 @@ fn old_unpause_snapshot_loads() {
         out.push(rule_byte);
         out.extend_from_slice(&ready_mask.to_le_bytes());
         // Copy ai_styles + mod_nav_goals + mod_facing_goals, skip Phase D's 5 bytes
-        // plus M3's 2-byte empty `link_crossings` length, copy remaining cold/mod sections.
+        // plus M3's 2-byte empty `link_crossings` length, the 2-byte empty lengths of
+        // `crafts` and `shots` and the 1-byte empty length of `absent`, copy remaining
+        // cold/mod sections.
         out.extend_from_slice(&current[ai_styles_at..phase_d_tail_at]);
-        out.extend_from_slice(&current[phase_d_tail_at + 7..]);
+        out.extend_from_slice(&current[phase_d_tail_at + 12..newest_at]);
+        out.extend_from_slice(&current[newest_end..]);
         out
     };
 
@@ -924,7 +968,7 @@ fn manned_companion_avatar_steers_with_mod_nav_goals_and_cancels_on_manual_input
         }],
         queued: Mutex::new(Vec::new()),
     });
-    let (base_level, mut snap) = sim::timing::crowd(6, false, 0);
+    let (base_level, mut snap) = sim_probes::timing::crowd(6, false, 0);
     let level = base_level.with_mods(Some(Arc::new(Hooked(Arc::clone(&nav)))));
     // Keep only Seat(0)'s own Avatar so Seat(1) drives the placed companion
     // (real co-op companion layout: `Kind::Object(Creature, ..)` with
@@ -1369,7 +1413,7 @@ mod classic_soak {
         let hooks: Arc<dyn ModHooks> = Arc::new(hooks);
 
         approved_tests::init_stage_plugins();
-        let (level, start) = sim::timing::crowd(6, true, 0);
+        let (level, start) = sim_probes::timing::crowd(6, true, 0);
         let level = level.with_combat_modes(classic_modes());
         let mut world =
             SimWorld::from_snapshot(&start, level.clone().with_mods(Some(Arc::clone(&hooks))))
@@ -1458,6 +1502,8 @@ mod classic_soak {
             shield_drain: 0,
             first_attack: false,
             off_hand: false,
+            silent: false,
+            aimed: false,
         };
         let hp_before_blow = world.snapshot().get(foe).unwrap().fighter.unwrap().hp;
         world.queue_pre_resolved(pc, foe, saber_blow);
@@ -1618,7 +1664,7 @@ mod classic_soak {
     fn coop_rtwp_two_player_soak_pause_mode_switch_and_bandwidth() {
         approved_tests::init_stage_plugins();
         // Build a 2-seat fight from the crowd scenario (keeping Seat 0, Seat 1, and hostiles).
-        let (base_level, mut start) = sim::timing::crowd(6, true, 0);
+        let (base_level, mut start) = sim_probes::timing::crowd(6, true, 0);
         start.seats_held = 2;
         let level = base_level.with_combat_modes(classic_modes());
         let mut host_world = SimWorld::from_snapshot(&start, level.clone()).expect("host world");

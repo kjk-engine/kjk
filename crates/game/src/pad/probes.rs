@@ -47,6 +47,7 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("saber style on the orbit chord", style_on_orbit_chord()),
         ("control tokens", control_tokens()),
         ("keys held through a screen", held_through_screen()),
+        ("the key of the vehicle screen", vehicle_screen_key()),
         ("D-pad repeats in menus", dpad_repeats()),
         ("unmapped other button ignored", unmapped_other_ignored()),
         (
@@ -102,6 +103,34 @@ fn held_through_screen() -> Result<String, String> {
             "{} keys over {} frames, wrong {wrong:?}",
             cases.len(),
             THROUGH_SCREEN.len()
+        ),
+    )
+}
+
+/// The key that opens the screen for a vehicle also reaches the game while a screen is open, and it
+/// closes that screen. It opens the screen only when the player sits in a vehicle and nothing else
+/// has the keys.
+fn vehicle_screen_key() -> Result<String, String> {
+    use crate::vehicle_screen::{SCREEN_KEY, stays_open};
+    let key = bit(SCREEN_KEY);
+    let mut kept = 0;
+    let open = open_keys(Taken::Screens, KeyMap::defaults());
+    let (_, down) = gate_keys(open, &mut kept, key, key);
+    let is_heard = down == key;
+    // Whether the screen is open, the key is pressed, and the screen can open.
+    let after = [
+        (false, true, true),
+        (false, true, false),
+        (false, false, true),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ]
+    .map(|(is_open, pressed, can_open)| stays_open(is_open, pressed, can_open));
+    check(
+        is_heard && after == [true, false, false, true, false, false],
+        format!(
+            "the key is heard on a screen: {is_heard}, and the screen is open after: {after:?}"
         ),
     )
 }
@@ -2602,6 +2631,7 @@ fn rtwp_mod_inputs() -> Result<(crate::settings::ModKeyMap, crate::settings::Mod
             default_key: None,
             default_gamepad: Some(pad_name.to_string()),
             kind,
+            channel: None,
         };
         let chord = mod_pad_chord(pad_name)
             .ok_or_else(|| format!("default_gamepad `{pad_name}` failed to parse"))?;

@@ -108,7 +108,7 @@ method on `Source` as well, when no method gives what it needs.
 capture is part of the UI's view model at one moment of a real run,
 written as JSON with the window it was drawn in. It holds numbers, the
 names of textures and kjk's own words, but no game art and no text of
-the game's, so it can be committed (AGENT.md forbids committing the
+the game's, so it can be committed (AGENTS.md forbids committing the
 game's files and dumps of them).
 
 ### What it keeps

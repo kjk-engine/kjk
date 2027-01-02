@@ -93,6 +93,12 @@ impl ModeCaps {
         other.0 != 0 && self.0 & other.0 == other.0
     }
 
+    /// The set without the capabilities of `other`.
+    #[inline]
+    pub const fn without(self, other: ModeCaps) -> ModeCaps {
+        ModeCaps(self.0 & !other.0)
+    }
+
     /// Whether the set is empty.
     #[inline]
     pub const fn is_empty(self) -> bool {

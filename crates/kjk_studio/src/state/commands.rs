@@ -731,7 +731,7 @@ pub(super) fn command_words(
                     }
                 }
             };
-            if let Some(parent) = out_path.parent() {
+            if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)
                     .map_err(|err| format!("creating {}: {err}", parent.display()))?;
             }
@@ -1047,6 +1047,10 @@ pub(super) fn command_words(
             state.apply(Edit::SetEffect(at, effect));
         }
         ["listen", rest @ ..] => listen_command(state, rest)?,
+        ["listener", rest @ ..] => {
+            let eye = eye_in_game(cameras);
+            crate::hearing::command(state, rest, eye)?;
+        }
         ["effects", "list", rest @ ..] => {
             let found = effects_named(state, &rest.join(" "));
             state.say(format!("{} effects", found.len()));
@@ -1973,6 +1977,14 @@ pub(super) fn command_words(
         ["navlink", "remove", at] => {
             let at: usize = at.parse().map_err(|_| format!("{at:?} is not a number"))?;
             state.apply(Edit::RemoveLink(at));
+        }
+        ["echo", on @ ("on" | "off")] => {
+            state.show_echo = *on == "on";
+            state.quiet = SETTLE_FRAMES;
+        }
+        ["carry", on @ ("on" | "off")] => {
+            state.show_carry = *on == "on";
+            state.quiet = SETTLE_FRAMES;
         }
         ["collision", on @ ("on" | "off")] => {
             state.show_collision = *on == "on";

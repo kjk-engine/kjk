@@ -380,6 +380,13 @@ impl SkyNow {
         now
     }
 
+    /// The suns of an area that is not the shown one, as it starts with them.
+    pub fn at_rest(sky: &SceneSky) -> SkyNow {
+        let mut now = SkyNow::default();
+        now.take(sky);
+        now
+    }
+
     /// Takes the sky an area starts with.
     pub fn take(&mut self, sky: &SceneSky) {
         self.file = sky.file.clone();

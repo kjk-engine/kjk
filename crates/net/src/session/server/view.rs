@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim::interest::SeatInterest;
-use sim::{EntityPart, Parts, Seat, SimId, Snapshot};
+use sim::{EntityPart, Parts, Seat, SimId, Snapshot, Unknown};
 
 use super::{Connection, Server};
 use crate::codec::{Stepped, parts_with};
@@ -28,9 +28,26 @@ pub(super) struct SeatView {
     /// The entities whose changes are always sent.
     pub always: Vec<SimId>,
     pub hidden: Hidden,
+    /// The crafts of whose goods the player may not know.
+    pub sealed: Hidden,
+    /// The player is sent only what the sensors know (`sim::Unknown::by_sensors`).
+    pub by_sensors: bool,
 }
 
 impl SeatView {
+    /// Whether there is something that the player may not know of.
+    pub fn hides(&self) -> bool {
+        !self.unknown().is_nothing()
+    }
+
+    fn unknown(&self) -> Unknown<'_> {
+        Unknown {
+            hidden: &self.hidden,
+            sealed: &self.sealed,
+            by_sensors: self.by_sensors,
+        }
+    }
+
     /// `parts`, which are of the snapshot `newest`, without what the player may
     /// not know of. None when nothing is hidden. `snapshot` is `newest` before
     /// it was split, if the host still has it.
@@ -40,15 +57,15 @@ impl SeatView {
         snapshot: Option<&Snapshot>,
         parts: &Parts,
     ) -> Option<Parts> {
-        if self.hidden.is_empty() {
+        if !self.hides() {
             return None;
         }
         let snapshot = snapshot.filter(|snapshot| snapshot.tick == newest.tick);
         let redacted = match snapshot {
-            Some(snapshot) => snapshot.redacted(&self.hidden),
+            Some(snapshot) => snapshot.without(self.unknown(), Some(parts)),
             None => Snapshot::join(newest.parts())
                 .expect("the parts of a snapshot join")
-                .redacted(&self.hidden),
+                .without(self.unknown(), Some(parts)),
         };
         let known = |row: &&EntityPart| !self.hidden.contains(&row.id);
         let rows = parts.entities.iter().filter(known).cloned().collect();
@@ -65,24 +82,64 @@ impl Server {
         self.hidden = hidden;
         let seats = self.connections.iter().flatten().map(|slot| slot.conn.seat);
         let first: Vec<_> = seats.map(|seat| self.first_view(seat)).collect();
+        let by_sensors = self.by_sensors;
         for (slot, first) in self.connections.iter_mut().flatten().zip(first) {
+            let added = self.hidden.get(&slot.conn.seat);
             match &mut slot.conn.view {
+                // What the sensors have not found stays hidden until the next reading.
+                Some(view) if view.by_sensors && by_sensors => {
+                    let view = Arc::make_mut(view);
+                    let added = added.into_iter().flat_map(|added| added.iter().copied());
+                    let added = added.filter(|id| !view.always.contains(id));
+                    Arc::make_mut(&mut view.hidden).extend(added);
+                }
                 Some(view) => {
-                    let hidden = first.map_or_else(Arc::default, |first| first.hidden);
-                    Arc::make_mut(view).hidden = hidden;
+                    let (hidden, by_sensors) = first.map_or_else(
+                        || (Arc::default(), false),
+                        |first| (first.hidden, first.by_sensors),
+                    );
+                    let view = Arc::make_mut(view);
+                    (view.hidden, view.by_sensors) = (hidden, by_sensors);
                 }
                 view => *view = first.map(Arc::new),
             }
         }
     }
 
+    /// Says whether players are sent only what their sensors know
+    /// (`sim::interest::AddedInterest::by_sensors`). The host calls this before
+    /// `Server::set_hidden`. Until the host has read what the sensors of a player know, the
+    /// player is sent no craft but the own one.
+    pub fn set_by_sensors(&mut self, by_sensors: bool) {
+        self.by_sensors = by_sensors;
+    }
+
     /// What the player in `seat` begins with when something is hidden from it.
     /// The own character never is.
     pub(super) fn first_view(&self, seat: Seat) -> Option<SeatView> {
-        let mut hidden = self.hidden.get(&seat)?.clone();
+        let added = self.hidden.get(&seat);
+        if added.is_none() && !self.by_sensors {
+            return None;
+        }
+        let mut hidden = added.map_or_else(Arc::default, Arc::clone);
         let newest = self.ring.newest();
         let newest = newest.map(|newest| Snapshot::join(newest.parts()).expect("the parts join"));
         let own = newest.as_ref().and_then(|newest| newest.body(seat));
+        let crafts = newest.as_ref().map_or(&[][..], |newest| &newest.crafts);
+        let by_sensors = self.by_sensors && !crafts.is_empty();
+        if by_sensors {
+            let on = |id: SimId| {
+                let at = crafts.binary_search_by_key(&id, |(id, _)| *id).ok()?;
+                Some(crafts[at].1.attached?.parent)
+            };
+            let carrier = own.and_then(|own| on(own.id));
+            let is_own =
+                |id: SimId| carrier.is_some() && (Some(id) == carrier || on(id) == carrier);
+            let others = crafts.iter().map(|(id, _)| *id).filter(|id| !is_own(*id));
+            Arc::make_mut(&mut hidden).extend(others);
+        } else if added.is_none() {
+            return None;
+        }
         if let Some(own) = own.filter(|own| hidden.contains(&own.id)) {
             Arc::make_mut(&mut hidden).remove(&own.id);
         }
@@ -90,6 +147,8 @@ impl Server {
             eye: own.map_or([0.0; 3], |own| own.position),
             always: own.map(|own| own.id).into_iter().collect(),
             hidden,
+            sealed: Hidden::default(),
+            by_sensors,
         })
     }
 }
@@ -114,13 +173,16 @@ impl Connection {
             return;
         };
         let more = cell.always.iter().any(|id| Some(*id) != wanted.body);
-        if self.view.is_none() && wanted.hidden.is_empty() && !more {
+        let hides = cell.by_sensors || !wanted.hidden.is_empty() || !wanted.sealed.is_empty();
+        if self.view.is_none() && !hides && !more {
             return;
         }
         self.view = Some(Arc::new(SeatView {
             eye: cell.eye.at,
             always: cell.always.clone(),
             hidden: wanted.hidden.clone(),
+            sealed: wanted.sealed.clone(),
+            by_sensors: cell.by_sensors,
         }));
     }
 }

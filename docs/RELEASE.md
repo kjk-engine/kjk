@@ -72,7 +72,8 @@ The package holds:
 - A sibling `kjk` (`kjk.app` on macOS) that Studio launches for test play,
   lightmap bakes, collision audits, and script or conversation trials.
   This `kjk` is built with `--no-default-features --features
-  wasm-mods,editor_tools,fsr`. The `editor_tools` feature adds the four
+  wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,editor_tools,fsr,relay`.
+  The `editor_tools` feature adds the four
   verbs Studio runs (`detail-bake`, `collision audit`, `try-script`, and
   `try-conversation`), which are absent from the player's release `kjk`.
 - `data/lights`, the built-in lighting tables read by Studio and bakes.
@@ -249,6 +250,10 @@ start with `--help`, and that this `kjk` exposes `detail-bake`, `collision
 audit`, `try-script`, and `try-conversation`. When a Studio package does not
 build, the draft has the player's packages, and its notes say which Studio
 package is missing.
+
+On Linux the `package` job also checks the sample mods of older releases with
+the new `kjk mod check`. The script `.github/scripts/older-mods.sh` does this.
+It shows whether a mod that was made for an older version still loads.
 
 The sim determinism test runs on each OS in a job of its own, beside the
 package's build. The draft leaves out the packages of an OS whose test did

@@ -122,7 +122,7 @@ security=2`) and its header's, started as soon as the route before it has
 saved its checkpoint, the branches beside the main way.
 
 ```bash
-kjk chain k1                           # the whole tree: the merge gate
+kjk chain k1                           # the whole tree, only when the owner asks
 kjk chain k1 manaan                    # Manaan and all after it
 kjk chain k1 manaan --alone            # Manaan alone, from its kept checkpoint
 kjk chain k1 --quick                   # every route alone at once: a signal in minutes
@@ -134,15 +134,17 @@ blocked goals, the reruns and the rebuilds that cost hours. So:
 
 - **While working on something, replay the route it touches** from its
   checkpoint (`kjk chain k1 ROUTE --alone`), not the chain.
-- **Before a merge, the chain** from the first route the change can
-  reach (`kjk chain k1 ROUTE`), or all of it, to both endings, after
-  a change to what every route meets: the sim (minds, combat, movement,
-  scripts' routines), the harness (`playthrough.rs`), saves, the plan.
-  An unchanged sim hash is no proof: its run has no fights' minds in it
-  (PR 92's "eyes, not chests" kept the hash and moved the sewers' fight).
-  `--quick` is no gate: each route starts from the checkpoint kept from
-  the last run that met the route before it, which may be an older
-  build's.
+- **Run the chain only when the owner asks for it.** A merge or a release
+  is not a reason to start one. If a change can reach what every route
+  meets, say in the report that it may need the chain, and from which
+  route. That is a change to the sim (minds, combat, movement, scripts'
+  routines), the harness (`playthrough.rs`), saves or the plan. Say so
+  also when the sim hash is unchanged. The hash's run has no fights'
+  minds in it (PR 92's "eyes, not chests" kept the hash and moved the
+  sewers' fight).
+- `--quick` proves less than the chain. Each route starts from the
+  checkpoint kept from the last run that met the route before it, which
+  may be an older build's.
 
 ### How a chain run works
 
@@ -205,10 +207,15 @@ area plays, its story's earlier state is missing.
 
 ### Running the chain (rules for agents)
 
+- **Start a chain only when the owner asks for one.** The rule is in
+  `AGENTS.md`, "Chains". It covers the chain from one route onwards,
+  `--quick` and `--coop` too. The rest of this list is for a chain that
+  the owner has asked for.
 - **Never rerun a blocked route or chain on an unchanged build.** It
   blocks the same way, byte for byte. Fix the rule, rebuild, then replay
-  that route from its checkpoint (`kjk chain k1 ROUTE --alone`); once it
-  meets, the chain from it (`kjk chain k1 ROUTE`).
+  that route from its checkpoint (`kjk chain k1 ROUTE --alone`). Once it
+  meets, report it, and ask the owner before the chain goes on from it
+  (`kjk chain k1 ROUTE`).
 - **Run long chains in the background** and wait for the completion
   notice: no `sleep`/poll loops, and no foreground command with a timeout
   over 10 minutes (the Bash tool's cap kills it, whatever is asked).
@@ -382,7 +389,7 @@ So:
   `fight_through_a_hold` has `attack_keeps_an_unseen_target`; `harness
   walls` has `walk_goes_round_a_trigger_that_turned_it_back`), so it
   holds without the hours of the chain.
-- **Green to both endings before a merge**, with the chain's own flags
+- **The chain is green when it reaches both endings**, with its own flags
   (`data/routes/k1/chain.flags`, not `--bare`), and every route met, not
   "met but the branch skipped".
 

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "xtask"]
+members = ["crates/*", "xtask", "samples/projects/settlers/host"]
 # The WASM test guests are a workspace of their own, built for
 # `wasm32-unknown-unknown` by the approved test `phase2a3_wasm_host`.
 # Crates of others that kjk builds with a change live under
@@ -24,9 +24,25 @@ odyssey_mdl = { path = "crates/odyssey_mdl" }
 fmt_ja = { path = "crates/fmt_ja" }
 asset_odyssey = { path = "crates/asset_odyssey" }
 asset_ja = { path = "crates/asset_ja" }
+audit_log = { path = "crates/audit_log" }
 sim = { path = "crates/sim" }
 sim_core = { path = "crates/sim_core" }
+sim_probes = { path = "crates/sim_probes" }
 sim_world = { path = "crates/sim_world" }
+vehicle_api = { path = "crates/vehicle_api" }
+vehicle_handling = { path = "crates/vehicle_handling" }
+vehicle_ai = { path = "crates/vehicle_ai" }
+vehicle_builtin = { path = "crates/vehicle_builtin" }
+vehicle_fixtures = { path = "crates/vehicle_fixtures" }
+vehicle_probes = { path = "crates/vehicle_probes" }
+content_catalog = { path = "crates/content_catalog" }
+server_port = { path = "crates/server_port" }
+faction_api = { path = "crates/faction_api" }
+faction_builtin = { path = "crates/faction_builtin" }
+space_api = { path = "crates/space_api" }
+space_builtin = { path = "crates/space_builtin" }
+space_core = { path = "crates/space_core" }
+space_kotor = { path = "crates/space_kotor" }
 combat_action = { path = "crates/combat_action" }
 combat_api = { path = "crates/combat_api" }
 combat_builtin = { path = "crates/combat_builtin", default-features = false }
@@ -43,6 +59,8 @@ collision_odyssey = { path = "crates/collision_odyssey" }
 session = { path = "crates/session" }
 net = { path = "crates/net" }
 universe_host = { path = "crates/universe_host" }
+kjk_anim = { path = "crates/kjk_anim" }
+kjk_server = { path = "crates/kjk_server" }
 audio = { path = "crates/audio" }
 movie = { path = "crates/movie" }
 bink = { path = "crates/bink" }
@@ -53,6 +71,7 @@ fonts = { path = "crates/fonts" }
 distance = { path = "crates/distance" }
 patcher = { path = "crates/patcher" }
 record = { path = "crates/record" }
+record_types = { path = "crates/record_types" }
 mod_manager = { path = "crates/mod_manager" }
 agent_guard = { path = "crates/agent_guard" }
 level_data = { path = "crates/level_data" }
@@ -63,6 +82,8 @@ ui_probes = { path = "crates/ui_probes" }
 saves = { path = "crates/saves" }
 edit = { path = "crates/edit" }
 save_import = { path = "crates/save_import" }
+outln = { path = "crates/outln" }
+headless_verbs = { path = "crates/headless_verbs" }
 game = { path = "crates/game" }
 game_render = { path = "crates/game_render" }
 game_effects = { path = "crates/game_effects" }
@@ -75,17 +96,19 @@ game_heat = { path = "crates/game_heat" }
 game_eyes = { path = "crates/game_eyes" }
 game_impostors = { path = "crates/game_impostors" }
 game_crowns = { path = "crates/game_crowns" }
+game_space = { path = "crates/game_space" }
 main_shader = { path = "crates/main_shader" }
 shader_lookdev = { path = "crates/shader_lookdev" }
 game_action_hud = { path = "crates/game_action_hud" }
 game_rtwp_hud = { path = "crates/game_rtwp_hud" }
+game_vehicles = { path = "crates/game_vehicles" }
 rules = { path = "crates/rules" }
 bumps = { path = "crates/bumps" }
 replay_corpus = { path = "crates/replay_corpus" }
 glam = "0.33.2"
 ragdoll = { path = "crates/ragdoll" }
 loose = { path = "crates/loose" }
-loose_wear = { path = "crates/loose_wear" }
+loose_wear = { path = "crates/loose_wear", default-features = false }
 rapier3d = "0.36"
 wide = "1.7"
 # The view's mixer: a device through cpal, or captured offline; JA's sounds
@@ -99,13 +122,14 @@ kira = { version = "0.12.5", default-features = false, features = ["cpal", "cpal
 # a time as they play (`audio::Stream`) go through the same one.
 symphonia = { version = "0.6.1", default-features = false, features = ["wav", "pcm", "mp3", "flac"] }
 miniz_oxide = "0.9.1"
-lz4_flex = "0.14.0"
+# Block compression only, without the frame format and its `twox-hash` crate.
+lz4_flex = { version = "0.14.0", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"] }
 blake3 = "=1.8.7"
 # File events for the shaders kjk reads from disk (`game::shader_checks`).
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["fast", "zeroize", "std"] }
 rhai = { version = "=1.27.0", default-features = false, features = ["std", "sync", "only_i64", "f32_float", "no_time", "no_module", "no_closure", "no_custom_syntax"] }
-getrandom = "0.3"
+getrandom = "0.4"
 libc = "0.2"
 # The setup's folder picker: the platform's own dialog (Windows, macOS; the
 # XDG portal on Linux and the Steam Deck).
@@ -150,7 +174,8 @@ quote = { version = "1", default-features = false }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tga"] }
 tracing-chrome = "0.7"
 # The logs of the crates outside the game, which Bevy's own logger shows.
-tracing = "0.1.44"
+# Default features stay off so the unused `attributes` proc-macro is skipped.
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 clap = { version = "4.6.7", features = ["derive"] }
 bevy = { version = "0.20.1", default-features = false, features = [

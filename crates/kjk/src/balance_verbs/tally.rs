@@ -12,7 +12,7 @@ use sim::combat::sheet::Delivery;
 use sim::combat::pace::WALK_WITHIN;
 use sim::combat::saber::duel::exchange::{Guard, Took};
 use combat_action::sabers::meter;
-use sim::combat::saber::duel::tap::Tapped;
+use ::sim_probes::combat::saber::duel::tap::Tapped;
 use sim::combat::saber::moves::Move;
 use sim::combat::saber::throw::Flight;
 use sim::motion::{Anim, MotionState, is_run};

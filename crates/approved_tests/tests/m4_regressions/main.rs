@@ -9,13 +9,22 @@ mod bodies;
 mod broken;
 mod campaign;
 mod crossing;
+mod engine_parts;
+mod event_log;
 mod host;
 mod ids;
 mod interest;
 mod loading;
+mod long_runs;
+mod mod_animations;
+mod mod_factions;
+mod mod_interactions;
+mod mod_screens;
 mod modes;
+mod module_moves;
 mod origins;
 mod places;
+mod pr1387_fixes;
 mod pushes;
 mod scripts;
 mod seams;
@@ -80,7 +89,7 @@ fn universe_of(
 ) -> Universe {
     approved_tests::init_stage_plugins();
     let (first, level) = cells[0].clone();
-    let most = cells.len().max(3) as u8;
+    let most = cells.len().max(3) as u16;
     let mut universe =
         Universe::new_multi_cell(most, first, frame(first, 0), config, level).expect("first cell");
     for (place, (id, level)) in cells.iter().enumerate().skip(1) {

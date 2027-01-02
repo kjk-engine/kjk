@@ -7,6 +7,7 @@
 
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
+@if(DEPTH_PREPASS) import kjk::odyssey_doorway::{eye_in_cell, place_in_world, way_in_world};
 import kjk::odyssey_helpers::{ign_noise, view_distance};
 import kjk::odyssey_bindings::{ENVMAP, LUMA, PI, base_sampler, envmap_sampler, envmap_texture, params};
 @if(HAS_HEIGHT_MAP) import kjk::odyssey_bindings::{height_texture};
@@ -303,7 +304,7 @@ fn hide_cosines(n: vec3<f32>, l: vec3<f32>) -> vec3<f32> {
 // skin, red the furthest.
 fn hide_own_shadow(position: vec3<f32>, geom: vec3<f32>, l: vec3<f32>, pixel: vec2<f32>) -> vec3<f32> {
 @if(DEPTH_PREPASS) {
-    let away = distance(view.world_position, position);
+    let away = distance(eye_in_cell(), position);
     let facing = dot(geom, l);
     // Skin that has just turned away from the lamp still takes a little light.
     if facing < -0.5 || away > 25.0 {
@@ -320,7 +321,7 @@ fn hide_own_shadow(position: vec3<f32>, geom: vec3<f32>, l: vec3<f32>, pixel: ve
     let side = normalize(cross(l, vec3<f32>(0.31, 0.89, 0.33)));
     let across = cross(l, side);
     let turn = 6.2832 * fract(ign_noise(pixel, 1.0) + 0.754878 * frame);
-    let from_clip = view.clip_from_world * vec4<f32>(start, 1.0);
+    let from_clip = view.clip_from_world * vec4<f32>(place_in_world(start), 1.0);
     let corner = view.main_pass_viewport.xy;
     let size = max(view.main_pass_viewport.zw, vec2<f32>(1.0));
     let last = vec2<i32>(corner + size) - vec2<i32>(1);
@@ -331,7 +332,7 @@ fn hide_own_shadow(position: vec3<f32>, geom: vec3<f32>, l: vec3<f32>, pixel: ve
         let part = f32(ray) * 0.125;
         let angle = turn + 6.2832 * part;
         let lamp = l + (side * cos(angle) + across * sin(angle)) * (0.035 * sqrt(part + 0.0625));
-        let way_clip = view.clip_from_world * vec4<f32>(lamp, 0.0);
+        let way_clip = view.clip_from_world * vec4<f32>(way_in_world(lamp), 0.0);
         let offset = fract(noise + part);
         var clear = 1.0;
         for (var i = 0u; i < 16u; i++) {

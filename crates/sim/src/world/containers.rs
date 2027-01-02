@@ -67,11 +67,11 @@ pub fn ahead_with_rules(
 /// What happened to containers this step, for their scripts: the
 /// container, who did it, and the event (`Hook::Closed`, `Hook::Disturbed`); and each
 /// item taken (the container, the item's script id, how many: none for
-/// its whole stack).
+/// its whole stack, by whom).
 #[derive(Resource, Default, Clone)]
 pub(crate) struct Containers {
     pub events: Vec<(SimId, SimId, Hook)>,
-    pub taken: Vec<(SimId, u32, Option<u16>)>,
+    pub taken: Vec<(SimId, u32, Option<u16>, SimId)>,
     /// Items put in (the container, the item's script id, how many).
     pub put: Vec<(SimId, u32, Option<u16>)>,
     /// Taken all: the container and by whom (`State::take_rest`); nothing
@@ -157,7 +157,7 @@ pub(super) fn containers(
     events.taken.clear();
     events.put.clear();
     events.took_all.clear();
-    if level.0.module.is_none() {
+    if level.0.walked_module().is_none() {
         return;
     }
     let reacher_of = |id: &Id, player: &Player, fighting: Option<&Fighting>| Reacher {
@@ -284,6 +284,7 @@ pub(super) fn containers(
             | Action::Play(_)
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::Use { .. }
             | Action::Break
             | Action::Resume
@@ -339,7 +340,7 @@ pub(super) fn containers(
             // those, `CSWGuiContainer::SetupGiveMode`), once a step.
             Action::Put { item, count, .. } => {
                 let givable = state.items.get(&item).is_some_and(|held| {
-                    held.holder == crate::inventory::PARTY && held.slot.is_none() && !held.plot
+                    held.holder == state.pack_of(who.0) && held.slot.is_none() && !held.plot
                 });
                 if !givable || count == Some(0) || put_now.contains(&item) {
                     refuse(&mut notices, Notice::CannotUse);
@@ -368,7 +369,20 @@ pub(super) fn containers(
             | Action::AiStyle { .. }
             | Action::CrossLink { .. }
             | Action::InCell { .. }
-            | Action::CellReady { .. } => continue,
+            | Action::CellReady { .. }
+            | Action::EnterSeat { .. }
+            | Action::MakeCharacter(_)
+            | Action::BringCharacter(_)
+            | Action::OrderWing(_)
+            | Action::OrderHelm(_)
+            | Action::OrderCraft(_)
+            | Action::OrderTravel(_)
+            | Action::AnswerTrade { .. }
+            | Action::SkipTime { .. }
+            | Action::AnswerAgreement { .. }
+            | Action::GiveUp
+            | Action::Host(_)
+            | Action::UseScreen(_) => continue,
         };
         if count == Some(0) {
             refuse(&mut notices, Notice::CannotUse);
@@ -390,16 +404,7 @@ pub(super) fn containers(
             continue;
         }
         taken_now.push((item, seat));
-        events.taken.push((id.0, item, count));
+        events.taken.push((id.0, item, count, who));
         events.events.push((id.0, who, Hook::Disturbed));
     }
 }
-
-#[cfg(feature = "probes")]
-pub(crate) mod probes;
-#[cfg(feature = "probes")]
-pub(super) use probes::container;
-#[cfg(feature = "probes")]
-pub(crate) use probes::plain;
-#[cfg(feature = "probes")]
-pub use probes::probes;

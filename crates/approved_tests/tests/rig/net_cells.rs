@@ -7,10 +7,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kjk_game::active_scenes::{ActiveScenes, CellRenderState, CellSceneEntry, RenderCell};
-use kjk_game::cell_loader::{DressedScene, LoadedModule, LoadsModules, Progress};
+use kjk_game::cell_loader::{
+    DressedScene, LoadedModule, LoadsModules, Progress, SpaceLevel, SpaceRequest,
+};
 use kjk_game::lifecycle::LoadingScreen;
 use kjk_game::net_cells::{
-    CANNOT_LOAD, DOUBLED, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told,
+    Awaited, CANNOT_LOAD, DOUBLED, Entered, NetCells, PATIENCE, PAUSE, Screen, TRIES, Told,
 };
 use kjk_game::stream_loader::StreamPriority;
 use net::session::cells_msg::CellPlace;
@@ -19,7 +21,7 @@ use net::session::msg::Welcome;
 use net::session::{ClientEvent, InstallRequest};
 use sim::module::ModuleData;
 use sim::motion::AnimTable;
-use sim::{CellId, Level, Seat};
+use sim::{CellId, DetQuat, InGalaxy, Level, Seat};
 
 const A: CellId = CellId(0);
 const B: CellId = CellId(1);
@@ -30,6 +32,11 @@ const C: CellId = CellId(2);
 struct Loads {
     runs: BTreeMap<CellId, StreamPriority>,
     starts: usize,
+    /// The last cell of open space that it was asked for. It says whether the game knew the
+    /// level, and where the cell is in the galaxy.
+    space: Option<(CellId, bool, Option<InGalaxy>)>,
+    /// The last port of a server that it was asked for, or that it was asked to make space like.
+    port: Option<(CellId, String)>,
     cancelled: Vec<CellId>,
     next: Progress,
 }
@@ -40,6 +47,22 @@ impl LoadsModules for Loader {
     fn start(&mut self, cell: CellId, _: &InstallRequest, priority: StreamPriority) {
         let mut loads = self.0.lock().expect("one thread");
         loads.starts += usize::from(loads.runs.insert(cell, priority).is_none());
+    }
+
+    fn start_space(&mut self, cell: CellId, space: &SpaceRequest, priority: StreamPriority) {
+        let mut loads = self.0.lock().expect("one thread");
+        loads.starts += usize::from(loads.runs.insert(cell, priority).is_none());
+        let is_known = matches!(space.level, SpaceLevel::Known(_));
+        loads.space = Some((cell, is_known, space.at));
+        if let SpaceLevel::LikePort(name) = &space.level {
+            loads.port = Some((cell, name.clone()));
+        }
+    }
+
+    fn start_port(&mut self, cell: CellId, name: &str, priority: StreamPriority) {
+        let mut loads = self.0.lock().expect("one thread");
+        loads.starts += usize::from(loads.runs.insert(cell, priority).is_none());
+        loads.port = Some((cell, name.to_string()));
     }
 
     fn cancel(&mut self, cell: CellId) {
@@ -257,7 +280,7 @@ impl Game {
 
     fn screen(&mut self, now: Instant) -> Screen {
         let views: Vec<CellView> = self.views.values().copied().collect();
-        self.cells.screen(&views, self.home, now)
+        self.cells.screen(&views, self.home, None, now)
     }
 }
 
@@ -479,10 +502,10 @@ fn a_cell_that_is_late_gets_a_loading_screen() {
         if crosses {
             game.home = Some(B);
             assert!(game.frame().1.is_none());
-            assert_eq!(game.screen(begun), Screen::Up(B));
+            assert_eq!(game.screen(begun), Screen::Up(Awaited::Cell(B)));
         } else {
             assert_eq!(game.screen(begun + PATIENCE - moment), Screen::Same);
-            assert_eq!(game.screen(begun + PATIENCE), Screen::Up(B));
+            assert_eq!(game.screen(begun + PATIENCE), Screen::Up(Awaited::Cell(B)));
         }
         assert!(game.cells.waits());
         let later = begun + 2 * PATIENCE;
@@ -691,7 +714,7 @@ fn the_first_cell_is_the_one_that_the_run_shows() {
         if other_module {
             assert!(told.is_empty(), "{told:?}");
             assert!(game.loads().runs.keys().eq([&A]));
-            assert_eq!(game.screen(Instant::now()), Screen::Up(A));
+            assert_eq!(game.screen(Instant::now()), Screen::Up(Awaited::Cell(A)));
         } else {
             assert_eq!(told, ["level 0", "scene 0"]);
             assert!(game.loads().runs.is_empty());
@@ -713,4 +736,160 @@ fn a_screen_of_a_module_is_kept() {
     let loading = game.cells.loading(B, 4);
     assert_eq!(loading.title.as_deref(), Some("a hint"));
     assert_eq!((loading.module.as_str(), loading.images), ("module1", 5));
+}
+
+/// A cell in open space gets the level of the area that its ship left, with nothing in it. The
+/// game loads that area for it only when it has never had it. The host says where the cell is in
+/// the galaxy, and the sky is made for that place.
+#[test]
+fn a_cell_in_space_is_like_the_area_that_the_ship_left() {
+    let in_space = |like: Option<CellId>| ClientEvent::NeedCell {
+        cell: B,
+        place: CellPlace::Space {
+            like: like.map(|cell| Box::new(place(cell))),
+        },
+        urgent: true,
+    };
+    let at = InGalaxy {
+        spot: None,
+        rot: DetQuat::IDENTITY,
+        galaxy_ms: 1_000,
+    };
+    for (like, is_known) in [(A, true), (C, false)] {
+        let mut game = Game::playing(false, 3);
+        game.need(B, true);
+        game.cells.hear(&in_space(Some(like)));
+        game.cells.hear(&ClientEvent::InCell {
+            cell: B,
+            event: Box::new(ClientEvent::Place(at)),
+        });
+        assert!(game.frame().0.is_empty());
+        assert_eq!(game.loads().space, Some((B, is_known, Some(at))));
+
+        let space = LoadedModule {
+            level: level(like).as_open_space(),
+            digest: [0; 32],
+            scene: None,
+            resolver: None,
+            made: Vec::new(),
+        };
+        game.loads().next.done.push((B, Ok(space)));
+        let views: Vec<CellView> = game.views.values().copied().collect();
+        let here = (&game.here, game.now);
+        let (told, _) = (game.cells).follow(&views, Some(A), here, None);
+        assert!(
+            told.iter()
+                .any(|told| matches!(told, Told::Level(B, Ok(level)) if level.is_open_space()))
+        );
+
+        // The character goes there, and the game knows where it is.
+        let (_, entered) = (game.cells).follow(&views, Some(B), here, None);
+        assert!(entered.expect("the cell comes in").level.is_open_space());
+        assert_eq!(game.cells.in_galaxy(), Some(at));
+    }
+
+    // Space that is like nothing has no files, and cannot be shown.
+    let mut game = Game::playing(false, 3);
+    game.need(B, true);
+    game.cells.hear(&in_space(None));
+    let told = game.frame().0;
+    assert!(
+        told.contains(&format!("no level 1: {CANNOT_LOAD}")),
+        "{told:?}"
+    );
+}
+
+/// A ship takes a player in one of its areas to another server. The first server has the character
+/// no more, and the client names open space until the next one has it. The game stays in the area
+/// meanwhile, but not for ever.
+#[test]
+fn a_player_in_an_area_of_a_ship_stays_there_during_a_change_of_server() {
+    let mut game = Game::playing(false, 3);
+    game.need(B, true);
+    let start = game.now;
+    let cells = &mut game.cells;
+    assert_eq!(cells.goes_to(Some(B), false, start), None);
+    assert_eq!(cells.goes_to(Some(B), false, start + PATIENCE / 2), None);
+    // The next server has the character in the same area.
+    assert_eq!(cells.goes_to(Some(A), true, start + PATIENCE), Some(A));
+    // The wait begins again, and it has an end.
+    let later = start + PATIENCE * 2;
+    assert_eq!(cells.goes_to(Some(B), false, later), None);
+    assert_eq!(cells.goes_to(Some(B), false, later + PATIENCE), Some(B));
+    // A character who walks into another cell does not wait.
+    assert_eq!(cells.goes_to(Some(B), true, later), Some(B));
+}
+
+/// The game showed open space last, and the character is in an area now. The game loads that area
+/// and does not take the level of open space for it.
+#[test]
+fn an_area_never_gets_the_level_of_open_space() {
+    let mut game = Game::playing(false, 3);
+    game.need(B, true);
+    let in_space = |like: CellId| ClientEvent::NeedCell {
+        cell: B,
+        place: CellPlace::Space {
+            like: Some(Box::new(place(like))),
+        },
+        urgent: true,
+    };
+    game.cells.hear(&in_space(A));
+    game.frame();
+    let level = level(A).as_open_space();
+    let space = LoadedModule {
+        level: level.clone(),
+        digest: [0; 32],
+        scene: None,
+        resolver: None,
+        made: Vec::new(),
+    };
+    game.loads().next.done.push((B, Ok(space)));
+    let views: Vec<CellView> = game.views.values().copied().collect();
+    let (_, entered) = (game.cells).follow(&views, Some(B), (&level, game.now), None);
+    assert!(entered.expect("open space comes in").level.is_open_space());
+
+    // The space of the next server is like another area, so the game shows no known cell.
+    game.cells.hear(&in_space(C));
+    game.need(C, true);
+    let views: Vec<CellView> = game.views.values().copied().collect();
+    let (told, entered) = (game.cells).follow(&views, Some(C), (&level, game.now), None);
+    assert!(!told.iter().any(|told| matches!(told, Told::Level(C, _))));
+    assert!(entered.is_none());
+}
+
+/// The area of a server without game files is a port. The game gets only its name and makes the
+/// port by itself, and also the open space above it. Another area that is only a name cannot be
+/// shown.
+#[test]
+fn a_port_of_a_server_is_made_from_its_name() {
+    let port = || CellPlace::Record("port0123456789ab".into());
+    let above = CellPlace::Space {
+        like: Some(Box::new(port())),
+    };
+    for place in [port(), above] {
+        let mut game = Game::playing(false, 3);
+        game.need(B, true);
+        game.cells.hear(&ClientEvent::NeedCell {
+            cell: B,
+            place,
+            urgent: true,
+        });
+        assert!(game.frame().0.is_empty());
+        let asked = Some((B, "port0123456789ab".to_string()));
+        assert_eq!(game.loads().port, asked);
+    }
+
+    let mut game = Game::playing(false, 3);
+    game.need(B, true);
+    game.cells.hear(&ClientEvent::NeedCell {
+        cell: B,
+        place: CellPlace::Record("somewhere".into()),
+        urgent: true,
+    });
+    let told = game.frame().0;
+    assert!(
+        told.contains(&format!("no level 1: {CANNOT_LOAD}")),
+        "{told:?}"
+    );
+    assert_eq!(game.loads().port, None);
 }

@@ -33,9 +33,6 @@ use crate::motion::{self, Anim, MotionState, motion_flags};
 use crate::walk;
 use collision::{CollisionWorld, Contents, Extents, Shape, Trace, UNIT};
 
-#[cfg(feature = "probes")]
-pub(super) mod probes;
-
 /// The part of a body's width that one piece of a slide is long (`along`):
 /// 0.09 m. A longer piece could meet two steps of a stair at once, which
 /// together are higher than a body can step up.
@@ -52,7 +49,7 @@ const ON_CENTRE: f32 = 2.0;
 const UNDER_FLOOR: f32 = 0.1;
 
 /// Whether a push slides the body at `ps`.
-pub(super) fn sliding(ps: &MotionState) -> bool {
+pub fn sliding(ps: &MotionState) -> bool {
     ps.flags & motion_flags::PUSHED != 0
 }
 
@@ -89,7 +86,7 @@ pub(super) fn end(ps: &mut MotionState) {
 ///
 /// A body that is already down slides too, and stays down for as long as the
 /// later of the two falls says.
-pub(super) fn start(
+pub fn start(
     ps: &mut MotionState,
     fighter: &mut Fighter,
     centre: Vec3,
@@ -98,7 +95,7 @@ pub(super) fn start(
     book: &rules::RuleBook,
 ) {
     // A grapple finisher holds its pair where it put them (`world::grapples`).
-    if !fighter.alive() || fighter.grapple.is_some() {
+    if !fighter.alive() || fighter.is_held() {
         return;
     }
     let push = &book.force.push.classic;
@@ -264,7 +261,7 @@ fn over_open_edge(
 /// the level and the other bodies where they stand as the push begins. The
 /// slide ends there. It ends at once when the way is blocked from the start,
 /// and when it leads over an open edge of the floor.
-pub(super) fn measure(
+pub fn measure(
     level: &super::Level,
     world: &dyn CollisionWorld,
     ps: &mut MotionState,
@@ -287,7 +284,7 @@ pub(super) fn measure(
 
 /// One step of `msec` of the slide at `ps` through `world`, which has the
 /// level alone. The step that uses up the time ends the slide.
-pub(super) fn step(
+pub fn step(
     level: &super::Level,
     world: &dyn CollisionWorld,
     ps: &mut MotionState,

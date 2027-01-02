@@ -20,7 +20,8 @@ use sim::{
 };
 
 use super::client::{
-    Client, ClientConfig, ClientEvent, ClientStats, ClockView, Memory, REBASE_EVERY_US, RebaseOn,
+    Client, ClientConfig, ClientEvent, ClientStats, ClockView, Frame, Memory, REBASE_EVERY_US,
+    RebaseOn,
 };
 use super::clock::Margins;
 use super::crowd::ChurnMod;
@@ -58,6 +59,10 @@ pub trait Scenario {
     /// A seat's command for a tick, seeing what its client shows (`None`:
     /// it presses nothing and keeps its view).
     fn command(&mut self, seat: Seat, tick: u64, view: Option<&Snapshot>) -> Option<Command>;
+    /// What a frame of a seat's client shows, right after its commands.
+    fn shows(&mut self, _seat: Seat, _frame: &Frame<'_>) {}
+    /// What the host tells a seat's client about the ships that its sensors found.
+    fn hears(&mut self, _seat: Seat, _contacts: &super::contacts::SeatContacts) {}
     /// Builds the level a joiner is told to.
     fn level(&mut self, request: &LevelRequest) -> Result<Level, String>;
     /// Plans a module install (the host's and each client's).
@@ -706,6 +711,7 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 asks += u64::from(last.transition.is_some());
                 hashes.insert((epoch, tick), last.hash());
                 server.stepped(now, &input, &last);
+                server.tell_contacts(now, &last);
                 if let Some(blob) = scenario.save_after(&last) {
                     let to = server.save_copy(&blob, None).map(|sent| sent.to);
                     events.push(format!(
@@ -935,6 +941,11 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                         player.install_delay_max_us = player.install_delay_max_us.max(delay);
                     }
                     ClientEvent::SaveCopy(copy) => player.copies.push(copy),
+                    ClientEvent::Contacts(contacts) => {
+                        if let Some(seat) = client.seat() {
+                            scenario.hears(seat, &contacts);
+                        }
+                    }
                     ClientEvent::Installed { agreed, .. } => {
                         player.installs += u64::from(agreed);
                     }
@@ -1002,7 +1013,11 @@ pub fn run(scenario: &mut dyn Scenario, setup: &Setup) -> Report {
                 if let Some(next) = client.next_tick() {
                     client.set_view_from(next.saturating_sub(VIEW_BEHIND));
                 }
+                let seat = client.seat();
                 let shown = client.frame(now, command).map(|frame| {
+                    if let Some(seat) = seat {
+                        scenario.shows(seat, &frame);
+                    }
                     let (previous, current) =
                         (frame.predicted.previous(), frame.predicted.current());
                     previous.time_ms as f64
@@ -1511,6 +1526,11 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
             bytes: &[9; 10],
         }),
     ];
+    messages.extend(
+        super::notice_probes::every_notice()
+            .into_iter()
+            .map(Message::Told),
+    );
     if let Some(announcement) = &announcement {
         messages.push(Message::Level(LevelRequest::Module(announcement.clone())));
         messages.extend([false, true].map(|keyframe| Message::Installed {
@@ -1529,7 +1549,14 @@ fn corpus() -> Vec<(Decoder, Vec<u8>)> {
         let mut bytes = Vec::new();
         crate::codec::encode_cell(b.tick, b.parts(), base, &mut bytes);
         let waiting = waiting.iter().copied();
-        super::msg::put_cell_seats(&mut bytes, &input, &TickInput::default(), None, waiting);
+        super::msg::put_cell_seats(
+            &mut bytes,
+            &input,
+            &TickInput::default(),
+            None,
+            waiting,
+            &[],
+        );
         bytes
     });
     let large = vec![7; PART + 10];
@@ -1946,6 +1973,120 @@ fn held_actions(probes: &mut crate::probes::Probes) {
     );
 }
 
+/// Who can pause the game and end a pause, by the rule of the project
+/// (`Server::set_pause_rule`): the player whose program runs the server, and a guest. Then who
+/// can move the clock (`Server::refuse_waits`) and who does what only the host can (`Server::without_host`).
+fn pause_rules(probes: &mut crate::probes::Probes) {
+    use sim::PauseRule;
+    use sim::action::{Action, CheatOrder};
+    use sim::cheats::Rule;
+    let own = Peer::Local(9);
+    // What reaches the simulation of a break, a resume and another action of each player.
+    let reached = |rule: PauseRule| -> Option<Vec<(u8, Action)>> {
+        let (mut server, snapshot) = host_of(2);
+        server.in_process(own);
+        server.set_pause_rule(rule);
+        let host = Hand::join(&mut server, NetTime(0), own, None).ok()?;
+        let guest = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
+        let loaded = Message::Loaded {
+            epoch: 0,
+            tick: snapshot.tick,
+            check: crate::codec::Stepped::new(&snapshot).check(),
+        };
+        for mut hand in [host, guest] {
+            hand.send(&mut server, NetTime(0), &loaded);
+            for action in [Action::Break, Action::Resume, Action::Holster] {
+                hand.send(&mut server, NetTime(0), &Message::Action(action));
+            }
+        }
+        let actions = server.actions().into_iter();
+        Some(actions.map(|(seat, action)| (seat.0, action)).collect())
+    };
+    let all = [Action::Break, Action::Resume, Action::Holster];
+    let of = |seat: u8, from: usize| all[from..].iter().map(move |action| (seat, action.clone()));
+    let rules = [PauseRule::Anyone, PauseRule::Host, PauseRule::Nobody];
+    let found = rules.map(reached);
+    let wanted: [Vec<(u8, Action)>; 3] = [
+        of(0, 0).chain(of(1, 0)).collect(),
+        of(0, 0).chain(of(1, 2)).collect(),
+        of(0, 1).chain(of(1, 1)).collect(),
+    ];
+    probes.check(
+        "actions: who can pause the game",
+        "each player asks for a break, for the end of it and for another action; with the rule for everybody all of it reaches the simulation; with the rule for the host the guest's break and its end do not; with the rule for nobody no break does, but the end of one does",
+        found.iter().zip(&wanted).all(|(found, wanted)| found.as_ref() == Some(wanted)),
+        format!("{found:?}"),
+    );
+    // A wait and another action of a player.
+    let waits = |is_refused: bool| -> Option<Vec<Action>> {
+        let (mut server, snapshot) = host_of(1);
+        if is_refused {
+            server.refuse_waits();
+        }
+        let mut hand = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
+        let loaded = Message::Loaded {
+            epoch: 0,
+            tick: snapshot.tick,
+            check: crate::codec::Stepped::new(&snapshot).check(),
+        };
+        hand.send(&mut server, NetTime(0), &loaded);
+        for action in [Action::SkipTime { seconds: 60 }, Action::Holster] {
+            hand.send(&mut server, NetTime(0), &Message::Action(action));
+        }
+        let actions = server.actions().into_iter();
+        Some(actions.map(|(_, action)| action).collect())
+    };
+    let found = [false, true].map(waits);
+    probes.check(
+        "actions: who can move the clock",
+        "a player asks for a wait and for another action; both reach the simulation, but on a server that refuses waits only the other one does",
+        found
+            == [
+                Some(vec![Action::SkipTime { seconds: 60 }, Action::Holster]),
+                Some(vec![Action::Holster]),
+            ],
+        format!("{found:?}"),
+    );
+    // The first player of a server without a host does what only the host can. This is the seat
+    // that the simulation takes for the host's.
+    let asked = [
+        Action::Cheat(CheatOrder::Policy(Rule::All)),
+        Action::Cheat(CheatOrder::Credits(1_000)),
+        Action::SetModMode {
+            mod_index: 0,
+            active: true,
+        },
+        Action::Force,
+        Action::Holster,
+    ];
+    let reached = |is_refused: bool| -> Option<Vec<(u8, Action)>> {
+        let (mut server, snapshot) = host_of(1);
+        if is_refused {
+            server.without_host();
+        }
+        let mut hand = Hand::join(&mut server, NetTime(0), Peer::Local(1), None).ok()?;
+        let loaded = Message::Loaded {
+            epoch: 0,
+            tick: snapshot.tick,
+            check: crate::codec::Stepped::new(&snapshot).check(),
+        };
+        hand.send(&mut server, NetTime(0), &loaded);
+        for action in &asked {
+            hand.send(&mut server, NetTime(0), &Message::Action(action.clone()));
+        }
+        let actions = server.actions().into_iter();
+        Some(actions.map(|(seat, action)| (seat.0, action)).collect())
+    };
+    let found = [false, true].map(reached);
+    let all = |actions: &[Action]| actions.iter().map(|own| (0, own.clone())).collect();
+    probes.check(
+        "actions: a server without a host",
+        "the player in the first seat allows cheats, takes credits, turns on a mod, makes the others leave the area and asks for another action; all of it reaches the simulation, but on a server without a host only the other action does",
+        found == [Some(all(&asked)), Some(all(&asked[4..]))],
+        format!("{found:?}"),
+    );
+}
+
 /// `try_start` respects `hold_loaded(true)` (withholding `Message::Loaded`
 /// until released), and timing out into `rejoin_attempt` clears any withheld
 /// `Loaded` bytes so an old epoch's `Loaded` never reaches a new session.
@@ -2325,6 +2466,7 @@ pub fn seat_probes() -> crate::probes::Probes {
         format!("{taken:?}"),
     );
     held_actions(&mut probes);
+    pause_rules(&mut probes);
     abandoned_install_actions(&mut probes);
     rejoin_withheld_loaded(&mut probes);
 
@@ -2445,6 +2587,10 @@ pub fn transport_fix_probes() -> crate::probes::Probes {
     probe_stepped_at_slack(&mut probes);
     probe_sends_on_stagger_and_adapt(&mut probes);
     probe_idle_nonzero_angles(&mut probes);
+    probe_short_presses(&mut probes);
+    probe_late_presses(&mut probes);
+    probe_presses_while_the_clock_stands(&mut probes);
+    probe_look_of_a_save(&mut probes);
     probe_rebuild_beside_install_resumes(&mut probes);
     probe_hold_before_keyframe_resumes(&mut probes);
     probe_in_process_unpaced_on_hosted_server(&mut probes);
@@ -3047,6 +3193,432 @@ fn probe_idle_nonzero_angles(probes: &mut crate::probes::Probes) {
             snaps_after_idle, snaps_after_turn
         ),
     );
+}
+
+/// A key that is down for only one frame reaches the host, also when this frame
+/// makes no command because no tick began in it. The frames here take a quarter
+/// of a tick, so most of them make none.
+fn probe_short_presses(probes: &mut crate::probes::Probes) {
+    const PRESSES: u64 = 40;
+    /// Frames from one press to the next. The presses come at each part of a tick.
+    const APART: u64 = 41;
+    let arena = Level::arena();
+    let (mut server, mut snap) = one_seat();
+    let at = Peer::Local(1);
+    let mut now = NetTime(0);
+    let config = ClientConfig::default();
+    let Ok(mut client) = Client::connect(credentials("own"), HOST, 13, now, config) else {
+        probes.check("short presses", "connects", false, "err".into());
+        return;
+    };
+    let levels = (&arena, &arena);
+    exchange((&mut server, &mut client, at), &mut now, levels, 30);
+    let pressed = Command {
+        buttons: sim::buttons::USE,
+        holds: sim::holds::KICK,
+        extra: 1 << 40,
+        ..Command::default()
+    };
+    let is_down = |command: Command| {
+        [
+            command.buttons == pressed.buttons,
+            command.holds == pressed.holds,
+            command.extra == pressed.extra,
+        ]
+    };
+    let (mut had, mut arrived, mut empty) = ([false; 3], [0; 3], 0);
+    let first = 400;
+    for frame in 0..first + PRESSES * APART {
+        now = now.plus(2_000);
+        let is_pressed = frame >= first && (frame - first) % APART == 0;
+        let input = if is_pressed {
+            pressed
+        } else {
+            Command::default()
+        };
+        let made = client.frame(now, input).map_or(0, |frame| frame.stepped);
+        empty += u64::from(is_pressed && made == 0);
+        while let Some((_, bytes)) = client.poll_transmit(now) {
+            server.receive(now, at, &bytes);
+        }
+        if frame % 4 == 0 {
+            (snap.tick, snap.time_ms) = (snap.tick + 1, snap.time_ms + 8);
+            let input = server.commands_for(snap.tick);
+            let command = (input.get(Seat(0)).copied()).unwrap_or_else(Command::default);
+            let is = is_down(command);
+            for (nth, count) in arrived.iter_mut().enumerate() {
+                *count += u64::from(is[nth] && !had[nth]);
+            }
+            had = is;
+            server.stepped_shared(now, &input, Arc::new(snap.clone()));
+        }
+        while let Some((to, bytes)) = server.poll_transmit(now) {
+            if to == at {
+                client.receive(now, HOST, &bytes);
+            }
+        }
+    }
+    probes.check(
+        "commands: a key that is down for one short frame",
+        "every press reaches the host once, also when no tick began in its frame",
+        empty > PRESSES / 2 && arrived == [PRESSES; 3],
+        format!("{PRESSES} presses, {empty} of them in a frame without a tick; the host saw {arrived:?} (buttons, holds, extra)"),
+    );
+}
+
+/// A key that goes down while the clock of the player's game stands still. The host makes no step
+/// for a while, and the clock waits for it. This happens on a slow PC. When the host is on another
+/// PC and says nothing meanwhile, the connection is held up, and the press is too old.
+fn probe_presses_while_the_clock_stands(probes: &mut crate::probes::Probes) {
+    const PRESSES: u64 = 6;
+    /// Frames of 100 ms from one press to the next. The host makes no step in the first ones.
+    const APART: u64 = 60;
+    const STANDS: u64 = 14;
+    /// The frame of the press. The clock stands from the fifth one on.
+    const PRESSED: u64 = 7;
+    let arena = Level::arena();
+    let at = Peer::Local(1);
+    let cases = [
+        (
+            "commands: a key while the clock of a slow PC stands still",
+            true,
+            PRESSES,
+        ),
+        (
+            "commands: a key while the host says nothing for 1.4 s",
+            false,
+            0,
+        ),
+    ];
+    for (name, is_own_host, counts) in cases {
+        let expect =
+            "a press counts once on the PC of the host, and never when the connection was held up";
+        let (mut server, mut snap) = one_seat();
+        let mut now = NetTime(0);
+        let config = ClientConfig::default();
+        let Ok(mut client) = Client::connect(credentials("own"), HOST, 13, now, config) else {
+            probes.check(name, expect, false, "no client".into());
+            continue;
+        };
+        if is_own_host {
+            server.in_process(at);
+            client.in_process();
+        }
+        let levels = (&arena, &arena);
+        exchange((&mut server, &mut client, at), &mut now, levels, 30);
+        let pressed = Command {
+            extra: 1 << 40,
+            ..Command::default()
+        };
+        let (mut had, mut arrived, mut empty) = (false, 0, 0);
+        for frame in 0..(PRESSES + 1) * APART {
+            // The clock settles before the first press.
+            let of_press = (frame >= APART).then_some(frame % APART);
+            let is_pressed = of_press == Some(PRESSED);
+            let stands = of_press.is_some_and(|frame| frame < STANDS);
+            let input = if is_pressed {
+                pressed
+            } else {
+                Command::default()
+            };
+            let made = client.frame(now, input).map_or(0, |frame| frame.stepped);
+            empty += u64::from(is_pressed && made == 0);
+            for part in 0..25 {
+                now = now.plus(4_000);
+                if stands {
+                    continue;
+                }
+                while let Some((_, bytes)) = client.poll_transmit(now) {
+                    server.receive(now, at, &bytes);
+                }
+                if part % 2 == 0 {
+                    (snap.tick, snap.time_ms) = (snap.tick + 1, snap.time_ms + 8);
+                    let input = server.commands_for(snap.tick);
+                    let is_down = input.get(Seat(0)).is_some_and(|command| command.extra != 0);
+                    arrived += u64::from(is_down && !had);
+                    had = is_down;
+                    server.stepped_shared(now, &input, Arc::new(snap.clone()));
+                }
+                while let Some((to, bytes)) = server.poll_transmit(now) {
+                    if to == at {
+                        client.receive(now, HOST, &bytes);
+                    }
+                }
+            }
+        }
+        probes.check(
+            name,
+            expect,
+            empty == PRESSES && arrived == counts,
+            format!("{PRESSES} presses, {empty} of them in a frame without a tick; the host saw {arrived}"),
+        );
+    }
+}
+
+/// Commands that come after the step of their tick began.
+struct LateKeys {
+    name: &'static str,
+    expect: &'static str,
+    /// Ticks in a frame of the player's game. Each frame sends its commands.
+    ticks: u64,
+    /// The key goes down in the first frame of a press and stays down for so
+    /// many of them.
+    down: u64,
+    /// How many ticks the client's clock is behind the host in a frame of a
+    /// press.
+    behind: fn(u64) -> i64,
+    /// The packet of every second frame, which is the one in which the key goes
+    /// down, comes after the packet of the next frame.
+    swaps: bool,
+    /// How many ticks a packet of the player is on its way.
+    on_way: u64,
+    /// How often the host may press each button for one press of the key.
+    counts: u64,
+}
+
+const LATE_KEYS: [LateKeys; 10] = [
+    LateKeys {
+        name: "commands: a key in a command that comes while its tick is stepped",
+        expect: "every press counts once",
+        ticks: 1,
+        down: 1,
+        behind: |_| 0,
+        swaps: false,
+        on_way: 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a key in late commands",
+        expect: "a press counts once, also when the key stays down over several late packets",
+        ticks: 3,
+        down: 5,
+        behind: |_| 6,
+        swaps: false,
+        on_way: 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a key that is still down when the commands come in time again",
+        expect: "a press counts once",
+        ticks: 3,
+        down: 8,
+        behind: |frame| if (4..25).contains(&frame) { -8 } else { 6 },
+        swaps: false,
+        on_way: 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a key in commands that are on their way for 320 ms",
+        expect: "no press counts",
+        ticks: 3,
+        down: 1,
+        behind: |_| 0,
+        swaps: false,
+        on_way: 40,
+        counts: 0,
+    },
+    LateKeys {
+        name: "commands: a key of a player whose clock is 320 ms behind",
+        expect: "a press counts once, because it was made just now",
+        ticks: 3,
+        down: 1,
+        behind: |_| 40,
+        swaps: false,
+        on_way: 0,
+        counts: 1,
+    },
+    // As it was on a busy PC: 7 frames in a second, and a clock 1.3 s behind.
+    LateKeys {
+        name: "commands: a tap of a key on a slow PC",
+        expect: "a press counts once",
+        ticks: 18,
+        down: 1,
+        behind: |_| 160,
+        swaps: false,
+        on_way: 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a long press of a key on a slow PC",
+        expect: "a press counts once",
+        ticks: 18,
+        down: 4,
+        behind: |_| 160,
+        swaps: false,
+        on_way: 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a short press in late packets that change their order",
+        expect: "a press counts once, also when the packet after it comes first",
+        ticks: 3,
+        down: 1,
+        behind: |_| 6,
+        swaps: true,
+        on_way: 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a long press in late packets that change their order",
+        expect: "a press counts once",
+        ticks: 3,
+        down: 6,
+        behind: |_| 6,
+        swaps: true,
+        on_way: 0,
+        counts: 1,
+    },
+    LateKeys {
+        name: "commands: a press in a late packet after one that came in time",
+        expect: "a press counts once",
+        ticks: 3,
+        down: 1,
+        behind: |_| -3,
+        swaps: true,
+        on_way: 0,
+        counts: 1,
+    },
+];
+
+/// Where a seat looks from the first tick after an install, before a command
+/// of its player is there. A save has its own look. On the way to another area
+/// the player keeps the one from before.
+fn probe_look_of_a_save(probes: &mut crate::probes::Probes) {
+    const BEFORE: [i16; 3] = [2_000, 16_000, 0];
+    const SAVED: [i16; 3] = [-3_000, -9_000, 0];
+    let ground = pinned::proving_ground();
+    let looks = |reload: bool| -> Option<[i16; 3]> {
+        let (mut server, mut hand, snapshot) = loaded_host()?;
+        let mut commands = Commands::new(0, Some(0));
+        let looking = Command {
+            angles: BEFORE,
+            ..Command::default()
+        };
+        commands.push(2, looking, 0);
+        let mut payload = Vec::new();
+        commands.encode(&mut payload);
+        hand.send_frame(&mut server, NetTime(8_000), frame::COMMANDS, &payload);
+        let input = server.commands_for(2);
+        let now = NetTime(16_000);
+        let mut world = SimWorld::from_snapshot(&snapshot, Level::arena()).ok()?;
+        let mut stepped = snapshot;
+        (stepped.tick, stepped.time_ms) = (2, 16);
+        server.stepped(now, &input, &stepped);
+        server.installing(InstallRequest {
+            game: "kjk".into(),
+            module: GROUND.into(),
+            arrival: String::new(),
+            seats: 1,
+            players: 1,
+        });
+        let mut after = world.install(ground.clone(), None).ok()?;
+        after.tick = 2;
+        let own = |entity: &&mut sim::EntityState| entity.kind == sim::Kind::Avatar(Seat(0));
+        let player = after.entities.iter_mut().find(own)?.player.as_mut()?;
+        player.command_angles = SAVED;
+        let announcement = sim::Announcement::new(&ground, None, &after)?;
+        if reload {
+            server.reloaded(now, announcement, &after);
+        } else {
+            server.installed(now, announcement, &after);
+        }
+        let loaded = Message::Loaded {
+            epoch: 1,
+            tick: 2,
+            check: crate::codec::Stepped::new(&after).check(),
+        };
+        hand.send(&mut server, now, &loaded);
+        server.can_step(now).then_some(())?;
+        let input = server.commands_for(3);
+        Some(input.get(Seat(0))?.angles)
+    };
+    let [saved, walked] = [true, false].map(looks);
+    probes.check(
+        "the look after a load",
+        "until its first command for the loaded world, a seat looks where the save has it look, and after a way to another area where the player looked before",
+        saved == Some(SAVED) && walked == Some(BEFORE),
+        format!("after a load {saved:?}, and after a way to another area {walked:?}"),
+    );
+}
+
+/// The host makes up for what was pressed in late commands (`SeatState`). A
+/// press of a key counts once, or never when it comes too late.
+fn probe_late_presses(probes: &mut crate::probes::Probes) {
+    const PRESSES: u64 = 10;
+    /// Frames from one press to the next.
+    const APART: u64 = 40;
+    let pressed = Command {
+        buttons: sim::buttons::USE,
+        holds: sim::holds::KICK,
+        extra: 1 << 40,
+        ..Command::default()
+    };
+    for case in LATE_KEYS {
+        let Some((mut server, mut hand, mut snap)) = loaded_host() else {
+            probes.check(case.name, case.expect, false, "no host".into());
+            continue;
+        };
+        let (mut made, mut sent, mut waits) = (1, 0, None);
+        let mut on_way = VecDeque::new();
+        let (mut had, mut counted) = ([false; 3], [0; 3]);
+        // The first press comes after a while, and time passes after the last one.
+        for frame in 0..PRESSES * APART + APART / 2 {
+            let of_press = (frame + APART / 2) % APART;
+            let is_down = frame >= APART / 2 && of_press < case.down;
+            for nth in 0..case.ticks {
+                let tick = 2 + frame * case.ticks + nth;
+                let now = NetTime(tick * 8_000);
+                let input = server.commands_for(tick);
+                let target = tick.saturating_add_signed(-(case.behind)(of_press));
+                if nth == 0 && target > made {
+                    let mut commands = Commands::new(0, Some(0));
+                    // The client makes none for ticks that its clock jumped over.
+                    for tick in (made + 1).max(target.saturating_sub(7))..=target {
+                        let command = if is_down { pressed } else { Command::default() };
+                        sent += u64::from(commands.push(tick, command, 0));
+                    }
+                    made = target;
+                    let mut payload = Vec::new();
+                    commands.encode(&mut payload);
+                    let mut packets = vec![payload];
+                    if case.swaps && frame.is_multiple_of(2) {
+                        waits = packets.pop();
+                    } else {
+                        packets.extend(waits.take());
+                    }
+                    for payload in packets {
+                        let _ = hand.link.queue_unreliable(frame::COMMANDS, &payload);
+                        while let Some(bytes) = hand.link.poll_transmit(now) {
+                            on_way.push_back((tick + case.on_way, bytes));
+                        }
+                    }
+                }
+                while let Some((_, bytes)) = on_way.pop_front_if(|(comes, _)| *comes <= tick) {
+                    server.receive(now, hand.at, &bytes);
+                }
+                hand.pump(&mut server, now);
+                let command = input.get(Seat(0)).copied().unwrap_or_else(Command::default);
+                let is = [
+                    command.buttons & pressed.buttons != 0,
+                    command.holds & pressed.holds != 0,
+                    command.extra & pressed.extra != 0,
+                ];
+                for (button, count) in counted.iter_mut().enumerate() {
+                    *count += u64::from(is[button] && !had[button]);
+                }
+                had = is;
+                (snap.tick, snap.time_ms) = (tick, tick * 8);
+                server.stepped_shared(now.plus(2_000), &input, Arc::new(snap.clone()));
+            }
+        }
+        let late = (server.stats().connections.first()).map_or(0, |seat| seat.stats.late);
+        probes.check(
+            case.name,
+            case.expect,
+            counted == [PRESSES * case.counts; 3] && late > 0,
+            format!("{PRESSES} presses in {sent} commands, {late} of them late; the host pressed {counted:?} times (buttons, holds, extra)"),
+        );
+    }
 }
 
 /// Regression probe for the v0.23.0 co-op module transition deadlock:

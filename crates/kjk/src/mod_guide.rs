@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::mod_templates::{self, Lesson};
 
 /// The longest document that a guide prints whole, in bytes. A longer one
-/// needs a section.
+/// needs a section, and a longer section names its smaller parts.
 const WHOLE: usize = 16 * 1024;
 
 /// The most rules that one search prints.
@@ -44,7 +44,7 @@ macro_rules! document {
     };
 }
 
-static TOPICS: [Topic; 13] = [
+static TOPICS: [Topic; 23] = [
     document!(
         "skill",
         "The rules and the way of working for an AI that changes or makes mods",
@@ -69,6 +69,56 @@ static TOPICS: [Topic; 13] = [
         "records",
         "Every file of a mod without code, such as mod.toml, changes to tables and files, Force powers, lightsaber styles, texts, scripts and areas",
         "docs/modding-sdk/tier1-spec.md"
+    ),
+    document!(
+        "vehicles",
+        "Vehicles, ships and animals to ride, with their seats, guns, parts, rooms and pilots, and fights between ships",
+        "docs/VEHICLES.md"
+    ),
+    document!(
+        "star-systems",
+        "Star systems, planets, stations, landing sites, and how ships travel between them",
+        "docs/STAR-SYSTEMS.md"
+    ),
+    document!(
+        "scripts",
+        "Scripts that react to what happens in the game, with every event and function",
+        "docs/modding-sdk/tier2-spec.md"
+    ),
+    document!(
+        "campaign",
+        "Tables that a mod keeps in the save, trades, the clock of the game, and new creatures",
+        "docs/modding-sdk/campaign.md"
+    ),
+    document!(
+        "factions",
+        "Factions with ranks, fame and infamy, duels, wars, bounties and safe zones",
+        "docs/modding-sdk/factions.md"
+    ),
+    document!(
+        "interactions",
+        "Moves of two characters, unconscious characters, stealth and noises",
+        "docs/modding-sdk/interactions.md"
+    ),
+    document!(
+        "screens",
+        "Screens of a mod with tables and buttons",
+        "docs/modding-sdk/screens.md"
+    ),
+    document!(
+        "animations",
+        "Animations for moves of two characters and for the seats of vehicles",
+        "docs/modding-sdk/animations.md"
+    ),
+    document!(
+        "vehicle-scripts",
+        "The functions for vehicles and ships in the NWScript files of KOTOR mods",
+        "docs/modding-sdk/vehicle-scripts.md"
+    ),
+    document!(
+        "event-log",
+        "How to list everything that happened in a recorded game",
+        "docs/modding-sdk/event-log.md"
     ),
     Topic {
         name: "rules",
@@ -120,7 +170,8 @@ pub fn topics() -> impl Iterator<Item = &'static str> {
 /// A part of a guide that somebody can ask for.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Section {
-    /// What to ask for. It is a number, or the name of a part of the rules.
+    /// What to ask for. It is a number, the name of a part of the rules, or
+    /// the heading of a part of a long section.
     pub section: String,
     pub title: String,
 }
@@ -198,7 +249,7 @@ fn document(
     text: &'static str,
     section: Option<&str>,
 ) -> Result<(String, Vec<Section>)> {
-    let parts = parts(text, &["## "]);
+    let parts = parts(text, "## ");
     let sections = || -> Vec<Section> {
         let numbered = parts.iter().enumerate().skip(1);
         numbered
@@ -209,17 +260,12 @@ fn document(
             .collect()
     };
     if let Some(section) = section {
-        let wanted = section.to_lowercase();
-        let smaller = self::parts(text, &["## ", "### "]);
-        let found = match wanted.parse::<usize>() {
-            Ok(number) => parts.get(number).filter(|_| number > 0),
-            // A part of a section has a heading too.
-            Err(_) => (parts.iter().skip(1))
-                .chain(smaller.iter().skip(1))
-                .find(|(title, _)| title.to_lowercase().contains(&wanted)),
+        let found = match section.parse::<usize>() {
+            Ok(number) => parts.get(number).copied().filter(|_| number > 0),
+            Err(_) => with_words(&parts, section),
         };
         let (_, text) = found.ok_or_else(|| no_section(topic, section))?;
-        return Ok((for_players(text), Vec::new()));
+        return Ok(section_of(topic, text));
     }
     if text.len() <= WHOLE {
         return Ok((for_players(text), Vec::new()));
@@ -233,6 +279,68 @@ fn document(
     Ok((short, sections))
 }
 
+/// The part among `sections` whose heading is `words`, or has them. A part of
+/// a section has a heading too. The larger parts come first.
+fn with_words<'t>(sections: &[(&'t str, &'t str)], words: &str) -> Option<(&'t str, &'t str)> {
+    // A heading can have the marks of code, and nobody has to write them.
+    let bare = |text: &str| text.to_lowercase().replace('`', "");
+    let wanted = bare(words);
+    let mut all: Vec<_> = sections.iter().skip(1).copied().collect();
+    let mut larger = all.clone();
+    for mark in SMALLER {
+        let below = larger.iter().flat_map(|(_, text)| parts_below(text, mark));
+        larger = below.collect();
+        all.extend(&larger);
+    }
+    let named = |same: fn(&str, &str) -> bool| {
+        let mut all = all.iter();
+        all.find(|(title, _)| same(&bare(title), &wanted)).copied()
+    };
+    named(|title, wanted| title == wanted).or_else(|| named(|title, wanted| title.contains(wanted)))
+}
+
+/// The starts of the headings below a section, from the largest one.
+const SMALLER: [&str; 2] = ["### ", "#### "];
+
+/// The parts of `text` whose headings start with `mark`.
+fn parts_below<'t>(text: &'t str, mark: &str) -> impl Iterator<Item = (&'t str, &'t str)> {
+    parts(text, mark).into_iter().skip(1)
+}
+
+/// The section `text` of the guide `topic`. A section that is longer than
+/// [`WHOLE`] ends after the last smaller part that fits, and then it lists the
+/// others. A long section without smaller parts is whole.
+fn section_of(topic: &str, text: &str) -> (String, Vec<Section>) {
+    let marks = SMALLER.iter().filter(|mark| !text.starts_with(**mark));
+    let mut smaller = marks.map(|mark| parts(text, mark));
+    let smaller = smaller.find(|parts| parts.len() > 1);
+    let Some(smaller) = smaller.filter(|_| text.len() > WHOLE) else {
+        return (for_players(text), Vec::new());
+    };
+    let mut end = smaller[0].1.len();
+    let mut left = smaller.iter().skip(1).peekable();
+    while let Some((_, part)) = left.next_if(|(_, part)| end + part.len() <= WHOLE) {
+        end += part.len();
+    }
+    let sections: Vec<Section> = left
+        .map(|(title, _)| Section {
+            section: title.replace('`', ""),
+            title: title.to_string(),
+        })
+        .collect();
+    let mut short = for_players(&text[..end]);
+    if let Some(Section { section, .. }) = sections.first() {
+        let _ = write!(
+            short,
+            "\n\nThis section is long, and it has more parts. `kjk mod guide {topic} \"{section}\"` prints the first one of them:\n\n"
+        );
+    }
+    for Section { title, .. } in &sections {
+        let _ = writeln!(short, "- {title}");
+    }
+    (short, sections)
+}
+
 /// `text` without the lines between `---` at the start of a skill, which are
 /// for AI programs.
 fn without_header(text: &str) -> &str {
@@ -241,18 +349,17 @@ fn without_header(text: &str) -> &str {
     body.map_or(text, |(_, body)| body.trim_start())
 }
 
-/// The part of `text` before its first heading that starts with one of `marks`,
+/// The part of `text` before its first heading that starts with `mark`,
 /// and then each such heading, without a number of its own, with the text below
 /// it.
-fn parts<'t>(text: &'t str, marks: &[&str]) -> Vec<(&'t str, &'t str)> {
+fn parts<'t>(text: &'t str, mark: &str) -> Vec<(&'t str, &'t str)> {
     let mut starts = vec![("", 0)];
     let (mut at, mut in_code) = (0, false);
     for line in text.split_inclusive('\n') {
         if line.starts_with("```") {
             in_code = !in_code;
         }
-        let heading = marks.iter().find_map(|mark| line.strip_prefix(mark));
-        if let Some(title) = heading.filter(|_| !in_code) {
+        if let Some(title) = line.strip_prefix(mark).filter(|_| !in_code) {
             let title = title.trim();
             let bare = title.trim_start_matches(|c: char| c.is_ascii_digit());
             starts.push((bare.strip_prefix(". ").unwrap_or(title), at));
@@ -279,11 +386,23 @@ fn for_players(text: &str) -> String {
         };
         let (words, target) = (&rest[open + 1..middle], &target[..end]);
         out.push_str(&rest[..open]);
-        out.push_str(words);
-        if target.starts_with("http") {
-            let _ = write!(out, " ({target})");
-        } else if let Some(topic) = topic_of(target) {
-            let _ = write!(out, " (`kjk mod guide {topic}`)");
+        let topic = topic_of(target).filter(|_| !target.starts_with("http"));
+        // The words of a link can be the name of the file.
+        let of_file = topic.is_some() && topic == topic_of(words.trim_matches('`'));
+        if !of_file {
+            out.push_str(words);
+        }
+        match topic {
+            Some(topic) if of_file => {
+                let _ = write!(out, "`kjk mod guide {topic}`");
+            }
+            Some(topic) => {
+                let _ = write!(out, " (`kjk mod guide {topic}`)");
+            }
+            None if target.starts_with("http") => {
+                let _ = write!(out, " ({target})");
+            }
+            None => {}
         }
         rest = &rest[middle + 2 + end + 1..];
     }

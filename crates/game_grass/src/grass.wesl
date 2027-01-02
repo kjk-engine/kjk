@@ -24,6 +24,10 @@
 //
 // The Ultra path lights it as its ground is lit, with a blade's shape and
 // each tuft's own colour (`grass.rs`, `list_light`, `shaped`, `varied`).
+//
+// Near a doorway into another cell, both leave out the points that the
+// doorway hides (`odyssey_doorway.wesl`). The switch `DOORWAY` is always
+// set, and `GrassParams::shape.w` says which patches do it.
 
 import bevy_pbr::render::mesh_functions;
 import bevy_pbr::render::mesh_bindings;
@@ -31,6 +35,7 @@ import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
 import kjk::gusts::gust_at as area_gust;
 @if(MOTION_VECTOR_PREPASS) import bevy_pbr::prepass::bindings::previous_view_uniforms;
+@if(DOORWAY) import kjk::odyssey_doorway::hidden_by_doorway;
 @if(!PREPASS_PIPELINE) import kjk::lighting::{flash, fog};
 @if(!PREPASS_PIPELINE) import kjk::tone::{decode_22, encode_22};
 @if(!PREPASS_PIPELINE && GRASS_CONTACT) import kjk::rain_map;
@@ -85,6 +90,7 @@ const GROUND_LIGHTMAP: u32 = 32u;
 const HANG_ART: u32 = 256u;
 const HANG_NORMAL: u32 = 512u;
 const HANG_ROUGH: u32 = 1024u;
+const CUT: u32 = 2048u;
 // A baked area's room lightmaps are stored at 1 / `BAKED_GAIN` of their
 // level, as in `odyssey.wesl`.
 const BAKED_GAIN: f32 = 2.0;
@@ -983,6 +989,16 @@ fn art_at(uv: vec2<f32>) -> vec4<f32> {
     return textureSampleBias(art_texture, art_sampler, uv, view.mip_bias);
 }
 
+/// Whether a doorway hides the point `position` of the grass.
+fn behind_opening(position: vec3<f32>) -> bool {
+@if(DOORWAY) {
+    if (u32(grass.shape.w) & CUT) != 0u {
+        return hidden_by_doorway(position);
+    }
+}
+    return false;
+}
+
 // The prepass and the main pass must place every texel at the same depth:
 // the main pass draws only where its depth is at least the prepass's, and
 // the main pass of the flora and of the hanging plants on the Ultra path
@@ -1791,7 +1807,7 @@ struct Motion {
 /// difference, halved, y down.
 @fragment
 fn fragment(in: Varyings) -> Motion {
-    if !covered(in) {
+    if !covered(in) || behind_opening(in.world_position) {
         discard;
     }
     let now = view.unjittered_clip_from_world * vec4<f32>(in.world_position, 1.0);
@@ -2403,12 +2419,12 @@ fn fragment(in: Varyings) -> @location(0) vec4<f32> {
     // (`GrassMaterial::specialize`). There is no discard, so the GPU's
     // hidden-surface removal works.
 @if(!GRASS_DEPTH_EQUAL && GRASS_CONTACT) {
-    if !kept(texel.a, in.fade, change_in(in), in.position.xy) {
+    if !kept(texel.a, in.fade, change_in(in), in.position.xy) || behind_opening(in.world_position) {
         discard;
     }
 }
 @if(!GRASS_DEPTH_EQUAL && !GRASS_CONTACT) {
-    if texel.a <= ALPHA_TEST {
+    if texel.a <= ALPHA_TEST || behind_opening(in.world_position) {
         discard;
     }
 }

@@ -109,15 +109,34 @@ impl State {
         }
     }
 
+    /// The components (chemicals for the lab station) that `holder` has:
+    /// the party's, else a creature's own.
+    pub(crate) fn stock_of(&self, holder: u32, lab: bool) -> i32 {
+        if holder == PARTY {
+            return self.pool(lab);
+        }
+        let (components, chemicals) = self.hoards.get(&holder).copied().unwrap_or((0, 0));
+        if lab { chemicals } else { components }
+    }
+
+    /// `count` more of what `stock_of` tells, without TSL's cap.
+    pub(super) fn change_stock(&mut self, holder: u32, lab: bool, count: i32) {
+        let stock = self.stock_mut(holder, lab);
+        *stock = stock.saturating_add(count);
+    }
+
+    fn stock_mut(&mut self, holder: u32, lab: bool) -> &mut i32 {
+        if holder == PARTY {
+            return self.pool_mut(lab);
+        }
+        let (components, chemicals) = self.hoards.entry(holder).or_default();
+        if lab { chemicals } else { components }
+    }
+
     /// `count` more in a pool of `holder` (the party's, else a creature's
     /// own), held to TSL's cap; how much it moved.
     fn add_to_pool(&mut self, holder: u32, lab: bool, count: i32) -> i32 {
-        let stock = if holder == PARTY {
-            self.pool_mut(lab)
-        } else {
-            let (components, chemicals) = self.hoards.entry(holder).or_default();
-            if lab { chemicals } else { components }
-        };
+        let stock = self.stock_mut(holder, lab);
         let was = *stock;
         *stock = stock.saturating_add(count).min(MOST);
         *stock - was
@@ -126,7 +145,8 @@ impl State {
     /// Every component and chemical item creature holder `holder` carries
     /// (the party's, `PARTY`, or a creature's outside it) counted instead,
     /// the item gone: the party's pools, or the creature's own. What the
-    /// party's pools gained. Nothing in a game without pools (K1).
+    /// party's pools or a player's gained. Nothing in a game without pools
+    /// (K1).
     pub(crate) fn pool_carried(&mut self, library: &Library, holder: u32) -> Acquired {
         let shop = library.workshop();
         let catalog = library.items();
@@ -144,7 +164,7 @@ impl State {
             self.items.remove(&id);
             let lab = pool == Pool::Chemicals;
             let added = self.add_to_pool(holder, lab, i32::from(stack));
-            if holder == PARTY {
+            if self.is_pack(holder) {
                 let total = if lab {
                     &mut gained.chemicals
                 } else {
@@ -156,13 +176,29 @@ impl State {
         gained
     }
 
+    /// `pool_carried` for the party and for every player with items of their
+    /// own.
+    pub(crate) fn pool_packs(&mut self, library: &Library) -> Acquired {
+        let mut gained = Acquired::default();
+        for holder in self.packs() {
+            let more = self.pool_carried(library, holder);
+            gained.components += more.components;
+            gained.chemicals += more.chemicals;
+        }
+        gained
+    }
+
     /// Creature `who` joining the party (`CSWPartyTable::TransferInventory`):
     /// the items it carries go to the party's, joining its stacks
     /// (Mission's vibroblade, carried on her template, is the party's once
     /// she joins); what it wears stays on it. What it holds of its own is
     /// added to the party's pools (uncapped), its own count left as it was
     /// (QUIRKS Q-0232).
-    pub(crate) fn takes_in(&mut self, catalog: &Catalog, who: u32) {
+    pub fn takes_in(&mut self, catalog: &Catalog, who: u32) {
+        let pack = self.pack_of(who);
+        if pack == who {
+            return;
+        }
         let carried: Vec<u32> = self
             .items
             .held_by(who)
@@ -175,11 +211,11 @@ impl State {
             if let Some(mut held) = self.items.get_mut(&item) {
                 held.droppable = true;
             }
-            self.hand_stack(catalog, item);
+            self.hand_stack(catalog, item, who);
         }
         if let Some(&(components, chemicals)) = self.hoards.get(&who) {
-            self.components = self.components.saturating_add(components);
-            self.chemicals = self.chemicals.saturating_add(chemicals);
+            self.change_stock(pack, false, components);
+            self.change_stock(pack, true, chemicals);
         }
     }
 
@@ -191,7 +227,7 @@ impl State {
             upgrade,
             list: bench.list.clone(),
             lab: bench.lab,
-            stock: self.pool(bench.lab),
+            stock: self.stock_of(self.pack_of(bench.maker), bench.lab),
         })
     }
 
@@ -209,10 +245,11 @@ impl State {
     ) -> Result<(), Notice> {
         let shop = library.workshop();
         let maker = maker(view, caller, bench)?;
+        let pack = self.pack_of(bench.maker);
         let held = self
             .items
             .get(&item)
-            .filter(|held| held.holder == PARTY && held.slot.is_none())
+            .filter(|held| held.holder == pack && held.slot.is_none())
             .ok_or(Notice::CannotUse)?;
         if held.upgrades != 0 || held.fitted.iter().any(|part| !part.is_empty()) {
             return Err(Notice::Line(UPGRADED));
@@ -225,7 +262,7 @@ impl State {
         let yielded = shop.yields(facts.into(), skill);
         self.use_one(item);
         let yielded = i32::try_from(yielded).unwrap_or(i32::MAX);
-        self.add_to_pool(PARTY, bench.lab, yielded);
+        self.add_to_pool(pack, bench.lab, yielded);
         Ok(())
     }
 
@@ -257,7 +294,8 @@ impl State {
             .item_facts(library.items(), &recipe.template)
             .ok_or(Notice::CannotUse)?;
         let price = i32::try_from(shop.price(facts.into())).unwrap_or(i32::MAX);
-        if self.pool(bench.lab) < price {
+        let pack = self.pack_of(bench.maker);
+        if self.stock_of(pack, bench.lab) < price {
             let line = if bench.lab {
                 TOO_FEW_CHEMICALS
             } else {
@@ -266,9 +304,9 @@ impl State {
             return Err(Notice::Line(line));
         }
         let template = recipe.template.clone();
-        self.make_item(library.items(), &template, PARTY, 1, None)
+        self.make_item(library.items(), &template, pack, 1, None)
             .ok_or(Notice::CannotUse)?;
-        *self.pool_mut(bench.lab) -= price;
+        self.change_stock(pack, bench.lab, -price);
         Ok(())
     }
 }

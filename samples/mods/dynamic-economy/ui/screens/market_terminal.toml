@@ -1,0 +1,195 @@
+# The Market Terminal: the stock and the prices of five kinds of goods in ten places. The game
+# reads this file, and the module in `wasm/` fills the table (docs/modding-sdk/screens.md).
+frame = [800, 600]
+
+[screen]
+title = "Galactic Commodity Exchange"
+# Alone, the game stops while the screen is open. In co-op it goes on for everybody.
+pause_policy = "single_player_only"
+# The key of `[inputs.market_terminal]` in `mod.toml` opens the screen.
+open_input = "market_terminal"
+
+[root]
+like = "optionsmain"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optionsmain:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optionsmain:LBL_BAR2"
+
+[[control]]
+tag = "LBL_HERE"
+part = "optsound:LBL_MUSIC"
+left = 105
+top = 84
+width = 280
+align = "left middle"
+bind_text = "mod:dynamic-economy:here"
+
+[[control]]
+tag = "LBL_SHOWN"
+part = "optsound:LBL_MUSIC"
+left = 397
+top = 84
+width = 270
+align = "right middle"
+bind_text = "mod:dynamic-economy:shown"
+
+[[control]]
+tag = "LBL_PLACE"
+part = "optsound:LBL_MUSIC"
+left = 130
+top = 103
+width = 170
+align = "left middle"
+text = "Place"
+
+[[control]]
+tag = "LBL_GOODS"
+part = "optsound:LBL_MUSIC"
+left = 311
+top = 103
+width = 150
+align = "left middle"
+text = "Goods"
+
+[[control]]
+tag = "LBL_STOCK"
+part = "optsound:LBL_MUSIC"
+left = 465
+top = 103
+width = 100
+align = "right middle"
+text = "Stock %"
+
+[[control]]
+tag = "LBL_PRICE"
+part = "optsound:LBL_MUSIC"
+left = 567
+top = 103
+width = 100
+align = "right middle"
+text = "Price %"
+
+[[control]]
+tag = "LB_GOODS"
+part = "saveload:LB_GAMES"
+left = 78
+top = 134
+width = 640
+height = 300
+component = "list_table"
+options = { table = "goods", columns = [{ width = 1 }, { width = 7 }, { width = 6 }, { width = 4, align = "right" }, { width = 4, align = "right" }] }
+move_to = { down = "BTN_GOODS0" }
+
+[[control]]
+tag = "LBL_SAID"
+part = "optsound:LBL_MUSIC"
+left = 78
+top = 440
+width = 640
+bind_text = "mod:dynamic-economy:said"
+
+# A press on one of these buttons gives the module the number after `press:`. The number 0 stands
+# for all goods.
+
+[[control]]
+tag = "BTN_GOODS0"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 470
+width = 100
+text = "All"
+on_press = "@screen:press:0"
+move_to = { up = "LB_GOODS", down = "BTN_MEDPAC", right = "BTN_GOODS1" }
+
+[[control]]
+tag = "BTN_GOODS1"
+part = "optionsmain:BTN_BACK"
+left = 186
+top = 470
+width = 100
+text = "Weapons"
+on_press = "@screen:press:1"
+move_to = { up = "LB_GOODS", down = "BTN_MEDPAC", left = "BTN_GOODS0", right = "BTN_GOODS2" }
+
+[[control]]
+tag = "BTN_GOODS2"
+part = "optionsmain:BTN_BACK"
+left = 294
+top = 470
+width = 100
+text = "Armour"
+on_press = "@screen:press:2"
+move_to = { up = "LB_GOODS", down = "BTN_MEDPAC", left = "BTN_GOODS1", right = "BTN_GOODS3" }
+
+[[control]]
+tag = "BTN_GOODS3"
+part = "optionsmain:BTN_BACK"
+left = 402
+top = 470
+width = 100
+text = "Medicine"
+on_press = "@screen:press:3"
+move_to = { up = "LB_GOODS", down = "BTN_BACK", left = "BTN_GOODS2", right = "BTN_GOODS4" }
+
+[[control]]
+tag = "BTN_GOODS4"
+part = "optionsmain:BTN_BACK"
+left = 510
+top = 470
+width = 100
+text = "Parts"
+on_press = "@screen:press:4"
+move_to = { up = "LB_GOODS", down = "BTN_BACK", left = "BTN_GOODS3", right = "BTN_GOODS5" }
+
+[[control]]
+tag = "BTN_GOODS5"
+part = "optionsmain:BTN_BACK"
+left = 618
+top = 470
+width = 100
+text = "Other"
+on_press = "@screen:press:5"
+move_to = { up = "LB_GOODS", down = "BTN_BACK", left = "BTN_GOODS4" }
+
+[[control]]
+tag = "LBL_MEDPAC"
+part = "optsound:LBL_MUSIC"
+left = 78
+top = 516
+width = 170
+text = "A medpac costs"
+
+[[control]]
+tag = "LBL_PRICE_OF_MEDPAC"
+part = "optsound:LBL_MUSIC"
+left = 250
+top = 516
+width = 60
+bind_text = "mod:dynamic-economy:medpac"
+
+[[control]]
+tag = "BTN_MEDPAC"
+part = "optionsmain:BTN_BACK"
+left = 320
+top = 516
+text = "Buy"
+on_press = "@screen:press"
+move_to = { up = "BTN_GOODS2", right = "BTN_BACK" }
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 540
+top = 516
+text = "Close"
+on_press = "@screen:close"
+move_to = { up = "BTN_GOODS4", left = "BTN_MEDPAC" }

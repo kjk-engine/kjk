@@ -55,11 +55,30 @@ THIRD_PARTY_MAP: list[tuple[str, list[str]]] = [
 APPROVED_FAST_DISK_FILES: tuple[str, ...] = (
     "docs/",
     "samples/mods/",
+    "samples/trials/",
+    # The rest of `samples/projects/settlers/` is a crate.
+    "samples/projects/frontier/",
+    "samples/projects/gatelanes/",
+    "samples/projects/wayfarers/",
+    "samples/projects/settlers/mod/",
+    "samples/projects/settlers/server.toml",
     ".github/workflows/release.yml",
     ".github/workflows/nexus-release.yml",
     ".github/nexus-upload.sh",
     "NOTICE",
     "LICENSE",
+)
+
+# The programs of the job `vehicles` in ci.yml.
+VEHICLE_PROGRAMS: tuple[str, ...] = ("vehicle_probes", "settlers_host", "space_lab")
+
+# Files that the sample projects and the examples in the modding guide read on disk.
+MODDING_DISK_FILES: tuple[str, ...] = (
+    "docs/modding-sdk/",
+    "docs/VEHICLES.md",
+    "docs/STAR-SYSTEMS.md",
+    "docs/WASM.md",
+    "samples/projects/",
 )
 
 GLOBAL_TRIGGER_FILES: tuple[str, ...] = (
@@ -98,8 +117,21 @@ def changed_files(base: str | None) -> list[str]:
     return [p for p in raw.split("\0") if p]
 
 
-def load_workspace_graph() -> tuple[dict[str, str], dict[str, set[str]], dict[str, set[str]], set[str]]:
-    """Returns (dir_to_pkg, deps, rev_deps, approved_default_closure)."""
+def closure_of(seeds: set[str], deps: dict[str, set[str]]) -> set[str]:
+    """`seeds` and everything that they reach in `deps`."""
+    closure: set[str] = set()
+    stack = list(seeds)
+    while stack:
+        cur = stack.pop()
+        if cur in closure:
+            continue
+        closure.add(cur)
+        stack.extend(deps.get(cur, ()))
+    return closure
+
+
+def load_workspace_graph() -> tuple[dict[str, str], dict[str, set[str]], set[str], set[str]]:
+    """Returns (dir_to_pkg, rev_deps, approved_default_closure, vehicle_closure)."""
     env = os.environ.copy()
     # Prefer an already-installed default toolchain so the fast `scope` job
     # does not spend ~10s downloading rust-toolchain.toml components just to
@@ -128,6 +160,8 @@ def load_workspace_graph() -> tuple[dict[str, str], dict[str, set[str]], dict[st
 
     dir_to_pkg: dict[str, str] = {}
     deps: dict[str, set[str]] = {}
+    # Without the dependencies that only tests and examples have.
+    build_deps: dict[str, set[str]] = {}
     rev_deps: dict[str, set[str]] = {}
     approved_direct_default: set[str] = set()
 
@@ -149,33 +183,16 @@ def load_workspace_graph() -> tuple[dict[str, str], dict[str, set[str]], dict[st
             dname = dep["name"]
             if dep.get("path") and dname in pkg_names:
                 deps[name].add(dname)
+                if dep.get("kind") != "dev":
+                    build_deps.setdefault(name, set()).add(dname)
                 rev_deps[dname].add(name)
                 if name == "approved_tests" and not dep.get("optional", False):
                     approved_direct_default.add(dname)
 
     # Transitive default-feature dependency closure of `approved_tests`.
-    approved_default_closure: set[str] = set()
-    stack = list(approved_direct_default)
-    while stack:
-        cur = stack.pop()
-        if cur in approved_default_closure:
-            continue
-        approved_default_closure.add(cur)
-        stack.extend(deps.get(cur, ()))
-
-    return dir_to_pkg, deps, rev_deps, approved_default_closure
-
-
-def transitive_rev_closure(seeds: set[str], rev_deps: dict[str, set[str]]) -> set[str]:
-    closure: set[str] = set()
-    stack = list(seeds)
-    while stack:
-        cur = stack.pop()
-        if cur in closure:
-            continue
-        closure.add(cur)
-        stack.extend(rev_deps.get(cur, ()))
-    return closure
+    approved_default_closure = closure_of(approved_direct_default, deps)
+    vehicle_closure = closure_of(set(VEHICLE_PROGRAMS), build_deps)
+    return dir_to_pkg, rev_deps, approved_default_closure, vehicle_closure
 
 
 def all_true(run_relay_signal: bool = True) -> dict[str, bool]:
@@ -188,6 +205,8 @@ def all_true(run_relay_signal: bool = True) -> dict[str, bool]:
         "run_bevy_shader_tests": True,
         "run_cargo_deny": True,
         "run_relay_signal": run_relay_signal,
+        "run_vehicle_checks": True,
+        "run_modding_checks": True,
     }
 
 
@@ -195,7 +214,7 @@ def classify(files: list[str]) -> dict[str, bool]:
     if not files:
         return all_true()
 
-    dir_to_pkg, _deps, rev_deps, approved_default_closure = load_workspace_graph()
+    dir_to_pkg, rev_deps, approved_default_closure, vehicle_closure = load_workspace_graph()
     # Longest prefix first so nested directories match accurately.
     dir_prefixes = sorted(dir_to_pkg.items(), key=lambda kv: len(kv[0]), reverse=True)
 
@@ -209,6 +228,8 @@ def classify(files: list[str]) -> dict[str, bool]:
         "run_bevy_shader_tests": False,
         "run_cargo_deny": False,
         "run_relay_signal": False,
+        "run_vehicle_checks": False,
+        "run_modding_checks": False,
     }
     approved_tests_heavy_touched = False
 
@@ -230,6 +251,9 @@ def classify(files: list[str]) -> dict[str, bool]:
 
         if path.startswith("site/"):
             continue
+
+        if any(path == p or path.startswith(p) for p in MODDING_DISK_FILES):
+            flags["run_modding_checks"] = True
 
         if path.endswith(".md") or any(path == p or path.startswith(p) for p in APPROVED_FAST_DISK_FILES):
             flags["run_approved_tests"] = True
@@ -275,6 +299,7 @@ def classify(files: list[str]) -> dict[str, bool]:
             flags["run_heavy_tests"] = True
             flags["run_launcher_matrix"] = True
             flags["run_studio_clippy"] = True
+            flags["run_vehicle_checks"] = True
             continue
 
         # Patched third_party crates
@@ -299,13 +324,15 @@ def classify(files: list[str]) -> dict[str, bool]:
         # Unknown path: fail safe to running all Rust checks & tests.
         return all_true(run_relay_signal=any(p.startswith("services/relay-signal/") for p in files))
 
-    rev = transitive_rev_closure(changed_crates, rev_deps)
+    rev = closure_of(changed_crates, rev_deps)
     if "launcher" in rev:
         flags["run_launcher_matrix"] = True
     if "studio" in rev or "kjk_studio" in rev:
         flags["run_studio_clippy"] = True
     if approved_tests_heavy_touched or any(c in approved_default_closure for c in changed_crates):
         flags["run_heavy_tests"] = True
+    if changed_crates & vehicle_closure:
+        flags["run_vehicle_checks"] = True
 
     return flags
 

@@ -49,7 +49,6 @@ pub(crate) struct Installers {
 impl Installers {
     /// Installers that stage `profile` for the game it names, so the levels
     /// they build carry its mods (`sim::Level::with_mods`).
-    #[cfg(feature = "probes")]
     pub(crate) fn with_profile(profile: Option<Arc<kjk_game::profile::LoadedProfile>>) -> Self {
         Installers {
             profile,

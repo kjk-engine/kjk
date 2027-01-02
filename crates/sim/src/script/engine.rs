@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use script_ncs::catalog::Routine;
 use script_ncs::vm::{self, Deferred, Handle, Host, ObjectId, Value};
+use sim_core::campaign::files_of_area;
 
 use super::actions::{Action, Target, Use};
 use super::effects::{self, Applied, Effect, Hold};
@@ -21,7 +22,7 @@ use super::{
     MOST_NESTED, Out, Pending, Report, State, Thing, View, finish, flat, key, name, nearest_first,
     nth_nearest, perception, resref, tagged, twice_average,
 };
-use crate::combat::effects::{ALL_SAVES, Lasting, Modifies, POISON_ID, state};
+use crate::combat::effects::{ALL_SAVES, Lasting, Modifies, POISON_ID, Subtype, state};
 use crate::combat::sheet::{Feats, Powers, flags};
 use crate::inventory;
 use crate::module::{Global, ModuleData, ObjectKind};
@@ -247,11 +248,12 @@ bound! {
 }
 
 /// Whether the routine `name` (`nwscript.nss`) is bound: in the table here,
-/// or a minigame's that `script::minigame` answers on a course (it reaches
-/// those by name first). Every other one is a counted gap (`kjk script
-/// check` lists those the scripts call).
+/// a minigame's that `script::minigame` answers on a course (it reaches
+/// those by name first), or one of `kjk_vehicles` (`script::vehicles`).
+/// Every other one is a counted gap (`kjk script check` lists those the
+/// scripts call).
 pub fn bound(name: &str) -> bool {
-    Bound::named(name).is_some() || super::minigame::handles(name)
+    Bound::named(name).is_some() || super::minigame::handles(name) || super::vehicles::handles(name)
 }
 
 /// TSL's game key (`ModuleData::game`), for its executable's own rules.
@@ -359,6 +361,12 @@ pub mod last {
     pub const ENTERED: u8 = 39;
     pub const EXITED: u8 = 40;
     pub const CLICKED: u8 = 41;
+    /// Set (1) while a mod keeps the character in stealth that could not hide by itself
+    /// (`world::mod_interact`).
+    pub const FORCED_STEALTH: u8 = 44;
+    /// Until when nobody hears the character shout, in whole seconds of the simulation. A silent
+    /// blow of a mod hit it (`world::harm`).
+    pub const HUSHED: u8 = 45;
 }
 
 /// The listen pattern number `who`'s last dialogue event matched, kept on
@@ -374,8 +382,9 @@ fn listen_pattern(state: &State, who: ObjectId) -> i32 {
         .map_or(-1, |bits| *bits as i32)
 }
 
-/// The game's clock as `GetTimeHour` … `GetTimeMillisecond` read it, sim
-/// time `now_ms` in: an hour lasts `minutes_per_hour` real minutes
+/// The game's clock as `GetTimeHour` … `GetTimeMillisecond` read it, at the
+/// time `now_ms` of the campaign's clock (the sim time and the time that was
+/// skipped): an hour lasts `minutes_per_hour` real minutes
 /// (`rules::scripts::clock::MINUTES_PER_HOUR` where the IFO does not say),
 /// a minute of it is counted up to that, a
 /// second is a real one. The day starts at hour 0 [verify: the IFO's
@@ -585,7 +594,7 @@ pub(crate) fn immune_effect(c: &Character, immunity: u8, now: u64) -> bool {
 /// and item spells it knows by row, and a row its kind of power can be read
 /// for (`choose::kind_of`) that casts by its impact script alone
 /// (`force::scripted`) or that a mod gave a shape (`force::Shapes`).
-pub(crate) fn chooser_casts(library: &Library, row: u16) -> bool {
+pub fn chooser_casts(library: &Library, row: u16) -> bool {
     use crate::combat::{choose, force, items, spells};
     let shaped = library.shapes().of_row(row).is_some();
     spells::kind_of_row(row).is_some()
@@ -697,6 +706,9 @@ pub(super) fn surrender(
 /// regeneration's hit points and interval; a state's number and cutscene
 /// flag; a visual's row). A link matches nothing.
 fn exact_match(effect: &Effect, lasting: &Lasting) -> bool {
+    if let Effect::Marked(_, effect) = effect {
+        return exact_match(effect, lasting);
+    }
     let numbers = (lasting.modifies, lasting.of, lasting.amount);
     match *effect {
         // A faction modifier's slot keeps the faction it replaced in `of`.
@@ -733,7 +745,7 @@ fn save_immunity(library: &Library, kind: i32) -> Option<u8> {
 }
 
 /// The kinds of walk `GetFirst…`/`GetNext…` keep (`Iterators`).
-mod walk {
+pub(super) mod walk {
     pub const AREA: u8 = 0;
     pub const PERSISTENT: u8 = 1;
     pub const SHAPE: u8 = 2;
@@ -742,6 +754,7 @@ mod walk {
     pub const MAIN_CHARACTERS: u8 = 5;
     /// Keyed by the faction (`GetFirstFactionMember`), not the caller.
     pub const FACTION: u8 = 6;
+    pub const VEHICLES: u8 = 7;
 }
 
 /// `GetEffectType`'s `EFFECT_TYPE_*` name for a lasting effect.
@@ -826,7 +839,7 @@ pub const CONVERSATION_RANGE: f32 = rules::scripts::talk::CONVERSATION_RANGE;
 /// How near `ActionMoveToLocation` comes to its place (metres): it takes
 /// no range; `ActionMoveToObject`'s default `fRange`.
 #[allow(dead_code)]
-pub(crate) const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
+pub const MOVE_TO_LOCATION_RANGE: f32 = rules::scripts::moves::MOVE_TO_LOCATION_RANGE;
 /// The looping `ANIMATION_…` constants (the low range) a negative duration
 /// plays at once, outside the queue, until something else plays: each
 /// executable's own range, TSL's the longer (its chair sits, meditations
@@ -965,10 +978,13 @@ pub(super) fn seconds_ms(seconds: f32) -> u32 {
 }
 
 /// Who holds `item` (`GetItemPossessor`): the first PC for the party's
-/// own, none for one on the floor or unknown.
+/// own, the first player of a group for the group's, none for one on the
+/// floor or unknown.
 fn possessor(state: &State, view: &View, item: ObjectId) -> ObjectId {
     match state.items.get(&item.0) {
-        Some(held) if held.holder == inventory::PARTY => view.first_main_character(&state.party),
+        Some(held) if state.is_shared_pack(held.holder) => state
+            .user_of_pack(held.holder, |own| view.thing(ObjectId(own)).is_some())
+            .map_or_else(|| view.first_main_character(&state.party), ObjectId),
         Some(held) if held.holder == AREA.0 => ObjectId::INVALID,
         Some(held) => ObjectId(held.holder),
         None => ObjectId::INVALID,
@@ -1117,8 +1133,10 @@ impl Engine<'_> {
                     .is_some_and(|facts| facts.tag == wanted_held)
             })
             .filter_map(move |(id, item)| {
-                let at = if item.holder == crate::inventory::PARTY {
+                let at = if item.holder == crate::inventory::PARTY && !self.state.mods.apart {
                     self.position(pc)?
+                } else if self.state.is_shared_pack(item.holder) {
+                    self.position(possessor(self.state, self.view, ObjectId(*id)))?
                 } else {
                     self.position(ObjectId(item.holder))?
                 };
@@ -1215,6 +1233,15 @@ impl Engine<'_> {
             })
         };
         let (from, to) = (side(from)?, side(to)?);
+        if self.state.reputation.allegiances.is_some() && from.id != to.id {
+            use crate::combat::damage::Relation;
+            let standing = self.view.module.repute.with(&self.state.reputation);
+            return Some(match crate::module::relation(Some(standing), from, to) {
+                Relation::Itself | Relation::Party => Regard::Friend,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => Regard::Neutral,
+                Relation::Hostile => Regard::Enemy,
+            });
+        }
         if from.party && to.party {
             return Some(Regard::Friend);
         }
@@ -1507,15 +1534,15 @@ impl Engine<'_> {
             until => until,
         };
         for (carried, until) in [(carried, ends(until)), (kept, ends(Some(u64::MAX)))] {
-            self.carry(carried, (target, at), by, until);
+            self.carry((carried, effect.subtype()), (target, at), by, until);
         }
     }
 
     /// `carried` (an effect's parts the sim carries out) applied on
-    /// `target` by `by` until `until` (`apply_effect`).
+    /// `target` by `by` until `until`, of `subtype` (`apply_effect`).
     fn carry(
         &mut self,
-        mut carried: Vec<Effect>,
+        (mut carried, subtype): (Vec<Effect>, Subtype),
         (target, at): (ObjectId, Option<[f32; 3]>),
         by: ObjectId,
         until: Option<u64>,
@@ -1552,7 +1579,8 @@ impl Engine<'_> {
         let effect = match carried.len() {
             1 => carried.remove(0),
             _ => Effect::Linked(carried),
-        };
+        }
+        .marked(subtype);
         let Some(id) = self.state.next_effect.take() else {
             return;
         };
@@ -1608,7 +1636,7 @@ impl Engine<'_> {
 
     /// The lasting effect a value names (`GetFirstEffect`'s), if on.
     fn slot(&self, args: &[Value], at: usize) -> Option<(ObjectId, Lasting)> {
-        let Some(Effect::Slot { owner, id }) = self.effect_arg(args, at) else {
+        let Some(Effect::Slot { owner, id, part }) = self.effect_arg(args, at) else {
             return None;
         };
         let character = self.character(owner)?;
@@ -1625,6 +1653,7 @@ impl Engine<'_> {
                     id,
                     at: 0,
                     third: 0,
+                    subtype: Default::default(),
                 };
                 (owner, poison)
             });
@@ -1633,8 +1662,27 @@ impl Engine<'_> {
             .lasting
             .into_iter()
             .flatten()
-            .find(|l| l.id == id)?;
+            .filter(|l| l.id == id)
+            .nth(usize::from(part))?;
         Some((owner, lasting))
+    }
+
+    /// The effect at `at` in the walk over `owner`'s effects. Linked effects
+    /// have one id, so its place among those before it with that id tells
+    /// which of them it is.
+    fn walked_effect(&mut self, owner: ObjectId, at: usize) -> Value {
+        let walked = self
+            .iterators
+            .get(&(owner.0, walk::EFFECTS))
+            .and_then(|(ids, _)| {
+                let id = *ids.get(at)?;
+                let part = ids[..at].iter().filter(|other| **other == id).count();
+                Some((id.0, part as u8))
+            });
+        match walked {
+            Some((id, part)) => self.effect_value(Effect::Slot { owner, id, part }),
+            None => Value::Effect(Handle(0)),
+        }
     }
 
     /// Whether `thing` is of a type in `filter` (`OBJECT_TYPE_*` bits; a
@@ -1648,14 +1696,14 @@ impl Engine<'_> {
     }
 
     /// Starts `caller`'s walk of `kind` over `objects`: the first of them.
-    fn first(&mut self, caller: ObjectId, kind: u8, objects: Vec<ObjectId>) -> Value {
+    pub(super) fn first(&mut self, caller: ObjectId, kind: u8, objects: Vec<ObjectId>) -> Value {
         let first = objects.first().copied();
         self.iterators.insert((caller.0, kind), (objects, 1));
         maybe(first)
     }
 
     /// The next of `caller`'s walk of `kind`.
-    fn next(&mut self, caller: ObjectId, kind: u8) -> Value {
+    pub(super) fn next(&mut self, caller: ObjectId, kind: u8) -> Value {
         let Some((objects, at)) = self.iterators.get_mut(&(caller.0, kind)) else {
             return maybe(None);
         };
@@ -1689,6 +1737,44 @@ impl Engine<'_> {
             20 => 2,
             _ => i32::from(d20 + bonus >= defence),
         }
+    }
+
+    /// Lets a `GetNextObjectInShape` of `caller` go on from its
+    /// `GetFirstObjectInArea`, when it has begun no shape since. KOTOR keeps
+    /// one place in the area's list of objects for the two routines, so the
+    /// search takes up the things in its own shape after the last one that the
+    /// area gave. TSL's repaired protocol droids blow up with such a loop: it
+    /// begins with the area and goes on with a sphere round the droid.
+    fn shape_from_area(&mut self, args: &[Value], caller: ObjectId) {
+        if self.iterators.contains_key(&(caller.0, walk::SHAPE)) {
+            return;
+        }
+        let last = (self.iterators.get(&(caller.0, walk::AREA)))
+            .and_then(|(objects, at)| objects.get(at.checked_sub(1)?).copied())
+            .and_then(|id| self.view.thing(id));
+        let Some(last) = last else {
+            return;
+        };
+        let (shape, filter) = (self.shape(args, caller), int(args, 4));
+        let things = (self.view.things.iter())
+            .filter(|t| !t.away && self.of_type(t, filter))
+            .filter(|t| super::shapes::x_order(last, t).is_lt());
+        let rest = shape.of(things);
+        self.iterators.insert((caller.0, walk::SHAPE), (rest, 0));
+    }
+
+    /// The shape that `args` of `GetFirstObjectInShape` or
+    /// `GetNextObjectInShape` name.
+    fn shape(&self, args: &[Value], caller: ObjectId) -> Shape<'_> {
+        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
+        Shape::new(
+            self.library,
+            int(args, 0),
+            float(args, 1),
+            at,
+            (self.position(caller).unwrap_or(at), vector(args, 5)),
+            self.book,
+        )
     }
 
     /// The things within a `SHAPE_*` of `size` (metres) at `at`, nearest
@@ -1745,6 +1831,10 @@ impl Engine<'_> {
         let Some(from) = self.position(speaker) else {
             return;
         };
+        let hushed = self.state.last.get(&(speaker.0, last::HUSHED));
+        if hushed.is_some_and(|until| self.view.now_ms / 1000 <= u64::from(*until)) {
+            return;
+        }
         let reach = volume_reach_with_rules(self.library, volume, self.book);
         let listeners: Vec<(ObjectId, i32)> = self
             .state
@@ -1833,6 +1923,7 @@ impl Engine<'_> {
                     .map(|made| made.at)
             })
             .or_else(|| self.lying(id).map(|lying| lying.at))
+            .or_else(|| self.view.vehicle_place(id).map(|(at, _)| at))
     }
 
     /// Where item `id` lies on this area's floor, if it does.
@@ -1881,10 +1972,14 @@ impl Engine<'_> {
     /// `ClearAllActions` on `who` (unless it is not commandable): its queue
     /// cleared, and what it plays stops too, even a clip that outlasts its
     /// queued time. A loop played on until stopped is kept
-    /// (`Acting::outlives_a_clear`).
+    /// (`Acting::outlives_a_clear`). A jump that a script gave it earlier in
+    /// this step is called off (`Change::Jump`).
     pub(super) fn clear_all(&mut self, who: ObjectId) {
         if !self.state.uncommandable.contains(&who.0) {
             clear_queue(self.state, self.view, who);
+            self.out.changes.retain(|change| {
+                !matches!(change, Change::Jump { who: of, queued: true, .. } if *of == who)
+            });
             self.out.changes.push(Change::Clear { who });
         }
     }
@@ -2104,7 +2199,7 @@ impl Engine<'_> {
         let worn = self.state.in_slot(who.0, slot);
         let carried = self
             .state
-            .carried(items::holder(self.view, &self.state.party, who));
+            .carried(items::holder(self.view, self.state, who));
         let weapons: Vec<(ObjectId, crate::combat::Weapon)> = worn
             .into_iter()
             .chain(carried)
@@ -2149,7 +2244,7 @@ impl Engine<'_> {
         let worn = self.state.in_slot(who.0, slots::BODY);
         let bar = worn.and_then(&class).map_or(0, |(_, class)| class);
         self.state
-            .carried(items::holder(self.view, &self.state.party, who))
+            .carried(items::holder(self.view, self.state, who))
             .into_iter()
             .filter_map(|id| {
                 let (facts, class) = class(id)?;
@@ -2491,12 +2586,13 @@ impl Engine<'_> {
             // makes no difference to a comparison, because NWScript
             // compares strings without regard to case.
             GetModuleName => string(if view.module.game == TSL {
-                view.module.name.as_str()
+                files_of_area(&view.module.name)
             } else {
                 view.module.title.as_str()
             }),
             GetTimeHour | GetTimeMinute | GetTimeSecond | GetTimeMillisecond => {
-                Value::Int(clock(view.now_ms, view.module.minutes_per_hour, bound))
+                let now_ms = view.now_ms.saturating_add(self.state.mods.skipped_ms);
+                Value::Int(clock(now_ms, view.module.minutes_per_hour, bound))
             }
             // With its death screen (the default, which K1's older calls
             // take) the game is lost: the turret's hull, the krayt dragon.
@@ -2633,6 +2729,7 @@ impl Engine<'_> {
                 view.thing(object(args, 0))
                     .map(|thing| thing.yaw)
                     .or_else(|| self.lying(object(args, 0)).map(|lying| lying.yaw))
+                    .or_else(|| view.vehicle_place(object(args, 0)).map(|(_, yaw)| yaw))
                     .unwrap_or(0.0),
             ),
             GetLocation => {
@@ -2645,7 +2742,8 @@ impl Engine<'_> {
                         let lying = state.lying(&view.module.name, id)?;
                         Some((lying.at, lying.yaw))
                     })
-                    .or_else(|| view.minigame_place(id).map(|at| (at, 0.0)));
+                    .or_else(|| view.minigame_place(id).map(|at| (at, 0.0)))
+                    .or_else(|| view.vehicle_place(id));
                 let (at, yaw) = place.unwrap_or(([0.0; 3], 0.0));
                 Value::Location(state.location(at, yaw))
             }
@@ -3016,7 +3114,7 @@ impl Engine<'_> {
             ),
             // The module's resref (`GetModuleName` is K1's title, and the
             // resref too in TSL).
-            GetModuleFileName => string(view.module.name.as_str()),
+            GetModuleFileName => string(files_of_area(&view.module.name)),
             // KOTOR's Xbox Live packages: K1's PC and Mac releases ship the
             // first, Yavin Station (`liv_m99aa`, `planetary.2da` row 11),
             // which `k_pebn_galaxy` puts on the galaxy map by this check;
@@ -3935,17 +4033,21 @@ impl Engine<'_> {
             ),
             GetFirstObjectInArea | GetFirstInPersistentObject | GetFirstObjectInShape => {
                 let (kind, objects) = match bound {
-                    // The area's objects of the type, but the dead for good
+                    // The area's objects of the type in the order both games
+                    // keep them, by X coordinate, but the dead for good
                     // [verify in the exe]: TSL's battle of Khoonda ends when
                     // a mercenary's death script, counting the area's
                     // hostile creatures, finds none (`k_battle_death`), its
                     // own dying body among them otherwise.
                     GetFirstObjectInArea => {
                         let filter = int(args, 1);
-                        let all = view.things.iter().filter(|t| {
+                        let all = super::shapes::along_x(view.things.iter().filter(|t| {
                             self.of_type(t, filter) && !(t.character.is_some() && t.dead_for_good())
-                        });
-                        (walk::AREA, all.map(|t| t.id).collect())
+                        }));
+                        // This walk is the caller's place in the area from
+                        // here on (`shape_from_area`).
+                        self.iterators.remove(&(caller.0, walk::SHAPE));
+                        (walk::AREA, all)
                     }
                     // An encounter's: the area's objects of the type over
                     // its outline (`GetInActivateArea`).
@@ -3997,19 +4099,10 @@ impl Engine<'_> {
                         .spell
                         .is_some_and(|cast| cast.delivery == CastDelivery::Script) =>
                     {
-                        let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
                         let filter = int(args, 4);
-                        let shape = Shape::new(
-                            self.library,
-                            int(args, 0),
-                            float(args, 1),
-                            at,
-                            (self.position(caller).unwrap_or(at), vector(args, 5)),
-                            self.book,
-                        );
                         let things =
                             (view.things.iter()).filter(|t| !t.away && self.of_type(t, filter));
-                        (walk::SHAPE, shape.of(things))
+                        (walk::SHAPE, self.shape(args, caller).of(things))
                     }
                     _ => {
                         let at = self.place(args, 2).map_or([0.0; 3], |(at, _)| at);
@@ -4029,7 +4122,10 @@ impl Engine<'_> {
             }
             GetNextObjectInArea => self.next(caller, walk::AREA),
             GetNextInPersistentObject => self.next(caller, walk::PERSISTENT),
-            GetNextObjectInShape => self.next(caller, walk::SHAPE),
+            GetNextObjectInShape => {
+                self.shape_from_area(args, caller);
+                self.next(caller, walk::SHAPE)
+            }
             GetNearestObject => {
                 let (filter, target) = (int(args, 0), object(args, 1));
                 let Some(from) = self.position(target) else {
@@ -4324,20 +4420,29 @@ impl Engine<'_> {
             EffectForceResistanceDecrease => {
                 self.modifier(Modifies::ForceResistance, -int(args, 0), 0)
             }
-            // An effect's subtype and its restriction to an alignment or a
-            // race are not kept: the effect itself, as it was given.
-            MagicalEffect
-            | SupernaturalEffect
-            | ExtraordinaryEffect
-            | VersusAlignmentEffect
-            | VersusRacialTypeEffect => args
+            MagicalEffect | SupernaturalEffect | ExtraordinaryEffect => {
+                let subtype = match bound {
+                    SupernaturalEffect => Subtype::Supernatural,
+                    ExtraordinaryEffect => Subtype::Extraordinary,
+                    _ => Subtype::Magical,
+                };
+                match self.effect_arg(args, 0) {
+                    Some(effect) => self.effect_value(effect.marked(subtype)),
+                    None => Value::empty(script_ncs::Type::Effect),
+                }
+            }
+            // An effect's restriction to an alignment or a race is not kept:
+            // the effect itself, as it was given.
+            VersusAlignmentEffect | VersusRacialTypeEffect => args
                 .first()
                 .cloned()
                 .unwrap_or(Value::empty(script_ncs::Type::Effect)),
-            // Every effect here is magical (no effect keeps a subtype).
-            GetEffectSubType => Value::Int(match self.slot(args, 0) {
-                Some(_) => self.library.constant("SUBTYPE_MAGICAL").unwrap_or(8),
-                None => 0,
+            // An effect that is not on anyone yet answers too, as both
+            // executables read it off the effect itself.
+            GetEffectSubType => Value::Int(match (self.slot(args, 0), self.effect_arg(args, 0)) {
+                (Some((_, lasting)), _) => lasting.subtype as i32,
+                (None, None | Some(Effect::Slot { .. })) => 0,
+                (None, Some(effect)) => effect.subtype() as i32,
             }),
             // A lasting effect runs for its time or until removed.
             GetEffectDurationType => Value::Int(match self.slot(args, 0) {
@@ -4425,21 +4530,17 @@ impl Engine<'_> {
                             .collect()
                     })
                     .unwrap_or_else(Vec::new);
-                match self.first(owner, walk::EFFECTS, slots) {
-                    Value::Object(id) if id != ObjectId::INVALID => {
-                        self.effect_value(Effect::Slot { owner, id: id.0 })
-                    }
-                    _ => Value::Effect(Handle(0)),
-                }
+                self.first(owner, walk::EFFECTS, slots);
+                self.walked_effect(owner, 0)
             }
             GetNextEffect => {
                 let owner = object(args, 0);
-                match self.next(owner, walk::EFFECTS) {
-                    Value::Object(id) if id != ObjectId::INVALID => {
-                        self.effect_value(Effect::Slot { owner, id: id.0 })
-                    }
-                    _ => Value::Effect(Handle(0)),
-                }
+                let at = self
+                    .iterators
+                    .get(&(owner.0, walk::EFFECTS))
+                    .map_or(0, |(_, at)| *at);
+                self.next(owner, walk::EFFECTS);
+                self.walked_effect(owner, at)
             }
             GetIsEffectValid => truth(match self.effect_arg(args, 0) {
                 Some(Effect::Slot { .. }) => self.slot(args, 0).is_some(),
@@ -4730,7 +4831,8 @@ impl Engine<'_> {
                 {
                     let until = now + crate::combat::force::ja::EARS_MS;
                     let target = (object(args, 0), None);
-                    self.carry(vec![Effect::Hold(Hold::Ears)], target, caster, Some(until));
+                    let ears = vec![Effect::Hold(Hold::Ears)];
+                    self.carry((ears, Subtype::Magical), target, caster, Some(until));
                 }
                 truth(saved)
             }
@@ -5162,6 +5264,7 @@ impl Engine<'_> {
                                 who: old,
                                 to: at,
                                 yaw,
+                                queued: false,
                             }),
                         }
                         Some(old)
@@ -5308,6 +5411,7 @@ impl Engine<'_> {
                     pending.number = handle(args, 1).0 as i32;
                     pending.ai = self.event.ai == Some(target);
                     pending.origin_cell = state.current_cell;
+                    pending.after = state.next;
                     state.pending.push_back(pending);
                 }
                 Value::Int(0)
@@ -5445,7 +5549,7 @@ impl Engine<'_> {
                     .then(|| self.most_damaging(caller, ranged, slot))
                     .flatten();
                 if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     let catalog = self.library.items();
                     self.state
                         .equip(catalog, self.out, best, caller.0, slot, back);
@@ -5460,7 +5564,7 @@ impl Engine<'_> {
                 use crate::inventory::slots;
                 let best = self.most_effective_armour(caller);
                 if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     let catalog = self.library.items();
                     self.state
                         .equip(catalog, self.out, best, caller.0, slots::BODY, back);
@@ -5505,6 +5609,7 @@ impl Engine<'_> {
                         who: caller,
                         to,
                         yaw,
+                        queued: true,
                     });
                 }
                 Value::Int(0)
@@ -5538,7 +5643,8 @@ impl Engine<'_> {
             // loops on, which plays at once as a queued one would be taken
             // (`takes`). `PlayAnimation` plays at once, a negative duration
             // looping until stopped; its lengths are the queued ones'
-            // (neither surveyed for it [verify]).
+            // [verify]. With any other duration it clears its caller's
+            // queue first, as both executables do.
             ActionPlayAnimation | PlayAnimation => {
                 let tsl = crate::combat::passive::Game::named(&view.module.game)
                     == crate::combat::passive::Game::Tsl;
@@ -5559,6 +5665,9 @@ impl Engine<'_> {
                     false => animation_ms(animation, (speed, seconds), clip, tsl, self.book),
                 };
                 let action = Action::Animate { animation, ms };
+                if bound == PlayAnimation && seconds >= 0.0 {
+                    self.clear_all(caller);
+                }
                 let at_once = bound == PlayAnimation || loops_on(animation, seconds, tsl);
                 if !at_once {
                     if !self.queued_long(caller, (animation, ms)) {
@@ -5902,7 +6011,8 @@ impl Engine<'_> {
             ShowGalaxyMap => {
                 let planet = u8::try_from(int(args, 0)).ok();
                 self.state.galaxy.current = planet;
-                let shown = self.state.galaxy.shown(planet);
+                let sites = super::sites::offered(self.view, self.state);
+                let shown = self.state.galaxy.shown(planet, sites);
                 self.tell(None, Notice::Show(shown))
             }
             SetPlanetSelectable | SetPlanetAvailable => {
@@ -6241,7 +6351,7 @@ impl Engine<'_> {
 }
 
 /// The distance between two points (metres).
-pub(crate) fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     let d: [f32; 3] = std::array::from_fn(|i| a[i] - b[i]);
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
@@ -6270,7 +6380,7 @@ fn attack_feat(feat: u16, tsl: bool) -> bool {
         || (tsl && feat == feats::SHIELD_BREAKER)
 }
 
-pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String {
+pub fn inserted(destination: &str, string: &str, position: i32) -> String {
     let chars: Vec<char> = destination.chars().collect();
     match usize::try_from(position) {
         Ok(at) if at < chars.len() && !string.is_empty() => {
@@ -6291,7 +6401,7 @@ pub(crate) fn inserted(destination: &str, string: &str, position: i32) -> String
 /// and an exponent, or `inf`/`infinity`/`nan` (any case); 0 when nothing
 /// reads. [Hexadecimal floats, which `atof` reads too, read as their
 /// leading 0.]
-pub(crate) fn leading_float(text: &str) -> f32 {
+pub fn leading_float(text: &str) -> f32 {
     let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
     let (negative, body) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
@@ -6366,9 +6476,12 @@ impl Engine<'_> {
                 .and_then(|item| state.item_facts(catalog, &item.template))
         }
         let purse = |who: ObjectId| {
-            view.thing(who)
-                .and_then(|thing| thing.character)
-                .map(|_| items::holder(view, &self.state.party, who))
+            view.thing(who).and_then(|thing| thing.character).map(|_| {
+                match items::shares(view, &self.state.party, who) {
+                    true => self.state.payer(who.0),
+                    false => who.0,
+                }
+            })
         };
         match bound {
             // A component or chemical made on a creature is a count, no
@@ -6382,7 +6495,7 @@ impl Engine<'_> {
                 if !self.exists(on) {
                     return Value::Object(ObjectId::INVALID);
                 }
-                let holder = items::holder(view, &self.state.party, on);
+                let holder = items::holder(view, self.state, on);
                 let stack = int(args, 2).clamp(1, i32::from(u16::MAX)) as u16;
                 let mut made =
                     self.state
@@ -6423,16 +6536,14 @@ impl Engine<'_> {
                     .unwrap_or(ObjectId::INVALID),
             ),
             GetFirstItemInInventory => {
-                let carried = self
-                    .state
-                    .carried(items::holder(view, &self.state.party, item));
+                let carried = self.state.carried(items::holder(view, self.state, item));
                 self.first(caller, walk::INVENTORY, carried)
             }
             GetNextItemInInventory => self.next(caller, walk::INVENTORY),
             GetItemPossessedBy => {
                 let who = item;
                 let tag = key(text(args, 1));
-                let holder = items::holder(view, &self.state.party, who);
+                let holder = items::holder(view, self.state, who);
                 let tagged = |(_, held): &(u32, &inventory::Item)| {
                     self.state
                         .item_facts(catalog, &held.template)
@@ -6565,7 +6676,7 @@ impl Engine<'_> {
                 if let Some(slot) = slot
                     && let Some(item) = self.state.one_of(item)
                 {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     self.state
                         .equip(catalog, self.out, item, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (item.0, slot));
@@ -6595,14 +6706,14 @@ impl Engine<'_> {
                     .and_then(|held| held.slot)
                     .is_some_and(in_hand);
                 if !(worn_in_hand && super::grappled(view, caller)) {
-                    let to = items::holder(view, &self.state.party, caller);
+                    let to = items::holder(view, self.state, caller);
                     self.state.stow(catalog, self.out, item, to);
                 }
                 Value::Int(0)
             }
             // Taken from a player's character: items lost.
             ActionTakeItem => {
-                let to = items::holder(view, &self.state.party, caller);
+                let to = items::holder(view, self.state, caller);
                 let from = self.state.items.get(&item.0).map(|held| held.holder);
                 let lost = self.pc_holds(item) && !self.is_pc(caller);
                 self.state.carry(self.out, item, to);
@@ -6620,7 +6731,7 @@ impl Engine<'_> {
             ActionGiveItem | GiveItem => {
                 let receiver = object(args, 1);
                 let had = self.pc_holds(item);
-                let to = items::holder(view, &self.state.party, receiver);
+                let to = items::holder(view, self.state, receiver);
                 self.state.carry(self.out, item, to);
                 if self.is_creature(receiver) {
                     self.pool(to);
@@ -6743,7 +6854,9 @@ impl Engine<'_> {
 
     /// Whether `id` is an object of the world, those made this step counted.
     fn exists(&self, id: ObjectId) -> bool {
-        (self.view.thing(id).is_some() || self.out.made.iter().any(|made| made.id == id))
+        (self.view.thing(id).is_some()
+            || self.out.made.iter().any(|made| made.id == id)
+            || self.view.is_vehicle(id))
             && !self.out.deleted.contains(&id)
             && !self.out.destroyed.contains(&id)
     }
@@ -6937,10 +7050,10 @@ impl Engine<'_> {
     }
 
     /// Whether item `item` is a player's character's: the party's (its
-    /// shared inventory) or worn by one.
+    /// shared inventory), a group's or worn by one.
     fn pc_holds(&self, item: ObjectId) -> bool {
         self.state.items.get(&item.0).is_some_and(|held| {
-            held.holder == inventory::PARTY || self.is_pc(ObjectId(held.holder))
+            self.state.is_shared_pack(held.holder) || self.is_pc(ObjectId(held.holder))
         })
     }
 
@@ -7113,9 +7226,9 @@ impl Engine<'_> {
             .filter(|(_, held)| held.slot.is_none())
             .map(|(item, _)| item)
             .collect();
+        let pack = self.state.leaves_items_to(who.0);
         for item in carried {
-            self.state
-                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+            self.state.carry(self.out, ObjectId(item), pack);
         }
     }
 
@@ -7382,7 +7495,12 @@ impl Engine<'_> {
                     .filter(|who| self.view.thing(*who).is_some());
                 let made = self.place(args, 1).and_then(|(at, yaw)| match here {
                     Some(who) => {
-                        self.out.changes.push(Change::Jump { who, to: at, yaw });
+                        self.out.changes.push(Change::Jump {
+                            who,
+                            to: at,
+                            yaw,
+                            queued: false,
+                        });
                         Some(who)
                     }
                     None => self.make(&puppet.template, at, yaw),
@@ -7707,8 +7825,12 @@ impl Host for Engine<'_> {
             .starts_with("SWMG_")
             .then(|| super::minigame::call(self, routine, caller, &args))
             .flatten();
+        // So do kjk's own, whose numbers are above those of the games.
+        let own = (script_ncs::kjk::place(routine.id).is_some())
+            .then(|| super::vehicles::call(self, routine, caller, &args))
+            .flatten();
         let value = match bound {
-            _ if let Some(value) = minigame => {
+            _ if let Some(value) = minigame.or(own) => {
                 counted(&mut self.report.calls, &routine.name);
                 value
             }

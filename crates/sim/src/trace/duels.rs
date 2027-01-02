@@ -106,7 +106,7 @@ pub(super) fn key(axis: [f32; 3], degrees: f32, t: [f32; 3]) -> [u16; 7] {
 /// sways, so a blade in a
 /// hand on it sweeps as an animation plays. A single saber's blade and a
 /// staff's two point along the hand's first axis, each way.
-pub(super) fn duel_skeleton() -> Result<SkeletonData, String> {
+pub fn duel_skeleton() -> Result<SkeletonData, String> {
     let identity = [
         [1.0, 0.0, 0.0, 0.0],
         [0.0, 1.0, 0.0, 0.0],
@@ -217,7 +217,7 @@ pub fn duel_anims(missing: &Missing) -> Result<AnimTable, String> {
 }
 
 /// Full duel animation table and synthetic skeleton for world combat probes.
-pub(crate) fn duel_anims_full() -> Result<Arc<AnimTable>, String> {
+pub fn duel_anims_full() -> Result<Arc<AnimTable>, String> {
     duel_anims(&Missing::None).map(Arc::new)
 }
 
@@ -246,7 +246,7 @@ fn duel_level(friendly: FriendlyFire, missing: &Missing, sets: bool) -> Result<L
 
 /// A module for the level, with nothing placed: what the Force needs to
 /// price its powers (every row `cost` points).
-pub(super) fn duel_module(cost: u16) -> Result<crate::module::ModuleData, String> {
+pub fn duel_module(cost: u16) -> Result<crate::module::ModuleData, String> {
     let ground = crate::determinism::proving_ground();
     let data = ground.module().ok_or("the proving ground has no module")?;
     Ok(crate::module::ModuleData {
@@ -327,7 +327,7 @@ fn blaster(row: u16) -> Weapon {
 
 /// A creature as the module places it: `setup`'s fighter of `faction` with
 /// `tag`, a beast (`beast`) fighting with its own strike.
-pub(super) fn creature_object(
+pub fn creature_object(
     setup: &Setup,
     faction: u8,
     tag: &str,
@@ -366,14 +366,14 @@ pub(super) fn creature_object(
 
 /// A seat's fighter before the world is made.
 #[derive(Clone)]
-pub(super) struct Setup {
-    pub(super) origin: [f32; 3],
-    pub(super) yaw: f32,
-    pub(super) sheet: Sheet,
+pub struct Setup {
+    pub origin: [f32; 3],
+    pub yaw: f32,
+    pub sheet: Sheet,
 }
 
 /// A fighter of `kind` from `key=value`s.
-pub(super) fn setup(seat: u8, kind: &str, a: &[String]) -> Result<Setup, String> {
+pub fn setup(seat: u8, kind: &str, a: &[String]) -> Result<Setup, String> {
     let mut sheet = Sheet::commoner();
     sheet.faction = crate::combat::sheet::factions::PLAYER;
     sheet.weapons = match kind {
@@ -809,6 +809,7 @@ impl Duel {
                     mod_components: Vec::new(),
                     authority_components: Vec::new(),
                     awaited: Vec::new(),
+                    crafts: Vec::new(),
                 });
                 start.stash = crate::snapshot::Stash::new(left);
             }
@@ -927,8 +928,7 @@ impl Duel {
                 .unwrap_or(Style::Medium)
         };
         let stage_plugins = level.stage_plugins();
-        let (attacker_open, defender_open, distance) = stage_plugins
-            .iter()
+        let (attacker_open, defender_open, distance) = sim_world::combat_stages(&stage_plugins)
             .find_map(|plugin| {
                 plugin.lock_opening(
                     kind.0,
@@ -1610,6 +1610,7 @@ fn drive(
                                 id: 0,
                                 at: now,
                                 third: 0,
+                                subtype: Default::default(),
                             };
                             effects::add(fighter, held, now);
                             effects::settle(fighter, now);

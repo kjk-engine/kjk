@@ -189,6 +189,7 @@ fn make_thing(id: u32, sheet: Sheet, lasting: Vec<Lasting>) -> Thing {
             struck: None,
             downed: false,
             debilitated: false,
+            lying: false,
             grappled: false,
             fp: i32::from(sheet.force_points()) * 100,
             feats: sheet.feats,
@@ -246,6 +247,8 @@ fn run_cast_global(
         embattled: &[],
         chosen: &[],
         travels: &[],
+        trips: &[],
+        universe: &Default::default(),
         pazaak: &[],
         watches: &[],
         looting: 0,
@@ -257,6 +260,7 @@ fn run_cast_global(
         floor: &floor,
         spot: &spot,
         walks: &walks,
+        asks: &|_, _| None,
         minigame: None,
         held: false,
         combat_ai_replaced: false,
@@ -264,6 +268,7 @@ fn run_cast_global(
         has_nav_links: false,
         cell_id: sim::CellId::ROOT,
         party_view: None,
+        vehicles: &sim::script::vehicles::NoVehicles,
     };
     let mut state = State::default();
     let mut report = Report::default();
@@ -1071,6 +1076,7 @@ fn f6_force_resistance_k1_and_tsl_table() {
         id: u32::from(spell),
         at: 0,
         third: 0,
+        subtype: Default::default(),
     };
 
     for tsl in [false, true] {

@@ -178,6 +178,53 @@ fn wasm_sections_are_read_or_refused() {
     }
 }
 
+/// A mod whose module lists `kjk_on_event` and `kjk_service_call`, and nothing says what the two
+/// are for.
+const UNUSED_HOOKS: &str = "[capabilities]\nwasm = true\n[wasm]\nmodule = \"bleed.wasm\"\n[wasm.hooks]\nkjk_on_event = 0\nkjk_service_call = 0\n";
+
+/// What the author of [`UNUSED_HOOKS`] is told.
+const UNUSED: [&str; 2] = [
+    "mod.toml lists the hook function `kjk_on_event`, but `[events.subscribe]` names no event for it",
+    "mod.toml lists the hook function `kjk_service_call`, but `[[provides]]` names no interface for it",
+];
+
+/// A mod with a hook function that is never called still loads, as it did before kjk had events.
+/// (proposed 2026-12-31, awaiting approval)
+#[test]
+fn a_mod_with_unused_hooks_loads() {
+    approved_tests::init_stage_plugins();
+    let read = |body: &str| ModManifest::from_toml(&format!("{HEAD}{body}"));
+    let unused = read(UNUSED_HOOKS).expect("a mod with unused hooks loads");
+    assert_eq!(unused.unused_hooks(), UNUSED);
+    let hears = format!("[events.subscribe]\nmodule_enter = true\n{UNUSED_HOOKS}");
+    let hears = read(&hears).expect("a mod that hears an event");
+    assert_eq!(hears.unused_hooks(), UNUSED[1..]);
+    let answers = format!("[[provides]]\ninterface = \"probe.bleed@1\"\n{UNUSED_HOOKS}");
+    let answers = read(&answers).expect("a mod that answers other mods");
+    assert_eq!(answers.unused_hooks(), UNUSED[..1]);
+}
+
+/// `kjk mod check` warns the author of a mod with unused hook functions. (proposed 2026-12-31,
+/// awaiting approval)
+#[cfg(feature = "rig")]
+#[test]
+fn a_check_warns_of_unused_hooks() {
+    approved_tests::init_stage_plugins();
+    let manifest = ModManifest::from_toml(&format!("{HEAD}{UNUSED_HOOKS}"));
+    let manifest = manifest.expect("a mod with unused hooks loads");
+    // The module and its crate are not there, so the check only reads the manifest.
+    let nowhere = std::env::temp_dir().join("kjk-no-such-mod");
+    let mut warnings = Vec::new();
+    let hooks = kjk::cli_mod_wasm::mods_checked(
+        &[(&manifest, nowhere.as_path())],
+        &RuleBook::defaults(),
+        &kjk::cli_mod_wasm::never,
+        &mut warnings,
+    );
+    assert_eq!(hooks, Ok(Vec::new()));
+    assert_eq!(warnings, UNUSED.map(|text| format!("sith-bleed: {text}")));
+}
+
 /// A level's mods with no hooks and the profile digest `0`.
 struct Profiled([u8; 32]);
 

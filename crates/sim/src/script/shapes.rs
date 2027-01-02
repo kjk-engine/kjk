@@ -1,6 +1,7 @@
 //! `GetFirstObjectInShape` and `GetNextObjectInShape` as KOTOR and KOTOR 2
 //! answer them. A cast in Classic combat finds its targets here
-//! (`CastDelivery::Script`).
+//! (`CastDelivery::Script`), and so does a search that goes on from
+//! `GetFirstObjectInArea` (`Engine::shape_from_area`).
 //!
 //! Both games walk the area's objects in the order of their X coordinate and
 //! return each one that has the asked type and stands in the shape. They
@@ -8,14 +9,11 @@
 //! ignore the routine's line of sight argument. They leave out neither the
 //! caster nor the dead, because the scripts do that themselves.
 
+use std::cmp::Ordering;
+
 use super::{Library, Thing};
 use crate::math::{self, DetFloat as _, Vec3};
 use script_ncs::vm::ObjectId;
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::probes;
 
 /// The shapes a script may name (`SHAPE_*`). Both games take any other
 /// number for a sphere.
@@ -30,8 +28,24 @@ enum Kind {
     Sphere,
 }
 
+/// The order of an area's objects in both games: by X coordinate, then by id.
+pub(super) fn x_order(a: &Thing, b: &Thing) -> Ordering {
+    by_x((a.position[0], a.id), (b.position[0], b.id))
+}
+
+fn by_x(a: (f32, ObjectId), b: (f32, ObjectId)) -> Ordering {
+    a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
+}
+
+/// The `things` in that order (`GetFirstObjectInArea`).
+pub(super) fn along_x<'t>(things: impl Iterator<Item = &'t Thing>) -> Vec<ObjectId> {
+    let mut found: Vec<&Thing> = things.collect();
+    found.sort_by(|a, b| x_order(a, b));
+    found.into_iter().map(|thing| thing.id).collect()
+}
+
 /// What a script asks for: a shape of `size` metres at the place `at`.
-pub(super) struct Shape<'a> {
+pub struct Shape<'a> {
     kind: Kind,
     size: f32,
     at: Vec3,
@@ -56,7 +70,7 @@ fn squared(v: Vec3) -> f32 {
 impl<'a> Shape<'a> {
     /// The shape number `shape`. A line and `SHAPE_SPELLCONE` start at the
     /// `caller`, and `SHAPE_CONE` starts at the `given` origin.
-    pub(super) fn new(
+    pub fn new(
         library: &Library,
         shape: i32,
         size: f32,
@@ -103,7 +117,7 @@ impl<'a> Shape<'a> {
     }
 
     /// Whether the shape holds a thing that stands at `p`.
-    fn holds(&self, p: Vec3) -> bool {
+    pub fn holds(&self, p: Vec3) -> bool {
         let (least, most) = self.span();
         if p[0] < least || p[0] > most {
             return false;
@@ -144,13 +158,13 @@ impl<'a> Shape<'a> {
     }
 
     /// `of`, for things given as their places and ids.
-    fn sorted(&self, things: impl IntoIterator<Item = (Vec3, ObjectId)>) -> Vec<ObjectId> {
+    pub fn sorted(&self, things: impl IntoIterator<Item = (Vec3, ObjectId)>) -> Vec<ObjectId> {
         let mut found: Vec<(f32, ObjectId)> = things
             .into_iter()
             .filter(|(at, _)| self.holds(*at))
             .map(|(at, id)| (at[0], id))
             .collect();
-        found.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        found.sort_by(|a, b| by_x(*a, *b));
         found.into_iter().map(|(_, id)| id).collect()
     }
 }

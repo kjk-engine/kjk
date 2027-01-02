@@ -59,6 +59,13 @@ pub enum CombatExchangeKind {
 }
 
 impl CombatExchangeKind {
+    /// Whether an exchange's `swing_row` is the `animations.2da` row of the
+    /// attacker's clip. A power, a grenade and an item keep a `spells.2da`
+    /// row there.
+    pub fn swings_a_clip(self) -> bool {
+        !matches!(self, Self::ForceCast | Self::GrenadeThrow | Self::ItemUse)
+    }
+
     const ALL: [CombatExchangeKind; 16] = [
         Self::MeleeStrike,
         Self::SaberClash,
@@ -373,17 +380,12 @@ pub fn classify_exchange_kind(
         && let Some((name, _)) = table.rows.iter().find(|&(_, &row)| row == c.swing_row)
     {
         let lower = name.as_str();
-        if lower.starts_with('f') && lower.ends_with("a1") {
-            return CombatExchangeKind::CriticalStrike;
-        }
-        if lower.starts_with('f') && lower.ends_with("a2") {
-            return CombatExchangeKind::Flurry;
-        }
-        if lower.starts_with('f') && lower.ends_with("a3") {
-            return CombatExchangeKind::PowerAttack;
-        }
-        if lower.starts_with('f') && lower.ends_with("a4") {
-            return CombatExchangeKind::ForceLeap;
+        match rounds::feat_attack_of(lower) {
+            Some(1) => return CombatExchangeKind::CriticalStrike,
+            Some(2) => return CombatExchangeKind::Flurry,
+            Some(3) => return CombatExchangeKind::PowerAttack,
+            Some(_) => return CombatExchangeKind::ForceLeap,
+            None => {}
         }
         if lower.starts_with("castout") {
             return CombatExchangeKind::ForceCast;
@@ -611,5 +613,5 @@ pub fn walks_or_runs_motion(ps: &MotionState) -> bool {
 pub fn creature_model(object: Option<&crate::object::Object>) -> bool {
     object
         .and_then(|o| o.facts.as_deref())
-        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
+        .is_some_and(|facts| facts.has_creature_model())
 }

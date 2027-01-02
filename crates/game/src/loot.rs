@@ -31,6 +31,7 @@ use ui::vm::{LootRow, LootView};
 use crate::net_join::Joined;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
 use crate::ui_view::{Ui, UiIntents};
+use crate::vehicle_use::VehicleUse;
 
 /// The player's actions waiting to go to the host.
 #[derive(Resource, Default)]
@@ -214,6 +215,7 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
         GameAction::SubScreen(page) => Action::SubScreen(page),
         GameAction::ReturnToShip => Action::ReturnToShip,
         GameAction::Travel(planet) => Action::Travel(planet),
+        GameAction::TravelTo(site) => Action::TravelTo(sim::InternId::of(&site)),
         GameAction::Break => Action::Break,
         GameAction::Resume => Action::Resume,
         GameAction::Pazaak(played) => Action::Pazaak(crate::pazaak_view::move_of(played)?),
@@ -222,8 +224,41 @@ pub(crate) fn action(game: GameAction) -> Option<Action> {
             who,
             edit: bar_edit_of(edit)?,
         },
-        // Resolved against `ActiveModInputs` in `send` (requires profile context).
-        GameAction::ModInput { .. } => return None,
+        GameAction::Screen(act) => crate::mod_screens::used(act),
+        GameAction::Vehicle(act) => vehicle_order(act),
+        // `send` resolves it with `ActiveModInputs`, or gives it to the view mods.
+        GameAction::ModInput { .. } | GameAction::ViewEvent { .. } => return None,
+    })
+}
+
+/// The sim's order for one from the screen for a vehicle.
+fn vehicle_order(act: ui::intent::VehicleAct) -> Action {
+    use sim::action::{CraftOrder, WingOrder};
+    use ui::intent::{SquadOrder, VehicleAct};
+    Action::OrderCraft(match act {
+        VehicleAct::Squad { ship, order } => {
+            let order = match order {
+                SquadOrder::Attack => WingOrder::Attack,
+                SquadOrder::Free => WingOrder::Free,
+                SquadOrder::Follow => WingOrder::Follow,
+                SquadOrder::Hold => WingOrder::Hold,
+            };
+            match ship {
+                Some(ship) => CraftOrder::Ship {
+                    ship: sim::SimId(ship),
+                    order,
+                },
+                None => return Action::OrderWing(order),
+            }
+        }
+        VehicleAct::Crew { who, seat } => CraftOrder::Crew {
+            who: sim::SimId(who),
+            seat: seat.map(sim::InternId),
+        },
+        VehicleAct::Part { place, part } => CraftOrder::Part {
+            hardpoint: sim::InternId(place),
+            part: part.map(sim::InternId),
+        },
     })
 }
 
@@ -276,13 +311,19 @@ pub fn resolve_mod_input_actions(
 
 /// The screens' game intents, to the host; a take is pending until seen.
 fn send(
-    presented: Option<Res<PresentedSnapshot>>,
-    mod_inputs: Option<Res<crate::settings::ActiveModInputs>>,
+    (presented, mod_inputs): (
+        Option<Res<PresentedSnapshot>>,
+        Option<Res<crate::settings::ActiveModInputs>>,
+    ),
     mut intents: ResMut<UiIntents>,
     mut outgoing: ResMut<Outgoing>,
     mut pending: ResMut<Pending>,
     (mut closing, mut leaving): (ResMut<Closing>, ResMut<crate::merchant::Leaving>),
     mut given: ResMut<Given>,
+    (mut mod_screens, mut hud_events): (
+        ResMut<crate::mod_screens::ModScreens>,
+        ResMut<crate::view_mods::HudEvents>,
+    ),
 ) {
     let paused = presented
         .as_ref()
@@ -301,6 +342,16 @@ fn send(
         }),
     };
     intents.0.retain(|intent| match intent {
+        // A screen that belongs to the input opens instead (`open_input`).
+        Intent::Game(GameAction::ModInput { mod_id, input_id })
+            if mod_screens.open_with(mod_id, input_id) =>
+        {
+            false
+        }
+        Intent::Game(GameAction::ViewEvent { input_id, arg }) => {
+            hud_events.push_view(ui::bus::UiEventKind::Click, input_id.clone(), *arg);
+            false
+        }
         Intent::Game(GameAction::ModInput { mod_id, input_id }) => {
             if let Some(inputs) = mod_inputs.as_deref() {
                 outgoing.0.extend(resolve_mod_input_actions(
@@ -348,9 +399,10 @@ fn show(
     (swap, joined): (Option<Res<SceneSwap>>, Option<Res<Joined>>),
     mut ui: ResMut<Ui>,
     (mut pending, mut closing, mut given): (ResMut<Pending>, ResMut<Closing>, ResMut<Given>),
-    (mut told, console_log): (
+    (mut told, console_log, used): (
         ResMut<Told>,
         Option<ResMut<crate::console_view::ConsoleLog>>,
+        Option<ResMut<VehicleUse>>,
     ),
     mut facts: ResMut<console::DumpFacts>,
 ) {
@@ -364,14 +416,17 @@ fn show(
         ui.vm.session.error = Some(refused.clone());
         ui.stack.open("message", &ui.vm);
     }
+    if let Some(mut used) = used.filter(|_| !told.0.is_empty()) {
+        let sits = used.seated.is_some();
+        used.says.hear(&told.0, sits);
+    }
     ui.vm.feedback.append(&mut told.0);
     let (Some(presented), Some(own), Some(swap)) = (presented, own, swap) else {
         return;
     };
-    let Some(module) = swap.level.module() else {
-        return;
-    };
-    if let Some(assets) = ui.assets.as_mut() {
+    // Open space and the rooms of ships have no module. The items and the
+    // credits of a player who is there are shown all the same.
+    if let (Some(assets), Some(module)) = (ui.assets.as_mut(), swap.level.module()) {
         assets.enter_module(&module.name);
         if let Some(joined) = joined {
             assets.expect_modules(&joined.cells.next_modules());
@@ -423,7 +478,7 @@ fn show(
                 })),
                 "party": snapshot
                     .goods
-                    .carried(sim::inventory::PARTY)
+                    .carried(snapshot.goods.pack_of(me_id.unwrap_or(0)))
                     .map(|(_, item)| item.template.clone())
                     .collect::<Vec<_>>(),
                 "worn": me_id.map(worn_by),
@@ -439,7 +494,7 @@ fn show(
                         "worn": worn_by(entity.id.0),
                     }))
                     .collect::<Vec<_>>(),
-                "gold": snapshot.goods.gold,
+                "gold": snapshot.goods.credits(own.0),
                 "feedback": ui.vm.feedback.iter().rev().take(5).collect::<Vec<_>>(),
             }),
         );
@@ -495,7 +550,7 @@ fn show(
     // its plot ones); one given waits until the party no longer has it.
     let carried: Vec<_> = snapshot
         .goods
-        .carried(sim::inventory::PARTY)
+        .carried(snapshot.goods.pack_of(me_id.unwrap_or(0)))
         .filter(|(_, item)| !item.plot)
         .collect();
     given.0.retain(|asked| asked.waiting(&carried));
@@ -647,6 +702,64 @@ pub(crate) fn park_pointer(
     }
 }
 
+/// What a dump tells about the items of the first player, who is in the area
+/// `level` at the moment `snapshot`.
+#[cfg(feature = "probes")]
+pub fn dumped(level: sim::Level, snapshot: sim::Snapshot) -> Result<serde_json::Value, String> {
+    use bevy::ecs::system::RunSystemOnce;
+    let presented = sim::Presented::shared(std::sync::Arc::new(snapshot));
+    let mut world = World::new();
+    world.insert_resource(PresentedSnapshot(presented, Vec::new()));
+    world.insert_resource(OwnSeat(sim::Seat(0)));
+    world.insert_resource(Ui::new(
+        ui::screen::Stack::new(ui::screens::open),
+        None,
+        ui::vm::ViewModel::default(),
+        true,
+    ));
+    world.insert_resource(SceneSwap {
+        generation: 1,
+        session_generation: 1,
+        cell_rev: 0,
+        body: None,
+        level,
+        scene: true,
+        resolver: None,
+        step: None,
+    });
+    world.init_resource::<Told>();
+    world.init_resource::<Pending>();
+    world.init_resource::<Given>();
+    world.init_resource::<Closing>();
+    world.init_resource::<console::DumpFacts>();
+    (world.run_system_once(show)).map_err(|why| why.to_string())?;
+    let mut facts = world.resource_mut::<console::DumpFacts>();
+    (facts.0.remove("loot")).ok_or_else(|| "the dump says nothing about items".to_string())
+}
+
+/// What the display of a vehicle says after the host told the player `notice`. `used` is what the
+/// player does with vehicles, and it comes back with the words.
+#[cfg(feature = "probes")]
+pub(crate) fn told_in(used: VehicleUse, notice: &Notice) -> Result<VehicleUse, String> {
+    use bevy::ecs::system::RunSystemOnce;
+    let mut world = World::new();
+    world.insert_resource(Ui::new(
+        ui::screen::Stack::new(ui::screens::open),
+        None,
+        ui::vm::ViewModel::default(),
+        true,
+    ));
+    world.insert_resource(used);
+    world.insert_resource(Told(vec![words(notice, None)]));
+    world.init_resource::<Pending>();
+    world.init_resource::<Given>();
+    world.init_resource::<Closing>();
+    world.init_resource::<console::DumpFacts>();
+    (world.run_system_once(show)).map_err(|why| why.to_string())?;
+    let used = world.remove_resource::<VehicleUse>();
+    used.ok_or_else(|| "the display is gone".to_string())
+}
+
 /// Finding 5 of the real-time regression review. The container screen moves
 /// the pointer only in the Classic mode.
 ///
@@ -718,6 +831,36 @@ fn stacks<'a>(
         }
     }
     stacks
+}
+
+/// The items that somebody has now and did not have before, each with its name and how many there
+/// are. Both lists have the template of each item and how many of it there are.
+pub fn new_items(ui: &mut Ui, before: &[(String, u32)], now: &[(String, u32)]) -> Vec<String> {
+    let mut found: Vec<(&str, u32)> = Vec::new();
+    for (template, count) in now {
+        match found.iter_mut().find(|(own, _)| own == template) {
+            Some((_, all)) => *all += count,
+            None => found.push((template, *count)),
+        }
+    }
+    for (template, count) in before {
+        if let Some((_, all)) = found.iter_mut().find(|(own, _)| own == template) {
+            *all = all.saturating_sub(*count);
+        }
+    }
+    let found = found.into_iter().filter(|(_, count)| *count > 0);
+    let named = found.map(|(template, count)| {
+        let look = (ui.assets.as_mut()).and_then(|assets| assets.item(template));
+        let name = look.map_or_else(
+            || template.to_string(),
+            |look| fmt_odyssey::code_page(&look.name).to_string(),
+        );
+        match count {
+            1 => name,
+            _ => format!("{count} x {name}"),
+        }
+    });
+    named.collect()
 }
 
 /// "Experience Points Gained: ", "… Lost: ".
@@ -884,6 +1027,28 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
         }
         Notice::CannotRevive => "That one cannot be revived now.".into(),
         Notice::CannotUse => "That cannot be used now.".into(),
+        Notice::CannotTravel(why) => cannot_travel(*why).into(),
+        Notice::NotAMember => {
+            "Only members of a certain faction with a high enough rank can do that.".into()
+        }
+        Notice::PortShut => {
+            "This port is shut. It opens only while the story of the game is at this station.".into()
+        }
+        Notice::PortLocked => "This port is shut, so nobody can get through it.".into(),
+        Notice::StaysAboard => {
+            "Nobody can leave the ship while it is landing or taking off.".into()
+        }
+        Notice::NoWorkshop => {
+            "The parts of a vehicle can only be changed at a workshop. It has to be docked at a station with a workshop, or stand beside a workshop on the ground."
+                .into()
+        }
+        Notice::CannotWait => "You cannot skip time now.".into(),
+        Notice::WantsToWait { by, seconds } => format!(
+            "Player {} wants to move the clock forward by {} minutes. Enter \"skiptime {}\" in the console to agree.",
+            by.0 + 1,
+            seconds.div_ceil(60),
+            seconds.div_ceil(60),
+        ),
         Notice::CannotUpgrade => "That upgrade does not fit there.".into(),
         // Screens open and sounds play; they are not words
         // (`script_screens`, `ambience`).
@@ -902,7 +1067,7 @@ pub fn words(notice: &Notice, ui: Option<&mut Ui>) -> String {
 /// reads it. The simulation sends no notice for an order carried out
 /// (`Outcome::Done`): the console has already printed what the command
 /// does.
-const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 6] = {
+const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 9] = {
     use sim::cheats::Outcome;
     [
         (Outcome::Off, "Cheats are disabled in this game."),
@@ -919,6 +1084,18 @@ const CHEAT_WORDS: [(sim::cheats::Outcome, &str); 6] = {
         (
             Outcome::ArenaOnly,
             "Only available on Debug Mode and combat test maps.",
+        ),
+        (
+            Outcome::NoRoom,
+            "There is no room for the vehicle here. Go to a more open place.",
+        ),
+        (
+            Outcome::WrongPlace,
+            "That vehicle cannot move here. Ships fly only in space, and ground vehicles need ground.",
+        ),
+        (
+            Outcome::WrongVehicle,
+            "Sit in the vehicle that these parts are for, and try again.",
         ),
     ]
 };
@@ -1019,4 +1196,27 @@ fn level_refused(why: sim::levels::Refusal, ui: Option<&mut Ui>) -> String {
         }
     };
     format!("{LEVEL_REFUSED} {reason}")
+}
+
+/// Why a ship cannot fly to another place of the star systems.
+fn cannot_travel(why: sim::travel::Refusal) -> &'static str {
+    use sim::travel::Refusal;
+    match why {
+        Refusal::NoSuchPlace => "The ship cannot fly there, or it is there already.",
+        Refusal::TooClose(_) => {
+            "The ship is too close to a planet, a moon, a star or a station. Fly farther away first."
+        }
+        Refusal::TooFar(_) => {
+            "The ship is too far away to land there. Fly to the planet or to the station first."
+        }
+        Refusal::NoWay => "No way leads there from here.",
+        Refusal::NoDrive => "The ship has no hyperdrive that works.",
+        Refusal::NotNow => "The ship cannot leave now.",
+        Refusal::NoRoom => {
+            "The ship cannot land, because the area has no free place for it. It waits for one. The pilot can stop the landing."
+        }
+        Refusal::NoArea => {
+            "The ship cannot land, because the area cannot be loaded. The pilot has to stop the landing."
+        }
+    }
 }

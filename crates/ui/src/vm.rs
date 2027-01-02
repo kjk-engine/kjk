@@ -206,6 +206,7 @@ pub struct CharacterView {
     /// be worn and whether this member may use it. The list is shared with
     /// the game, which keeps it from frame to frame, so a view made each
     /// frame does not copy the items.
+    #[serde(with = "arc_slice")]
     pub owned: Arc<[Owned]>,
     /// What it wears, by `INVENTORY_SLOT_*`.
     pub worn: Vec<(u8, Owned)>,
@@ -740,6 +741,7 @@ pub struct UpgradePart {
 pub struct UpgradeChoice {
     pub id: u32,
     /// Shared by every slot that lists the upgrade.
+    #[serde(with = "arc_value")]
     pub part: Arc<UpgradePart>,
     pub fits: bool,
 }
@@ -1270,14 +1272,26 @@ pub struct LostView {
     pub host: bool,
 }
 
+/// A site of the star systems of mods on the galaxy map: the id of its record,
+/// and where the middle of its button is on the map, from the left and from the
+/// top (0 to 1).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MapSite {
+    pub id: String,
+    pub at: [f32; 2],
+}
+
 /// A planet the galaxy map shows (a `planetary.2da` row the scripts made
 /// available): its button's tag (`guitag`), name, description and model,
 /// the picture its button shows (`icon`), and whether the party may travel
-/// there.
+/// there. A `site` that a mod added is shown the same way. It has no row, and the
+/// layout has no button for it, so the map makes one with this tag.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PlanetView {
     pub row: u8,
+    pub site: Option<MapSite>,
     pub tag: String,
     pub name: Vec<u8>,
     pub description: Vec<u8>,
@@ -1300,6 +1314,113 @@ pub struct GalaxyView {
     pub buttons: Vec<String>,
     pub current: Option<u8>,
     pub host: bool,
+}
+
+/// The vehicle that the player's character sits in, as its screen shows it
+/// (`screens::vehicle`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleView {
+    pub name: Vec<u8>,
+    pub seats: Vec<VehicleSeatView>,
+    /// The companions whom this player can tell where to sit.
+    pub companions: Vec<VehicleCompanionView>,
+    /// The ships of the squad that this vehicle leads.
+    pub squad: Vec<SquadShipView>,
+    /// Whether this player can give orders to the squad. Everybody can who flies the vehicle or
+    /// can give it orders.
+    pub leads: bool,
+    pub places: Vec<PartPlaceView>,
+    pub credits: i32,
+    /// Whether the vehicle is at a workshop, which changes its parts.
+    pub workshop: bool,
+    /// Whether this player sits where one gives orders to the vehicle and so can change its
+    /// parts.
+    pub commands: bool,
+    /// What the reactor cannot do with the parts that the vehicle has. It is empty when there is
+    /// enough power.
+    pub power: Vec<u8>,
+}
+
+/// A seat of a vehicle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleSeatView {
+    pub id: u64,
+    pub name: Vec<u8>,
+    /// The name of who sits there. It is empty for a free seat.
+    pub taken_by: Vec<u8>,
+    /// Somebody of the vehicle's own crew works there while nobody else sits there.
+    pub crew: bool,
+    /// The seat is the pilot's. A companion never takes it.
+    pub pilot: bool,
+    pub locked: bool,
+}
+
+/// A companion on the screen for a vehicle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VehicleCompanionView {
+    /// Its body (`sim::SimId`).
+    pub id: u32,
+    pub name: Vec<u8>,
+    /// The seat of this vehicle that it sits in.
+    pub seat: Option<u64>,
+}
+
+/// A ship of the squad.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SquadShipView {
+    /// Its body (`sim::SimId`).
+    pub id: u32,
+    pub name: Vec<u8>,
+    /// What is left of its hull, in percent.
+    pub hull: u8,
+    /// How far away it is, in metres.
+    pub far_m: u32,
+    /// What it does now, such as "Follows you".
+    pub does: Vec<u8>,
+}
+
+/// A place for a part in a vehicle (a hardpoint).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PartPlaceView {
+    pub id: u64,
+    pub name: Vec<u8>,
+    /// The part that is there. It is empty when there is none.
+    pub part: Vec<u8>,
+    /// How much of the part is whole, in percent.
+    pub condition: u8,
+    /// What the workshop pays for the part that is there. `None` when there is no part, or
+    /// when the vehicle needs it.
+    pub worth: Option<i32>,
+    /// What the part that is there changes by chance, such as `top speed +6%`. It is empty for a
+    /// part that changes nothing by chance.
+    pub changes: Vec<u8>,
+    /// The other parts for this place.
+    pub choices: Vec<PartChoiceView>,
+}
+
+/// A part that a workshop can put into a place of a vehicle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PartChoiceView {
+    pub id: u64,
+    pub name: Vec<u8>,
+    /// What the workshop asks when it takes the old part in payment. Below zero, it is what the
+    /// workshop pays.
+    pub price: i32,
+    /// Why the vehicle cannot have the part, such as its mass. It is empty when it can.
+    pub refused: Vec<u8>,
+    /// How many numbers each part of this kind changes by chance.
+    pub rolls: usize,
+    /// Which numbers these can be and how far they go, such as `top speed 5% to 20%`.
+    pub chances: Vec<u8>,
+    /// What the reactor cannot do when the vehicle has this part. It is empty when there is
+    /// enough power.
+    pub power: Vec<u8>,
 }
 
 /// The co-op lobby as the lobby screen shows it, made by the game from the
@@ -1339,8 +1460,10 @@ pub struct LobbyView {
     pub hero: Option<LobbyHeroView>,
     /// Every recruited companion, in the party selection screen's order.
     pub companions: Vec<LobbyCompanionView>,
-    /// The three player slots, the host's first.
-    pub slots: [Option<LobbySlotView>; 3],
+    /// Every guest plays a character of their own, so nobody chooses a companion to play.
+    pub own_characters: bool,
+    /// A slot for each player that there can be, the host's first.
+    pub slots: Vec<Option<LobbySlotView>>,
     /// Where friends join ("192.168.1.20:7777"), shown to the host.
     pub address: String,
     /// Optional STUN join code ("K4P-9TX"), shown to the host beside `address`.
@@ -2017,6 +2140,7 @@ pub struct ViewModel {
     pub store: Option<StoreView>,
     /// The items the upgrade bench lists, shared with the game as
     /// `CharacterView::owned` is. The game fills them while a bench is open.
+    #[serde(with = "arc_slice")]
     pub upgrades: Arc<[UpgradeItem]>,
     /// TSL's workbench a script opened, while it is open.
     pub workbench: Option<WorkbenchView>,
@@ -2097,6 +2221,10 @@ pub struct ViewModel {
     pub calls: CallsView,
     /// The galaxy map a script showed (`screens::galaxy_map`).
     pub galaxy: Option<GalaxyView>,
+    /// The vehicle that the player's character sits in, while its screen is open
+    /// (`screens::vehicle`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vehicle: Option<VehicleView>,
     /// The party table the host last told this player
     /// (`screens::party`).
     pub party_selection: Option<PartySelectionView>,
@@ -2114,6 +2242,12 @@ pub struct ViewModel {
     /// Declarative UI data bus (`core.*` and `mod:<mod_id>:<key>`).
     #[serde(default, skip_serializing_if = "crate::bus::UiDataBus::is_empty")]
     pub bus: crate::bus::UiDataBus,
+    /// The screen of a mod that is open or opens next (`screens::mod_screen`).
+    #[serde(skip)]
+    pub mod_screen: Option<crate::screens::mod_screen::ModScreenView>,
+    /// The tables that screens of mods show.
+    #[serde(skip)]
+    pub tables: crate::tables::Tables,
     /// The combat modes and mod settings the Combat Mode options page
     /// offers (`screens::combat_options`).
     #[serde(default, skip_serializing_if = "CombatOptionsView::is_empty")]
@@ -2312,5 +2446,45 @@ mod games {
         (Vec::<String>::deserialize(from)?.iter())
             .map(|key| game(key))
             .collect()
+    }
+}
+
+/// Serializes an `Arc<T>` by value so `serde` needs no `rc` feature.
+mod arc_value {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        value: &Arc<T>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        value.as_ref().serialize(to)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<T>, D::Error> {
+        T::deserialize(from).map(Arc::new)
+    }
+}
+
+/// Serializes an `Arc<[T]>` as a sequence so `serde` needs no `rc` feature.
+mod arc_slice {
+    use std::sync::Arc;
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        values: &Arc<[T]>,
+        to: S,
+    ) -> Result<S::Ok, S::Error> {
+        values.as_ref().serialize(to)
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        from: D,
+    ) -> Result<Arc<[T]>, D::Error> {
+        Vec::<T>::deserialize(from).map(Arc::from)
     }
 }

@@ -970,7 +970,7 @@ pub(crate) mod game {
     use ui::screen::Stack;
     use ui::vm::ViewModel;
 
-    use super::super::mod_manager_m1::game_profiles::discovery;
+    use super::super::mod_manager_m1::game_profiles::{discovery, empty_chitin_key};
     use super::*;
 
     /// A profile of KOTOR II with the mod folders `mods` in `root`.
@@ -1196,6 +1196,7 @@ pub(crate) mod game {
     impl Drop for Played {
         fn drop(&mut self) {
             installs::play_profiles(Vec::new());
+            installs::keep_beside(Vec::new());
         }
     }
 
@@ -1312,18 +1313,121 @@ pub(crate) mod game {
         }
     }
 
-    /// A `spells.2da` with the power `shared`, whose impact script is
-    /// `script`.
-    fn spells(script: &str) -> Vec<u8> {
-        let texts = |texts: [&str; 3]| texts.map(|text| text.as_bytes().to_vec()).to_vec();
+    /// A table with `columns` and `rows`.
+    fn table<const N: usize>(columns: [&str; N], rows: &[[&str; N]]) -> Vec<u8> {
+        let texts = |texts: &[&str; N]| texts.map(|text| text.as_bytes().to_vec()).to_vec();
         TwoDa {
-            columns: texts(["label", "impactscript", "forcepoints"]),
-            row_labels: vec![b"0".to_vec()],
-            cells: vec![texts(["shared", script, "1"])],
+            columns: texts(&columns),
+            row_labels: (0..rows.len())
+                .map(|row| row.to_string().into_bytes())
+                .collect(),
+            cells: rows.iter().map(texts).collect(),
             column_separator: b'\t',
             row_separator: b'\t',
         }
         .write()
+    }
+
+    /// A `spells.2da` with the power `shared`, whose impact script is
+    /// `script`.
+    fn spells(script: &str) -> Vec<u8> {
+        table(
+            ["label", "impactscript", "forcepoints"],
+            &[["shared", script, "1"]],
+        )
+    }
+
+    /// A `feat.2da` with KOTOR's own rows, and with the feat `lent` after
+    /// them when there is one.
+    fn feats(lent: Option<&str>) -> Vec<u8> {
+        let own: Vec<String> = (0..rules::rows::Table::Feats.kotor1_rows())
+            .map(|row| format!("OWN_{row}"))
+            .collect();
+        let rows: Vec<[&str; 4]> = (own.iter().map(String::as_str))
+            .chain(lent)
+            .map(|label| [label, "5", "ip_feat", "0"])
+            .collect();
+        table(["label", "name", "icon", "one_list"], &rows)
+    }
+
+    /// KOTOR 2 lends feats to KOTOR, and a co-op host compares them. Only the
+    /// Workshop items that KOTOR 2's profile has on change them. A player who
+    /// turned an item off is then the same as a player without the item.
+    #[test]
+    fn only_the_items_that_are_on_change_what_kotor_2_lends() {
+        approved_tests::init_stage_plugins();
+        let _played = Played::take();
+        let temp = Temp::new("lent-items");
+        let mut kotor = discovery(&temp).installs;
+        kotor.retain(|install| install.game == Game::Kotor1);
+        write_files(
+            &kotor[0].root,
+            &[
+                ("Override/feat.2da", &feats(None)),
+                (
+                    "Override/classes.2da",
+                    &table(["label", "featstable"], &[["Soldier", "one"]]),
+                ),
+                (
+                    "Override/skills.2da",
+                    &table(["label", "one_class"], &[["Repair", "1"]]),
+                ),
+            ],
+        );
+        let computer = |name: &str, items: &[u64]| {
+            let steam = temp.0.join(name);
+            let game = steam_game(&steam, items, "ours");
+            let key = empty_chitin_key();
+            let own = feats(Some("FEAT_OF_KOTOR_2"));
+            write_files(
+                &game.root,
+                &[("chitin.key", &key), ("Override/feat.2da", &own)],
+            );
+            for item in items {
+                let folder = steam.join(format!("steamapps/workshop/content/208580/{item}"));
+                std::fs::remove_file(folder.join("dialog.tlk")).expect("removes the texts");
+                let lent = feats(Some(&format!("FEAT_OF_ITEM_{item}")));
+                write_files(&folder, &[("override/feat.2da", &lent)]);
+            }
+            vfs::Discovery {
+                installs: vec![kotor[0].clone(), game],
+                refusals: Vec::new(),
+            }
+        };
+        let lent = |discovery: &vfs::Discovery| {
+            let install = installs::open(discovery, Game::Kotor1).expect("opens KOTOR");
+            let resolver = install.resolver(None).expect("reads KOTOR");
+            resolver.lent_digest().expect("KOTOR 2 lends its feat")
+        };
+        let with_off = |off: &[u64]| {
+            let profile = arranged(&[], off);
+            let loaded = LoadedProfile::from_profile_here(profile, None, JediAcademy::On);
+            Arc::new(loaded.expect("loads the profile"))
+        };
+        let without = lent(&computer("without", &[]));
+        let subscribed = computer("subscribed", &ITEMS[..1]);
+        assert_ne!(
+            lent(&subscribed),
+            without,
+            "an item without a profile is on"
+        );
+        for (off, same) in [(&ITEMS[..1], true), (&ITEMS[1..2], false)] {
+            let profile = with_off(off);
+            // The run plays KOTOR 2's profile, or it plays another profile
+            // and KOTOR 2's own is active beside it.
+            for (run, beside) in [
+                (vec![profile.clone()], Vec::new()),
+                (Vec::new(), vec![profile]),
+            ] {
+                installs::play_profiles(run);
+                installs::keep_beside(beside);
+                assert_eq!(lent(&subscribed) == without, same, "off: {off:?}");
+                // A session of KOTOR leaves KOTOR 2's profile as it is.
+                installs::play_session(Some(Game::Kotor1), None);
+                let session = lent(&subscribed) == without;
+                assert_eq!(session, same, "off in a session: {off:?}");
+            }
+        }
     }
 
     /// `kjk mod check` reads the tables of the Workshop items that the
@@ -1335,10 +1439,7 @@ pub(crate) mod game {
         let temp = Temp::new("check-items");
         let steam = temp.0.join("steam");
         let game = steam_game(&steam, &ITEMS[..2], "ours");
-        let mut key = vec![0; 64];
-        key[..8].copy_from_slice(b"KEY V1  ");
-        key[16..24].copy_from_slice(&[64, 0, 0, 0, 64, 0, 0, 0]);
-        write_files(&game.root, &[("chitin.key", &key)]);
+        write_files(&game.root, &[("chitin.key", &empty_chitin_key())]);
         for (item, script) in [(11, "****"), (22, "k_gone")] {
             let folder = steam.join(format!("steamapps/workshop/content/208580/{item}"));
             std::fs::remove_file(folder.join("dialog.tlk")).expect("removes the texts");

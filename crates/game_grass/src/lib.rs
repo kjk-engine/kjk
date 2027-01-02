@@ -73,6 +73,10 @@
 //! bent up and out from its tuft's centre, passes on some of a light it is
 //! seen against, and each tuft's colour turns a little by a hash of its
 //! point.
+//!
+//! Near a doorway into another cell, the grass of the shown cell and that
+//! of the other cell leave out the points that the camera does not see
+//! there (`cut_at_doorways`, `game_render::doorway_view`).
 
 // `SHADERS` checks the grass's shader for the look-dev build's spare
 // slots while this crate compiles, and the shader is long.
@@ -94,14 +98,15 @@ use bevy::render::render_resource::{
     AsBindGroup, AsBindGroupError, BindGroupBuilder, BindGroupEntry, BindGroupLayout,
     BindGroupLayoutDescriptor, BindGroupLayoutEntry, BindingType, BlendComponent, BlendFactor,
     BlendOperation, BlendState, BufferBindingType, ColorWrites, CompareFunction, PipelineCache,
-    PreparedBindGroup,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, SpecializedMeshPipelineError,
-    UnpreparedBindingResource,
+    PreparedBindGroup, RenderPipelineDescriptor, ShaderStages, ShaderType,
+    SpecializedMeshPipelineError, UnpreparedBindingResource,
 };
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::shader::ShaderRef;
 use console::{AnimationTime, DumpDue, DumpFacts};
+use game_render::doorway_view::{Cuts, CutsItself, DoorwaysCut, DrawnWith};
+use game_render::material::NO_CUT;
 
 use bevy::mesh::{MeshVertexAttribute, VertexFormat};
 use kjk_game::display::Display;
@@ -187,6 +192,9 @@ pub const STRAND_MODE_STEM: u8 = 1;
 pub const STRAND_MODE_LEAF: u8 = 2;
 /// Hanging leaves that the cull (`flora_cull`) draws.
 const STRAND_MODE_LEAF_CULLED: u8 = 3;
+/// The patch is in a cell with a doorway in the picture, so it is cut at the
+/// openings of `GrassMaterial::doorway`.
+const CUT: u32 = 2048;
 /// How far the bounds stand out round the tufts, in quad sizes, at the
 /// least: a top edge 1.2 quads tall.
 const REACH_QUADS: f32 = 1.2;
@@ -340,6 +348,7 @@ fn stand_in(words: &[&str], entity: Entity, world: &mut World) {
                     clock: CLOCK,
                     probes: kjk_game::light_probes::AREA_PROBES,
                     lights: kjk_game::lights::AREA_LIGHTS,
+                    doorway: NO_CUT,
                     motion,
                     contact,
                     shaped: None,
@@ -397,7 +406,11 @@ impl Plugin for GrassPlugin {
             // Before the warm-up, which reads the patches' meshes.
             // It also runs when the lighting changes between Classic
             // and Enhanced, and does nothing in other frames.
-            (spawn, hanging_debug::sync_debug, hanging_strands::sync_strands)
+            (
+                spawn,
+                hanging_debug::sync_debug,
+                hanging_strands::sync_strands,
+            )
                 .after(scene::SceneSpawn)
                 .before(kjk_game::pipelines::WarmupStart),
         )
@@ -426,6 +439,14 @@ impl Plugin for GrassPlugin {
                 .after(game_render::weather::FlashLit)
                 // Its materials' change goes to the render world in the
                 // same frame as the area's own flash.
+                .before(bevy::asset::AssetEventSystems),
+        )
+        .add_systems(
+            PostUpdate,
+            cut_at_doorways
+                .in_set(kjk_game::crafts_around::CraftViews)
+                .run_if(resource_exists::<Cuts>)
+                .after(DoorwaysCut)
                 .before(bevy::asset::AssetEventSystems),
         );
     }
@@ -514,6 +535,10 @@ pub struct GrassMaterial {
     /// The area's lights (`material::AREA_LIGHTS`), which light the Ultra
     /// path's grass as they light a room's mesh with no lightmap.
     pub lights: Handle<ShaderBuffer>,
+    /// The openings that the grass is cut at near a doorway (`CUT`). It has
+    /// the number of the main material's binding, because
+    /// `odyssey_bindings.wesl` declares it for both.
+    pub doorway: Handle<ShaderBuffer>,
     /// A motion twin's (see the module docs): drawn in the prepass alone.
     pub motion: bool,
     /// Drawn on the Ultra path (`GrassContact`).
@@ -572,6 +597,10 @@ pub struct GrassBound {
     #[texture(15, visibility(fragment))]
     #[sampler(16, visibility(fragment))]
     cloud_shade: Handle<Image>,
+    /// The openings of `GrassMaterial::doorway`. Only the fragment stage
+    /// reads them.
+    #[storage(45, read_only, visibility(fragment))]
+    doorway: Handle<ShaderBuffer>,
 }
 
 /// The binding of the bounce light's probe volume (`grass.wesl`'s `ddgi`).
@@ -594,6 +623,7 @@ impl GrassMaterial {
             relief: self.relief.clone(),
             leaf_maps: self.leaf_maps.clone(),
             cloud_shade: kjk_game::cloud_shade::CLOUD_SHADE,
+            doorway: self.doorway.clone(),
         }
     }
 }
@@ -684,16 +714,18 @@ impl AsBindGroup for GrassMaterial {
     ) -> Vec<BindGroupLayoutEntry> {
         let mut entries = GrassBound::bind_group_layout_entries(device, force_no_bindless);
         if kjk_game::render_options::available() {
-            entries.extend([DDGI_BINDING, TRACED_BINDING].map(|binding| BindGroupLayoutEntry {
-                binding,
-                visibility: ShaderStages::FRAGMENT,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }));
+            entries.extend(
+                [DDGI_BINDING, TRACED_BINDING].map(|binding| BindGroupLayoutEntry {
+                    binding,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }),
+            );
         }
         entries
     }
@@ -909,6 +941,11 @@ impl Material for GrassMaterial {
                 }
             }
         }
+        // The module with the openings has them behind this switch.
+        descriptor.vertex.shader_defs.push("DOORWAY".into());
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("DOORWAY".into());
+        }
         descriptor.vertex.buffers = if shaped || strand == STRAND_MODE_LEAF_CULLED {
             // A shaped patch's plants come from the cull's lists, one entry
             // a plant (`flora_cull::DrawFloraLists`).
@@ -999,7 +1036,11 @@ impl Material for GrassMaterial {
             && let Some(Some(normal)) = fragment.targets.first_mut()
         {
             let marks = (fragment.shader_defs).contains(&"MOTION_VECTOR_PREPASS".into());
-            normal.write_mask = if marks { ColorWrites::ALPHA } else { ColorWrites::empty() };
+            normal.write_mask = if marks {
+                ColorWrites::ALPHA
+            } else {
+                ColorWrites::empty()
+            };
         }
         if let Some(depth) = descriptor.depth_stencil.as_mut() {
             depth.depth_write_enabled = Some(if prepass {
@@ -1389,6 +1430,12 @@ fn spawn(
         let Some(root) = entry.root else {
             continue;
         };
+        // A hidden cell comes into the world in parts over many frames. Its
+        // root has an id from the first part on, and may be there only
+        // later (`game_render::parted_spawn`).
+        if matches!(entry.state, scene::CellRenderState::PendingSpawn { .. }) {
+            continue;
+        }
         if spawned_cells.get(&cell) == Some(&(root, enhanced)) {
             continue;
         }
@@ -1473,10 +1520,9 @@ fn spawn(
             } else {
                 Visibility::Hidden
             };
-            let ground_name = patch
-                .ground_lightmap
-                .as_ref()
-                .filter(|name| patch.lightmap.is_none() && loaded.textures.contains_key(name.as_str()));
+            let ground_name = patch.ground_lightmap.as_ref().filter(|name| {
+                patch.lightmap.is_none() && loaded.textures.contains_key(name.as_str())
+            });
             let lightmap = patch.lightmap.as_ref().or(ground_name).and_then(|name| {
                 let texture = loaded.textures.get(name)?;
                 Some(
@@ -1501,7 +1547,9 @@ fn spawn(
                 patch
                     .tufts
                     .iter()
-                    .map(|tuft| unlightmapped_tuft_color((loaded, &suns), patch.room, tuft.position))
+                    .map(|tuft| {
+                        unlightmapped_tuft_color((loaded, &suns), patch.room, tuft.position)
+                    })
                     .collect()
             });
             let material = GrassMaterial {
@@ -1519,6 +1567,7 @@ fn spawn(
                 clock: CLOCK,
                 probes: kjk_game::light_probes::AREA_PROBES,
                 lights: kjk_game::lights::AREA_LIGHTS,
+                doorway: NO_CUT,
                 motion: false,
                 contact: contact.0,
                 shaped: None,
@@ -1561,7 +1610,8 @@ fn spawn(
                             .filter(|i| {
                                 casts(*i) == casting
                                     && group_at(*i) == group
-                                    && kinds.is_none_or(|k| k.get(*i) != Some(&kjk_game::flora::NONE))
+                                    && kinds
+                                        .is_none_or(|k| k.get(*i) != Some(&kjk_game::flora::NONE))
                             })
                             .collect();
                         if kept.is_empty() {
@@ -1595,7 +1645,11 @@ fn spawn(
                             tufts
                                 .iter()
                                 .map(|tuft| {
-                                    unlightmapped_tuft_color((loaded, &suns), patch.room, tuft.position)
+                                    unlightmapped_tuft_color(
+                                        (loaded, &suns),
+                                        patch.room,
+                                        tuft.position,
+                                    )
                                 })
                                 .collect()
                         });
@@ -1669,6 +1723,7 @@ fn spawn(
                                 GrassOf(patch.room),
                                 scene::RoomPart(patch.room),
                                 CellMember(cell),
+                                CutsItself,
                             ),
                             GrassShaped,
                             flora_cull::FloraCull(std::sync::Arc::new(cull)),
@@ -1745,7 +1800,8 @@ fn spawn(
             clock.elapsed().as_millis()
         );
         if std::env::var_os("KJK_FLORA_LOG").is_some() {
-            for (group, (patches, lists, plants, triangles, padded)) in drawn_counts.iter().enumerate()
+            for (group, (patches, lists, plants, triangles, padded)) in
+                drawn_counts.iter().enumerate()
             {
                 let names: Vec<&str> = flora.map_or_else(Vec::new, |f| {
                     f.kinds
@@ -1770,7 +1826,7 @@ fn spawn(
 /// A patch's components (`patch_bundle`). Its bounds (`.3`) also give a
 /// chunk its drawing range.
 type PatchBundle = (
-    (GrassOf, scene::RoomPart),
+    (GrassOf, scene::RoomPart, CutsItself),
     Mesh3d,
     MeshMaterial3d<GrassMaterial>,
     Aabb,
@@ -1796,7 +1852,7 @@ fn patch_bundle(
     (meshes, material): (&mut Assets<Mesh>, &Handle<GrassMaterial>),
 ) -> PatchBundle {
     (
-        (GrassOf(room), scene::RoomPart(room)),
+        (GrassOf(room), scene::RoomPart(room), CutsItself),
         Mesh3d(meshes.add(patch_mesh(tufts, ground, colors, grass.quad_size))),
         MeshMaterial3d(material.clone()),
         bounds(tufts, grass.quad_size, grass.wind),
@@ -1830,6 +1886,10 @@ fn show(
         ),
         Without<DormantCell>,
     >,
+    (scenes, mut dormant): (
+        Option<Res<ActiveScenes>>,
+        Query<(&CellMember, Has<GrassShaped>, &mut Visibility), (With<GrassOf>, With<DormantCell>)>,
+    ),
     cameras: Query<&GlobalTransform, With<scene::FlyCamera>>,
     contact: Res<GrassContact>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
@@ -1863,6 +1923,17 @@ fn show(
             } else {
                 Visibility::Hidden
             });
+        }
+    }
+    // The grass of a cell that is seen through a doorway. `doorway_view`
+    // leaves out the rooms that the doorway does not show. The cull places
+    // the shaped plants by the root of the shown cell, so those of another
+    // cell stay hidden.
+    if on && let Some(scenes) = scenes.filter(|scenes| scenes.sees_any()) {
+        for (member, is_shaped, mut visibility) in &mut dormant {
+            if scenes.is_seen(member.0) && !is_shaped {
+                visibility.set_if_neq(Visibility::Inherited);
+            }
         }
     }
     if dump_due.0
@@ -2031,7 +2102,7 @@ fn twins(
             }
         };
         let mut child = commands.spawn((
-            GrassMotion,
+            (GrassMotion, DrawnWith(patch)),
             bevy::light::NotShadowCaster,
             mesh.clone(),
             MeshMaterial3d(twin),
@@ -2045,6 +2116,45 @@ fn twins(
         }
         let child = child.id();
         commands.entity(patch).add_child(child);
+    }
+}
+
+/// Binds the openings of the doorways in the picture to the grass of their
+/// cells and to its motion twins. Nothing changes while the same cells are
+/// seen, since the camera's way changes only what is in the buffers.
+#[allow(clippy::type_complexity)]
+fn cut_at_doorways(
+    cuts: Res<Cuts>,
+    added: Query<(), Or<(Added<GrassOf>, Added<GrassMotion>)>>,
+    patches: Query<
+        (
+            &CellMember,
+            &MeshMaterial3d<GrassMaterial>,
+            Option<&Children>,
+        ),
+        With<GrassOf>,
+    >,
+    twins: Query<&MeshMaterial3d<GrassMaterial>, With<GrassMotion>>,
+    mut materials: ResMut<Assets<GrassMaterial>>,
+) {
+    if !cuts.is_changed() && (cuts.is_empty() || added.is_empty()) {
+        return;
+    }
+    for (member, material, children) in &patches {
+        let wanted = cuts.of(member.0).unwrap_or(&NO_CUT);
+        let below = children.into_iter().flatten();
+        let own_twins = below.filter_map(|child| twins.get(*child).ok());
+        for material in own_twins.chain([material]) {
+            if (materials.get(&material.0)).is_none_or(|had| had.doorway == *wanted) {
+                continue;
+            }
+            if let Some(mut material) = materials.get_mut(&material.0) {
+                let flags = material.params.shape.w as u32 & !CUT;
+                let cut = if *wanted == NO_CUT { 0 } else { CUT };
+                material.params.shape.w = (flags | cut) as f32;
+                material.doorway = wanted.clone();
+            }
+        }
     }
 }
 
@@ -2297,6 +2407,10 @@ pub fn culling_probes() -> Checks {
             "grass_warmup_pairs_match_vertex_color_attribute",
             warmup_pairs_probe(),
         ),
+        (
+            "grass_waits_until_a_hidden_cell_is_complete",
+            hidden_cell_probe(),
+        ),
     ]
 }
 
@@ -2453,6 +2567,7 @@ fn kept_bounds_probe() -> Result<String, String> {
             clock: CLOCK,
             probes: kjk_game::light_probes::AREA_PROBES,
             lights: kjk_game::lights::AREA_LIGHTS,
+            doorway: NO_CUT,
             motion: false,
             contact: false,
             shaped: None,
@@ -2628,6 +2743,7 @@ fn warmup_pairs_probe() -> Result<String, String> {
             art: None,
             lightmap: None,
             clock: CLOCK,
+            doorway: NO_CUT,
             motion: false,
             probes: kjk_game::light_probes::AREA_PROBES,
             lights: kjk_game::lights::AREA_LIGHTS,
@@ -2683,5 +2799,86 @@ fn warmup_pairs_probe() -> Result<String, String> {
         format!(
             "lightmapped pairs ok={lm_ok}, vertex-lit pairs ok={vl_ok}, stale skipped={skipped_stale}, valid kept={kept_valid}"
         ),
+    )
+}
+
+/// The grass of a hidden cell waits until all parts of the cell are in the
+/// world. Before that the root of the cell can have an id without being
+/// there.
+#[cfg(feature = "probes")]
+fn hidden_cell_probe() -> Result<String, String> {
+    let grass = SceneGrass {
+        texture: "probe".into(),
+        quad_size: 1.0,
+        ambient: Vec3::ZERO,
+        diffuse: Vec3::ZERO,
+        emissive: Vec3::ZERO,
+        wind: 1.0,
+        patches: vec![kjk_game::viewer::GrassPatch {
+            room: 0,
+            tufts: sample_tufts(),
+            lightmap: None,
+            origin: [0.0; 3],
+            ground: Vec::new(),
+            ground_lightmap: None,
+            blades: None,
+        }],
+        missing_texture: false,
+        flora: None,
+        prepared: None,
+    };
+    let art = asset_odyssey::texture::TextureIr {
+        width: 4,
+        height: 4,
+        encoding: asset_odyssey::texture::Encoding::Rgba8,
+        mips: asset_odyssey::texture::made_mips(vec![255; 4 * 4 * 4], 4, 4),
+        cube: false,
+        frames: 1,
+        facts: asset_odyssey::texture::TextureFacts::default(),
+        faces: Vec::new(),
+        frame_mips: Vec::new(),
+    };
+    let loaded = kjk_game::viewer::LoadedScene {
+        textures: [("probe".to_string(), art)].into(),
+        grass: Some(grass),
+        ..Default::default()
+    };
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<Image>()
+        .init_asset::<GrassMaterial>()
+        .init_asset::<ShaderBuffer>()
+        .init_resource::<Culling>()
+        .init_resource::<GrassContact>()
+        .init_resource::<FloraRedraw>()
+        .init_resource::<flora_cull::FloraCullGeneration>()
+        .init_resource::<SkyNow>()
+        .add_systems(Update, spawn);
+    let world = app.world_mut();
+    let root = world.entity_allocator().alloc();
+    let mut scenes = ActiveScenes::default();
+    let cell = scenes.allocate_cell(None);
+    scenes.mount_hidden(cell, None, Box::new(loaded), [0; 3]);
+    if let Some(entry) = scenes.entry_mut(cell) {
+        entry.root = Some(root);
+    }
+    world.insert_resource(scenes);
+    app.update();
+    let count = |world: &mut World| {
+        let mut patches = world.query_filtered::<&ChildOf, With<GrassOf>>();
+        patches.iter(world).filter(|of| of.parent() == root).count()
+    };
+    let before = count(app.world_mut());
+    let world = app.world_mut();
+    let is_there = world.spawn_at(root, Transform::IDENTITY).is_ok();
+    if let Some(entry) = world.resource_mut::<ActiveScenes>().entry_mut(cell) {
+        entry.state = scene::CellRenderState::ResidentHidden;
+    }
+    app.update();
+    let after = count(app.world_mut());
+    check(
+        before == 0 && is_there && after > 0,
+        format!("{before} patches before the cell was complete, {after} after it"),
     )
 }

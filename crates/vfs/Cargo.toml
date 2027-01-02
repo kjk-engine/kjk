@@ -10,6 +10,7 @@ publish.workspace = true
 blake3.workspace = true
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
+kjk_anim.workspace = true
 lz4_flex.workspace = true
 miniz_oxide.workspace = true
 rules.workspace = true

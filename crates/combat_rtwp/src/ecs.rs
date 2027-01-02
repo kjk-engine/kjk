@@ -1,4 +1,4 @@
-//! Native ECS host and [`sim_world::StagePlugin`] for Classic KOTOR combat.
+//! Native ECS host and [`sim_world::SimPlugin`] for Classic KOTOR combat.
 //!
 //! Classic runs directly against `sim_world` components and resources in
 //! `Stage::ModModeSwitch`, `Stage::ModPausedActions`, and `Stage::ModCombat`.
@@ -64,8 +64,8 @@ use sim_world::notice::{ModNoticeSink, Notice, Notices};
 use sim_world::object::{
     Object, ObjectData, ObjectKind, Side, Standing, relation as module_relation,
 };
-use sim_world::party::PartyState;
-use sim_world::stages::{Stage, StagePlugin, StagePluginSet, StageSet};
+use sim_world::party::{PartyState, Pauses};
+use sim_world::stages::{CombatStageExt, SimPlugin, Stage, StagePluginSet, StageSet};
 use sim_world::{
     Avatar, BashableRegard, ClassicInputAction, ClassicScriptCmd, ClassicSimOps, ClassicStepView,
     Clock, CombatLevel, FactionReputation, Fighter, Fighting, Hit, Hits, Id, LEADER_SEAT,
@@ -79,11 +79,11 @@ use combat_rtwp_types::{ClassicAction, MOD_ID, MOD_INDEX, UseConsumable, use_con
 use crate::host::{Host, ItemUseStatus};
 use crate::{Rules, actions, combat_tick, on_action, on_mode_change};
 
-/// [`StagePlugin`] that wires Classic KOTOR real-time-with-pause combat into
+/// [`SimPlugin`] that wires Classic KOTOR real-time-with-pause combat into
 /// `Stage::ModModeSwitch`, `Stage::ModPausedActions`, and `Stage::ModCombat`.
 pub struct ClassicCombatPlugin;
 
-impl StagePlugin for ClassicCombatPlugin {
+impl SimPlugin for ClassicCombatPlugin {
     fn name(&self) -> &'static str {
         "combat_rtwp"
     }
@@ -106,6 +106,12 @@ impl StagePlugin for ClassicCombatPlugin {
         );
     }
 
+    fn combat(&self) -> Option<&dyn CombatStageExt> {
+        Some(self)
+    }
+}
+
+impl CombatStageExt for ClassicCombatPlugin {
     fn needs_mod_combat_flush(&self) -> bool {
         true
     }
@@ -373,7 +379,7 @@ fn ready_weapon_for_combat(world: &mut World, entity: Entity) {
     }
 }
 
-/// Direct ECS host used by Classic's [`StagePlugin`] systems.
+/// Direct ECS host used by Classic's [`SimPlugin`] systems.
 pub(crate) struct EcsHost<'a> {
     now: u64,
     paused: bool,
@@ -487,7 +493,9 @@ impl<'a> EcsHost<'a> {
                 match self.relation_between(anchor, snap) {
                     Relation::Hostile => flags |= combatant_flags::HOSTILE,
                     Relation::Party | Relation::Itself => flags |= combatant_flags::PARTY,
-                    Relation::Outsider { .. } => flags |= combatant_flags::NEUTRAL,
+                    Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                        flags |= combatant_flags::NEUTRAL;
+                    }
                 }
             } else {
                 flags |= combatant_flags::NEUTRAL;
@@ -495,6 +503,7 @@ impl<'a> EcsHost<'a> {
             match snap.fighter.life {
                 Life::Alive => flags |= combatant_flags::ALIVE,
                 Life::Downed => flags |= combatant_flags::DOWNED,
+                Life::Unconscious => flags |= combatant_flags::UNCONSCIOUS,
                 Life::Dead => {}
             }
             if snap.fighter.combat_until > self.now || snap.fighter.target.is_some() {
@@ -735,6 +744,7 @@ impl<'a> EcsHost<'a> {
         match f.life {
             Life::Alive => af |= actor_flags::ALIVE,
             Life::Downed => af |= actor_flags::DOWNED,
+            Life::Unconscious => af |= actor_flags::UNCONSCIOUS,
             Life::Dead => af |= actor_flags::DEAD,
         }
         if snap.in_party {
@@ -816,6 +826,7 @@ impl<'a> EcsHost<'a> {
                 Life::Alive => 0,
                 Life::Dead => 1,
                 Life::Downed => 2,
+                Life::Unconscious => 3,
             },
             driver_seat,
             weapon_set_active,
@@ -1228,7 +1239,9 @@ impl<'a> EcsHost<'a> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             };
             return Some(code);
         }
@@ -1427,6 +1440,7 @@ impl<'a> EcsHost<'a> {
         if !self.components.descriptors()[table_idx]
             .size
             .matches_len(bytes.len())
+            || !self.components.takes(table_idx, SimId(entity_id))
         {
             return Err(SIM_ERR_INVALID_CMD);
         }
@@ -2023,6 +2037,8 @@ fn exec_deal_combat_blow(
         shield_drain: if landed { c.shield_drain } else { 0 },
         first_attack: c.flags & blow_flags::FIRST_ATTACK != 0,
         off_hand: c.flags & blow_flags::OFF_HAND != 0,
+        silent: c.flags & blow_flags::SILENT != 0,
+        aimed: false,
     };
     world.resource_mut::<Hits>().0.push(Hit {
         attacker: SimId(c.attacker),
@@ -2319,6 +2335,7 @@ fn exec_apply_temp_round_mod(
             id: first_id + n as u32,
             at: now,
             third: mod_index,
+            subtype: Default::default(),
         };
         f.effects.add(lasting, now);
     }
@@ -2364,6 +2381,10 @@ fn exec_request_pause(
     seat_count: u8,
 ) {
     if c.flags & (pause_flags::RESUME | pause_flags::FORCE) != 0 {
+        return;
+    }
+    // A project whose game nobody can pause does not let a mod do it either.
+    if !world.resource::<Pauses>().of_mods() {
         return;
     }
     let seat = LEADER_SEAT;

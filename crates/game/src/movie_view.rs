@@ -663,6 +663,8 @@ fn show_screen(
                     gain: 1.0,
                     looping: false,
                     fade: 0.0,
+                    way: None,
+                    at: None,
                 },
             ));
         }

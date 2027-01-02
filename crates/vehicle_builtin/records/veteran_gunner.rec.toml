@@ -1,0 +1,14 @@
+schema = 1
+record = "kjk.vehicles:gunner/veteran"
+
+# Citadel Station has this gunner. No ship of kjk has it, but a mod or a script can give it to one.
+[fields]
+policy = "threat"
+reaction_ms = 350
+aim_error_deg = 0.35
+fire_angle_deg = 2.0
+range_share = 0.95
+near = 1.0
+attacker = 1.0
+weak = 0.5
+keep = 0.3

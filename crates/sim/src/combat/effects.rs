@@ -71,8 +71,8 @@ pub const SPEED_MOST: i32 = rules::force_effects::lasting::SPEED_MOST;
 
 pub use sim_world::combat::effects::{
     ALL_SAVES, Effects, INVISIBLE_NORMAL, LASTING_SLOTS, Lasting, MOD_ROUND_SPELL, Modifies,
-    POISON_ID, RESIST_TYPES, Settled, constitution_moved, remove, sheet_now, sheet_now_with_rules,
-    state, toggled,
+    POISON_ID, RESIST_TYPES, Settled, Subtype, constitution_moved, remove, sheet_now,
+    sheet_now_with_rules, state, toggled,
 };
 use sim_world::combat::effects::{remove_poison, running, toggle_slot};
 
@@ -86,6 +86,7 @@ fn encode_lasting(lasting: &Lasting, out: &mut Writer) {
     out.u32(lasting.id);
     out.u64(lasting.at);
     out.u32(lasting.third);
+    out.u8(lasting.subtype as u8);
 }
 
 fn decode_lasting(input: &mut Reader) -> Result<Lasting, DecodeError> {
@@ -105,6 +106,11 @@ fn decode_lasting(input: &mut Reader) -> Result<Lasting, DecodeError> {
             input.u32()?
         } else {
             0
+        },
+        subtype: if input.since(crate::since::snapshot::EFFECT_SUBTYPES) {
+            Subtype::of_number(input.u8()?).ok_or_else(|| input.invalid("effect subtype", at))?
+        } else {
+            Subtype::Magical
         },
     })
 }
@@ -262,7 +268,8 @@ impl EffectsWire for Effects {
         for slot in &mut lasting {
             *slot = read_fixed(input, &Lasting::BLANK, decode_lasting, "lasting effect")?;
         }
-        Ok(Effects {
+        let subtypes = input.since(crate::since::snapshot::EFFECT_SUBTYPES);
+        let mut effects = Effects {
             valor,
             resist,
             slowed,
@@ -277,7 +284,11 @@ impl EffectsWire for Effects {
             } else {
                 (0, 0)
             },
-        })
+        };
+        if !subtypes {
+            effects.drop_piled_copies();
+        }
+        Ok(effects)
     }
 }
 
@@ -542,8 +553,9 @@ pub fn end_power(fighter: &mut Fighter, power: Power, now: u64, shapes: &Shapes)
     }
 }
 
-/// The extra attacks a round speed gives a fighter at `now` (Knight 1,
-/// Master 2): each adds `EXTRA_ATTACK_PERCENT` to a weapon hit's budget
+/// The extra attacks a round that Speed and scripts' effects add at `now`
+/// (Knight Speed 1, Master Speed 2), at most `lasting.attacks_most` in all,
+/// as in both games: each adds `EXTRA_ATTACK_PERCENT` to a weapon hit's budget
 /// (`extra_attack_damage`).
 pub fn extra_attacks(force: &ForceState, effects: &Effects, now: u64) -> i32 {
     extra_attacks_with_rules(force, effects, now, &rules::DEFAULTS)
@@ -561,7 +573,8 @@ pub fn extra_attacks_with_rules(
         0 => 0,
         level => book.force_effects.speed.attacks[level - 1],
     };
-    speed + effects.sum(Modifies::Attacks, now)
+    let most = book.force_effects.lasting.attacks_most;
+    (speed + effects.sum(Modifies::Attacks, now)).min(most)
 }
 
 /// A weapon hit's `damage` (hundredths) with `extra` extra attacks a round
@@ -596,7 +609,8 @@ pub fn kotor_multiplier_with_rules(
     book: &rules::RuleBook,
 ) -> f32 {
     let effects = &fighter.effects;
-    if fighter.force.speed_until <= now || !effects.scripted(Power::Speed, now) {
+    let toggled = fighter.force.speed_until > now && effects.scripted(Power::Speed, now);
+    if !toggled && !effects.scripted_speed(now) {
         return multiplier;
     }
     let ja = book.force.speed.scale * effects.speed_factor_with_rules(now, false, book);

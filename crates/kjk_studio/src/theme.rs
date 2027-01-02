@@ -42,6 +42,24 @@ pub const ERROR: Color32 = Color32::from_rgb(0xF2, 0x73, 0x6B);
 /// AI blue. It marks the names of AIs and nothing else.
 pub const AI: Color32 = Color32::from_rgb(0x8F, 0xB8, 0xFF);
 
+/// The colors of the plans in the vehicle editor. They say what an item is, and
+/// they are the same in the list and in the plans.
+pub mod vehicle {
+    use super::Color32;
+
+    pub const HULL: Color32 = Color32::from_rgb(0x8F, 0xB4, 0xE8);
+    pub const SEAT: Color32 = Color32::from_rgb(0x7F, 0xD6, 0x8C);
+    pub const HARDPOINT: Color32 = Color32::from_rgb(0xF0, 0xA8, 0x50);
+    pub const DOCK: Color32 = Color32::from_rgb(0x62, 0xD4, 0xDC);
+    pub const WHEEL: Color32 = Color32::from_rgb(0xC9, 0x9C, 0xF0);
+    pub const ROOM: Color32 = Color32::from_rgb(0xB5, 0xA6, 0x82);
+    pub const WINDOW: Color32 = Color32::from_rgb(0xC6, 0xE6, 0xF2);
+    pub const MODEL: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
+    pub const PART: Color32 = Color32::from_rgb(0x9A, 0x76, 0x48);
+    pub const GRID: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
+    pub const AXIS: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
+}
+
 /// Body text's size, in points.
 pub const BODY: f32 = 14.0;
 /// The size of labels and of secondary text.
@@ -69,21 +87,24 @@ const SYSTEM: [&str; 2] = ["system", "system mono"];
 
 /// The fonts in the program: (family, file). Their licences are
 /// `fonts/OFL-Jost.txt` and `fonts/OFL-Geist.txt`. The game has the fixed-width
-/// one.
-const FONTS: [(&str, &[u8]); 4] = [
-    (JOST_SEMIBOLD, include_bytes!("../fonts/Jost-SemiBold.ttf")),
-    (GEIST_REGULAR, include_bytes!("../fonts/Geist-Regular.ttf")),
-    (
-        GEIST_SEMIBOLD,
-        include_bytes!("../fonts/Geist-SemiBold.ttf"),
-    ),
-    (
-        GEIST_MONO,
-        include_bytes!("../../game/fonts/GeistMono-Regular.ttf"),
-    ),
-];
+/// one. They are in a function and not in a `const`, so that the crate's
+/// metadata has no copy of them.
+fn font_files() -> [(&'static str, &'static [u8]); 4] {
+    [
+        (JOST_SEMIBOLD, include_bytes!("../fonts/Jost-SemiBold.ttf")),
+        (GEIST_REGULAR, include_bytes!("../fonts/Geist-Regular.ttf")),
+        (
+            GEIST_SEMIBOLD,
+            include_bytes!("../fonts/Geist-SemiBold.ttf"),
+        ),
+        (
+            GEIST_MONO,
+            include_bytes!("../../game/fonts/GeistMono-Regular.ttf"),
+        ),
+    ]
+}
 
-/// The font `family` of [`FONTS`] at `size` points.
+/// The font `family` of [`font_files`] at `size` points.
 fn font(family: &str, size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(family.into()))
 }
@@ -109,7 +130,7 @@ fn install_fonts(ctx: &egui::Context) {
     let mut add = |name: &str, data: egui::FontData| {
         fonts.font_data.insert(name.to_string(), Arc::new(data));
     };
-    for (name, bytes) in FONTS {
+    for (name, bytes) in font_files() {
         add(name, egui::FontData::from_static(bytes));
     }
     let mut behind = vec![GEIST_REGULAR.to_string()];
@@ -122,7 +143,7 @@ fn install_fonts(ctx: &egui::Context) {
         }
         Err(why) => bevy::log::warn!("only the shipped fonts are used: {why}"),
     }
-    let named = FONTS.map(|(name, _)| (FontFamily::Name(name.into()), name));
+    let named = font_files().map(|(name, _)| (FontFamily::Name(name.into()), name));
     let usual = [
         (FontFamily::Proportional, GEIST_REGULAR),
         (FontFamily::Monospace, GEIST_MONO),

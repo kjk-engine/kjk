@@ -930,7 +930,7 @@ fn cell_steps(now: &Snapshot, old: &codec::CellRebuilt) -> Steps {
     let (eight, (views, mut sent)) = timed(|| encode(8));
     let mut sent = sent.swap_remove(0);
     let none = TickInput::default();
-    msg::put_cell_seats(&mut sent, &none, &none, None, views[0].waiting());
+    msg::put_cell_seats(&mut sent, &none, &none, None, views[0].waiting(), &[]);
     let (join, rebuilt) = timed(|| {
         let read = msg::Payload::read_cell(1, now.tick, &sent).map_err(|error| error.to_string())?;
         let (_, waiting) = (read.read_behind(&none)).map_err(|error| error.to_string())?;

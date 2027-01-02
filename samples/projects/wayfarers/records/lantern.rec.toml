@@ -1,0 +1,140 @@
+# The star system Lantern with a landing place, a station and three places to find. A ship jumps
+# there from the galaxy map or with the console command `voyage jump wayfarers:system/lantern`.
+schema = 1
+
+[[records]]
+record = "wayfarers:system/lantern"
+[records.fields]
+name = "Lantern"
+galaxy_km = [310_000_000_000_000_000, 95_000_000_000_000_000, -4_000_000_000_000_000]
+stars = ["wayfarers:body/lantern_sun"]
+
+[[records]]
+record = "wayfarers:body/lantern_sun"
+[records.fields]
+name = "Lantern's Sun"
+kind = "star"
+radius_km = 720_000
+space_radius_km = 8_000_000
+look = "wayfarers:look/pale_star"
+
+[[records]]
+record = "wayfarers:look/pale_star"
+[records.fields]
+color = [0.86, 0.92, 1.0]
+light = 1.1
+
+[[records]]
+record = "wayfarers:body/wick"
+[records.fields]
+name = "Wick"
+kind = "planet"
+parent = "wayfarers:body/lantern_sun"
+radius_km = 6_050
+space_radius_km = 60_000
+orbit = { radius_km = 151_000_000, period_days = 372, phase_deg = 60 }
+spin = { period_h = 23, tilt_deg = 17 }
+sites = ["wayfarers:site/wick_landing"]
+look = "wayfarers:look/wick"
+
+[[records]]
+record = "wayfarers:look/wick"
+[records.fields]
+color = [0.30, 0.42, 0.24]
+second_color = [0.18, 0.30, 0.42]
+air_color = [0.62, 0.76, 0.96]
+air_km = 100
+
+[[records]]
+record = "wayfarers:body/tallow"
+[records.fields]
+name = "Tallow"
+kind = "moon"
+parent = "wayfarers:body/wick"
+radius_km = 1_300
+space_radius_km = 12_000
+orbit = { radius_km = 190_000, period_days = 19, phase_deg = 210 }
+
+# A landing place is an ordinary module. This one is the Khoonda plains of KOTOR 2. A map from kjk
+# Studio works in the same way.
+[[records]]
+record = "wayfarers:site/wick_landing"
+[records.fields]
+name = "Wick Landing"
+module = "601dan"
+transition = "masked"
+least_ms = 8_000
+landings = [
+    { at = [339, 193, 7.96], facing_deg = 225 },
+    { at = [312, 191, 7.96], facing_deg = 60 },
+    { at = [308, 223, 8.1], facing_deg = 270 },
+]
+
+[[records]]
+record = "wayfarers:station/lantern_house"
+[records.fields]
+name = "Lantern House"
+parent = "wayfarers:body/wick"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 21_000, period_days = 0.45, phase_deg = 30 }
+
+# Three places to find. The script pays for each of them once. A flight usually ends 15 km away from
+# a place, and ships and objects appear within 9 km. `arrive_km` brings the pilot closer. A fast flight
+# stops within about 3 km of any place, so the freighter keeps enough room for a pilot who flies on.
+[[records]]
+record = "wayfarers:poi/silent_freighter"
+[records.fields]
+name = "Silent Freighter"
+parent = "wayfarers:body/wick"
+what = "wreck"
+orbit = { radius_km = 34_000, period_days = 1.1, phase_deg = 130 }
+arrive_km = 7
+encounter = "wayfarers:encounter/silent_freighter"
+again_h = 72
+
+[[records]]
+record = "wayfarers:poi/raider_camp"
+[records.fields]
+name = "Raider Camp"
+parent = "wayfarers:body/tallow"
+what = "camp"
+orbit = { radius_km = 5_000, period_days = 0.3, phase_deg = 80 }
+encounter = "wayfarers:encounter/raider_camp"
+again_h = 24
+
+[[records]]
+record = "wayfarers:poi/drifting_cargo"
+[records.fields]
+name = "Drifting Cargo"
+parent = "wayfarers:body/lantern_sun"
+what = "cargo"
+orbit = { radius_km = 146_000_000, period_days = 372, phase_deg = 60 }
+arrive_km = 4
+again_h = 48
+[records.fields.objects.capsules]
+object = "kjk.vehicles:object/cargo_capsule"
+count = 4
+spread_m = 100
+
+# Nobody flies this ship any more. A ship can dock at its port, and people can go inside.
+[[records]]
+record = "wayfarers:encounter/silent_freighter"
+[records.fields.groups.freighter]
+ship = "wayfarers:vehicle/barge"
+pilot = "kjk.vehicles:pilot/trader"
+count = 1
+adrift = 1
+at_m = [0, 0, 0]
+hull = [0.1, 0.1]
+faction = 5
+
+[[records]]
+record = "wayfarers:encounter/raider_camp"
+[records.fields.groups.raiders]
+ship = "wayfarers:loadout/raider"
+pilot = "kjk.vehicles:pilot/raider"
+count = 2
+at_m = [1_800, 0, 250]
+hull = [0.9, 0.6]
+faction = 1

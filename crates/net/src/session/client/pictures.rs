@@ -29,18 +29,22 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use sim::{
-    CellId, EntityState, FRAME_STEP_MM, Presented, Rebase, RigidXform, SimId, Snapshot, TickRate,
+    CellFrame, CellId, DetQuat, EntityState, FRAME_STEP_MM, Presented, Rebase, RigidXform, SimId,
+    Snapshot, TickRate,
 };
 
 use super::super::cells_msg::MAX_CELLS;
 use super::super::crossings::{ClientCrossings, drawn};
-use super::super::spots::Spot;
+use super::super::spots::{Joints, Spot};
 use super::{SNAP_UNITS, UNITS_PER_METRE, tick_at, time_us};
 use crate::codec::{CellRebuilt, ClientRing};
 
 /// How long the picture of an entity needs to reach a place that the client
 /// learned late.
 const SMOOTH_US: i64 = 100_000;
+/// How long a cell goes on as before while the client does not know the cell that it is
+/// measured from. It is as long as for a craft that the player only sees.
+const GOES_ON_US: i64 = 1_500_000;
 /// A smaller difference than this is not smoothed, in metres.
 const SAME_M: f64 = 0.001;
 
@@ -84,8 +88,83 @@ fn metres(mm: [i64; 3]) -> Place {
 }
 
 fn way_of(metres: Place) -> RigidXform {
-    RigidXform {
-        delta_mm: metres.map(|axis| (axis * 1000.0).round() as i64),
+    RigidXform::by_mm(metres.map(|axis| (axis * 1000.0).round() as i64))
+}
+
+/// Where a frame is in another one or in the universe.
+#[derive(Debug, Clone, Copy, Default)]
+struct Pose {
+    at: Place,
+    rot: DetQuat,
+}
+
+impl Pose {
+    /// The frame of a cell in the frame of its parent.
+    fn of(frame: &CellFrame) -> Pose {
+        let less = frame.origin_um.map(|um| f64::from(um) / 1e6);
+        Pose {
+            at: plus(metres(frame.origin_mm), less),
+            rot: frame.rot,
+        }
+    }
+
+    /// The frame that `way` leads from, in the one that it leads to.
+    fn along(way: RigidXform) -> Pose {
+        let less = way.delta_um.map(|um| f64::from(um) / 1e6);
+        Pose {
+            at: way.to.inverse().turn(plus(metres(way.delta_mm), less)),
+            rot: way.rotation(),
+        }
+    }
+
+    /// A place in this frame, seen from the outer one.
+    fn apply(self, place: Place) -> Place {
+        plus(self.at, self.rot.turn(place))
+    }
+
+    /// This frame, when the outer one is itself at `outer`.
+    fn within(self, outer: Pose) -> Pose {
+        Pose {
+            at: outer.apply(self.at),
+            rot: outer.rot.after(self.rot),
+        }
+    }
+
+    /// This frame seen from the frame `to`, when both are in the same outer one.
+    fn seen_from(self, to: Pose) -> Pose {
+        let back = to.rot.inverse();
+        Pose {
+            at: back.turn(minus(self.at, to.at)),
+            rot: match self.rot == to.rot {
+                true => DetQuat::IDENTITY,
+                false => back.after(self.rot),
+            },
+        }
+    }
+
+    /// Where the frame is `ways` times the way from here to `to`, when it goes on as before.
+    /// `ways` is 1 or more.
+    fn beyond(self, to: Pose, ways: f64) -> Pose {
+        let turn = to.rot.after(self.rot.inverse());
+        let (mut rot, mut left) = (to.rot, ways - 1.0);
+        while to.rot != self.rot && left > 0.0 {
+            rot = rot.towards(turn.after(rot), left);
+            left -= 1.0;
+        }
+        Pose {
+            at: blend(self.at, to.at, ways),
+            rot,
+        }
+    }
+
+    fn towards(self, to: Pose, alpha: f64) -> Pose {
+        Pose {
+            at: blend(self.at, to.at, alpha),
+            rot: match self.rot == to.rot {
+                true => self.rot,
+                false => self.rot.towards(to.rot, alpha),
+            },
+        }
     }
 }
 
@@ -106,6 +185,7 @@ pub(super) struct Known<'a> {
     pub rate: TickRate,
     pub rings: Vec<(CellId, &'a ClientRing<CellRebuilt>)>,
     pub crossings: &'a ClientCrossings,
+    pub joints: &'a Joints,
 }
 
 /// The two snapshots that the picture of a cell is between. They are the same
@@ -126,6 +206,8 @@ struct Seen<'a> {
     us: i64,
     state: &'a EntityState,
     place: Place,
+    /// It turns the axes of the cell of `source` into those of `place`.
+    rot: DetQuat,
 }
 
 /// The way of a moved entity from its last known place to the next, in the
@@ -165,46 +247,116 @@ impl<'a> Known<'a> {
     /// Where the origin of `cell` is in the universe at `tick`, if it had never
     /// been moved. The client needs the frames of all its parents at the same
     /// tick, because a parent whose origin moves changes the places in it.
-    fn origin_at(&self, cell: CellId, tick: u64) -> Option<Place> {
+    fn origin_at(&self, cell: CellId, tick: u64) -> Option<Pose> {
         let mut frame = &self.ring(cell)?.get(tick)?.frame;
-        let mut origin = minus(metres(frame.origin_mm), back(frame.moved_steps));
+        let mut origin = Pose::of(frame);
+        origin.at = origin.apply(back(frame.moved_steps).map(|axis| -axis));
         // More parents than cells would go in a circle.
         for _ in 0..MAX_CELLS {
             let Some(parent) = frame.parent else {
                 return Some(origin);
             };
             frame = &self.ring(parent)?.get(tick)?.frame;
-            origin = plus(origin, metres(frame.origin_mm));
+            origin = origin.within(Pose::of(frame));
         }
         None
     }
 
-    /// The same at `us`, between the two nearest ticks at which it is known.
-    fn origin(&self, cell: CellId, us: i64) -> Option<Place> {
+    /// The same at `us`, between the two nearest ticks at which it is known. A ship can go into
+    /// a cell that the client does not have yet. The cell inside of it then goes on as before.
+    fn origin(&self, cell: CellId, us: i64) -> Option<Pose> {
         let at = |made: &CellRebuilt| {
             let tick = made.state.tick;
             Some((time_us(self.rate, tick), self.origin_at(cell, tick)?))
         };
         let (ring, tick) = (self.ring(cell)?, tick_at(self.rate, us));
-        let before = ring.before(tick + 1).find_map(at);
+        let mut earlier = ring.before(tick + 1).filter_map(at);
+        let before = earlier.next();
         let after = ring.after(tick).find_map(at);
+        let newest = ring
+            .newest()
+            .map(|made| time_us(self.rate, made.state.tick));
+        if after.is_none()
+            && let Some(last) = before.filter(|last| newest > Some(last.0))
+            && let Some(first) = earlier.next()
+        {
+            let us = us.min(last.0 + GOES_ON_US);
+            let ways = (us - first.0) as f64 / (last.0 - first.0) as f64;
+            return Some(first.1.beyond(last.1, ways));
+        }
         let [from, to] = [before.or(after)?, after.or(before)?];
-        Some(blend(from.1, to.1, alpha(us, from.0, to.0)))
+        Some(from.1.towards(to.1, alpha(us, from.0, to.0)))
     }
 
-    /// The way from the frame of `cell` to that of `to` at `us`, both as they
-    /// were before their origins ever moved.
-    fn way(&self, cell: CellId, to: CellId, us: i64) -> Option<Place> {
+    /// The frame of `cell` seen from that of `to` at `us`, both as they were
+    /// before their origins ever moved. An opening between the two says it itself.
+    /// The way to or from an area behind the port of a station goes through the
+    /// ship at that port.
+    fn way(&self, cell: CellId, to: CellId, us: i64) -> Option<Pose> {
         if cell == to {
-            return Some(Place::default());
+            return Some(Pose::default());
         }
-        Some(minus(self.origin(cell, us)?, self.origin(to, us)?))
+        if let Some(way) = self.joints.way(cell, to) {
+            return Some(Pose::along(way));
+        }
+        if self.top(cell, us) != self.top(to, us) {
+            if let Some((ship, way)) = self.ship_at(to, us) {
+                return Some(self.way(cell, ship, us)?.within(Pose::along(way)));
+            }
+            if let Some((ship, way)) = self.ship_at(cell, us) {
+                let back = Pose::along(way.inverse());
+                return Some(back.within(self.way(ship, to, us)?));
+            }
+        }
+        Some(self.origin(cell, us)?.seen_from(self.origin(to, us)?))
+    }
+
+    /// The outermost cell around `cell` at `us`. It is `cell` itself when that is in no other one.
+    fn top(&self, cell: CellId, us: i64) -> Option<CellId> {
+        let mut top = cell;
+        // More parents than cells would go in a circle.
+        for _ in 0..MAX_CELLS {
+            let [now, _] = self.ends(top, us)?;
+            let Some(parent) = now.frame.parent else {
+                return Some(top);
+            };
+            top = parent;
+        }
+        None
+    }
+
+    /// The inside of a ship that is at a port into `area` at `us`, and the way from there to the
+    /// area. Such an area is in no other cell, and the ship is not in the area.
+    fn ship_at(&self, area: CellId, us: i64) -> Option<(CellId, RigidXform)> {
+        if self.top(area, us) != Some(area) {
+            return None;
+        }
+        let is_elsewhere = |ship: &CellId| {
+            let top = self.top(*ship, us);
+            top.is_some_and(|top| top != area && top != *ship)
+        };
+        let ship = self.joints.joined(area).find(is_elsewhere)?;
+        Some((ship, self.joints.way(ship, area)?))
+    }
+
+    /// The newest frame of `cell`.
+    pub fn newest(&self, cell: CellId) -> Option<&'a CellFrame> {
+        Some(&self.ring(cell)?.newest()?.frame)
+    }
+
+    /// The frame in which the picture of `cell` is painted at `us`, unless the cell is shown.
+    pub fn spot(&self, cell: CellId, us: i64) -> Option<Spot> {
+        Some(Spot::of(&self.ends(cell, us)?[1].frame))
     }
 
     /// The way from one frame to another at `us`.
-    fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
-        let way = plus(back(from.moved_steps), self.way(from.cell?, to.cell?, us)?);
-        Some(way_of(minus(way, back(to.moved_steps))))
+    pub fn way_between(&self, from: Spot, to: Spot, us: i64) -> Option<RigidXform> {
+        let way = self.way(from.cell?, to.cell?, us)?;
+        let at = minus(way.apply(back(from.moved_steps)), back(to.moved_steps));
+        Some(RigidXform {
+            from: way.rot,
+            ..way_of(at)
+        })
     }
 
     /// The snapshots of the cell of `view` after the tick `last` and before
@@ -232,6 +384,7 @@ impl<'a> Known<'a> {
             us: time_us(self.rate, since),
             state,
             place: plus(place.at.map(f64::from), back(place.moved_steps)),
+            rot: DetQuat::IDENTITY,
         })
     }
 
@@ -257,8 +410,12 @@ impl<'a> Known<'a> {
             None => None,
         };
         let to = to.and_then(|to| {
-            let place = plus(to.place, self.way(to.source.0, now.cell, to.us)?);
-            Some(Seen { place, ..to })
+            let way = self.way(to.source.0, now.cell, to.us)?;
+            Some(Seen {
+                place: way.apply(to.place),
+                rot: way.rot,
+                ..to
+            })
         });
         Some(Line { from, to })
     }
@@ -286,6 +443,8 @@ struct Put<'a> {
     state: &'a EntityState,
     /// In the frame of the picture.
     place: Place,
+    /// It turns the axes of the cell of `source` into those of the picture.
+    rot: DetQuat,
 }
 
 /// A snapshot of a picture, and what was changed in it.
@@ -330,9 +489,9 @@ impl Painted {
 fn paint(made: &CellRebuilt, spot: Spot, put: &[Put<'_>], gone: &[SimId]) -> Arc<Snapshot> {
     let way = spot.since(made.frame.moved_steps);
     if way == RigidXform::IDENTITY && put.is_empty() && gone.is_empty() {
-        return made.snapshot.clone();
+        return made.shown.clone();
     }
-    let mut snapshot = (*made.snapshot).clone();
+    let mut snapshot = (*made.shown).clone();
     if way != RigidXform::IDENTITY {
         snapshot.rebase(way);
     }
@@ -342,6 +501,12 @@ fn paint(made: &CellRebuilt, spot: Spot, put: &[Put<'_>], gone: &[SimId]) -> Arc
     }
     for put in put {
         let mut state = *put.state;
+        if put.rot != DetQuat::IDENTITY {
+            state.rebase(RigidXform {
+                from: put.rot,
+                ..RigidXform::IDENTITY
+            });
+        }
         let way = minus(put.place, state.position.map(f64::from));
         state.rebase(way_of(way));
         match entities.binary_search_by_key(&put.id, |entity| entity.id) {
@@ -502,6 +667,7 @@ impl Pictures {
                     id: *id,
                     source: seen.source,
                     state: seen.state,
+                    rot: seen.rot,
                     place: minus(plus(line.at(there), smooth), back(spot.moved_steps)),
                 });
             }
@@ -568,7 +734,7 @@ impl Pictures {
             let last = self.us.max(time_us(known.rate, ticks[1]).min(us));
             let line = known.line(id, last)?;
             let way = known.way(picture.cell, line.cell(), last)?;
-            let was = plus(picture.place(known.rate, id, last)?, way);
+            let was = way.apply(picture.place(known.rate, id, last)?);
             let way = minus(was, line.at(last));
             let expected = old.map_or(Place::default(), |old| old.at(last));
             (!is_same(way, expected)).then_some(Offset {
@@ -593,5 +759,181 @@ impl Pictures {
         };
         let others = self.cells.iter().filter(|one| view.cell != Some(one.cell));
         self.others = others.filter_map(show).collect();
+    }
+}
+
+/// Checks for `kjk net probes`.
+#[cfg(feature = "probes")]
+pub(crate) mod probes {
+    use sim::{CellKind, SimWorld, WorldConfig};
+
+    use super::*;
+    use crate::codec::{CELL_RING, Rebuilt};
+    use crate::probes::Probes;
+
+    /// The space around a station, the room inside of a ship with the player, and the cell that
+    /// the ship gets for its journey.
+    const STATION: CellId = CellId(0);
+    const ROOM: CellId = CellId(1);
+    const JOURNEY: CellId = CellId(2);
+    /// The area behind the port of the station. It is far away from the station.
+    const AREA: CellId = CellId(3);
+    const AREA_MM: i64 = 90_000_000;
+    /// The ship goes into that cell in this tick.
+    const GOES: u64 = 10;
+    const LAST: u64 = 24;
+    /// The origins of the two cells in space, and where the ship begins, in millimetres.
+    const ORIGINS_MM: [i64; 2] = [0, 1_000_000];
+    const BEGINS_MM: i64 = 500_000;
+    /// The ship flies 100 m in a second, so it flies this far in a microsecond and in a tick.
+    const MM_A_US: f64 = 0.1;
+    const MM_A_TICK: i64 = 800;
+
+    /// The frame of `cell` at `tick`. The room is measured from the cell that the ship is in.
+    fn frame(cell: CellId, tick: u64) -> CellFrame {
+        let ship = BEGINS_MM + MM_A_TICK * tick as i64;
+        let (parent, x) = match (cell, tick < GOES) {
+            (STATION, _) => (None, ORIGINS_MM[0]),
+            (JOURNEY, _) => (None, ORIGINS_MM[1]),
+            (AREA, _) => (None, AREA_MM),
+            (_, true) => (Some(STATION), ship - ORIGINS_MM[0]),
+            (_, false) => (Some(JOURNEY), ship - ORIGINS_MM[1]),
+        };
+        let kind = match parent {
+            Some(_) => CellKind::Interior,
+            None => CellKind::Space,
+        };
+        CellFrame {
+            parent,
+            origin_mm: [x, 0, 0],
+            ..CellFrame::root(cell).of_kind(kind)
+        }
+    }
+
+    /// The snapshots of `cell` from the tick `from` on.
+    fn ring(cell: CellId, from: u64) -> Result<ClientRing<CellRebuilt>, String> {
+        let level = sim::determinism::proving_ground();
+        let world = SimWorld::new(WorldConfig::one_seat(), level);
+        let snapshot = world.map_err(|error| error.to_string())?.snapshot();
+        let mut ring = ClientRing::new(1, CELL_RING);
+        for tick in (from..=LAST).step_by(2) {
+            let mut then = snapshot.clone();
+            then.tick = tick;
+            let made = CellRebuilt::adopted(&Rebuilt::of(then), frame(cell, tick), None);
+            (ring.keep_cell(made)).map_err(|error| format!("{error:?}"))?;
+        }
+        Ok(ring)
+    }
+
+    /// How far from their places the client draws the two cells in space, in millimetres at
+    /// most, and in how many pictures it had both of them and only one of them. It gets the
+    /// snapshots of the ship's new cell from the tick `from` on.
+    fn draws(from: u64) -> Result<(f64, [usize; 2]), String> {
+        let rings = [ring(STATION, 2)?, ring(ROOM, 2)?, ring(JOURNEY, from)?];
+        let (crossings, joints) = (ClientCrossings::default(), Joints::default());
+        let (rate, mut pictures) = (TickRate::default(), Pictures::default());
+        let view = Spot::of(&frame(ROOM, LAST));
+        let (mut most_mm, mut seen) = (0.0_f64, [0; 2]);
+        for (news, us) in (time_us(rate, 2)..=time_us(rate, LAST))
+            .step_by(3_000)
+            .enumerate()
+        {
+            // Later snapshots have not arrived yet.
+            let known = |cell: CellId, ring: &ClientRing<CellRebuilt>| {
+                let first = ring.after(0).next().map_or(0, |made| made.state.tick);
+                cell != JOURNEY || time_us(rate, first) <= us + time_us(rate, 2)
+            };
+            let known = Known {
+                rate,
+                rings: ([STATION, ROOM, JOURNEY].into_iter().zip(&rings))
+                    .filter(|(cell, ring)| known(*cell, ring))
+                    .collect(),
+                crossings: &crossings,
+                joints: &joints,
+            };
+            pictures.draw(&known, news as u64, us, view);
+            if pictures.of(view).is_none() {
+                return Err(format!("the room is not drawn at {us} µs"));
+            }
+            let ship = BEGINS_MM as f64 + us as f64 * MM_A_US;
+            for other in &pictures.others {
+                let own = ORIGINS_MM[usize::from(other.cell == JOURNEY)];
+                let at = other
+                    .way
+                    .apply_metres([0.0; 3])
+                    .map(|part| f64::from(part) * 1e3);
+                most_mm = most_mm.max((at[0] - (own as f64 - ship)).abs());
+            }
+            match pictures.others.len() {
+                2 => seen[0] += 1,
+                1 => seen[1] += 1,
+                _ => {}
+            }
+        }
+        Ok((most_mm, seen))
+    }
+
+    /// The ship is at the port of the station that leads into the area. The answer says how far
+    /// from its place the client draws a point of the space there for somebody in the area, and a
+    /// point of the area for somebody in space, in millimetres.
+    fn draws_at_port() -> Result<[f64; 2], String> {
+        const TICK: u64 = 6;
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let into_area = RigidXform {
+            from: DetQuat::about([0.0, 0.0, 1.0], half, half),
+            ..RigidXform::by_mm([7_000, -3_000, 1_000])
+        };
+        let into_room = RigidXform::by_mm([-(BEGINS_MM + MM_A_TICK * TICK as i64), 0, 0]);
+        let joints = Joints::of(&[(ROOM, AREA, into_area)]);
+        let rings = [ring(STATION, 2)?, ring(ROOM, 2)?, ring(AREA, 2)?];
+        let (crossings, rate) = (ClientCrossings::default(), TickRate::default());
+        let off = |view: CellId, other: CellId, wanted: RigidXform| {
+            let known = Known {
+                rate,
+                rings: [STATION, ROOM, AREA].into_iter().zip(&rings).collect(),
+                crossings: &crossings,
+                joints: &joints,
+            };
+            let mut pictures = Pictures::default();
+            let us = time_us(rate, TICK);
+            pictures.draw(&known, 1, us, Spot::of(&frame(view, TICK)));
+            let mut others = pictures.others.iter();
+            let drawn = others.find(|picture| picture.cell == other);
+            let drawn = drawn.ok_or("a cell is not drawn")?;
+            let at = [3.0, 2.0, 1.0];
+            let [is, wanted] = [drawn.way, wanted].map(|way| way.apply_metres(at).map(f64::from));
+            Ok::<f64, String>(length(minus(is, wanted)) * 1e3)
+        };
+        let whole = into_room.then(into_area).ok_or("too far")?;
+        Ok([
+            off(AREA, STATION, whole)?,
+            off(STATION, AREA, whole.inverse())?,
+        ])
+    }
+
+    /// A ship leaves the cell at a station. The room inside of it is then measured from another
+    /// cell than before.
+    pub(crate) fn probes(probes: &mut Probes) {
+        let (early, late) = (draws(2), draws(GOES + 6));
+        let is_right = |made: &Result<(f64, [usize; 2]), String>| {
+            made.as_ref().is_ok_and(|(most_mm, _)| *most_mm < 1.0)
+        };
+        let all = matches!(early, Ok((_, [both, 0])) if both > 0);
+        let some = matches!(late, Ok((_, [both, one])) if both > 0 && one > 0);
+        probes.check(
+            "a ship with a room goes into another cell",
+            "the client draws both cells within 1 mm of their places, also when it gets the new cell late",
+            is_right(&early) && is_right(&late) && all && some,
+            format!(
+                "farthest off in mm, and pictures with both cells and with one: {early:?}; with the new cell 6 ticks late {late:?}"
+            ),
+        );
+        let at_port = draws_at_port();
+        probes.check(
+            "the space around a ship at a port",
+            "somebody in the area behind the port is drawn the space at its place outside of the ship, and the other way round",
+            at_port.as_ref().is_ok_and(|off| off.iter().all(|mm| *mm < 1.0)),
+            format!("off by so many mm for somebody in the area and in space: {at_port:?}"),
+        );
     }
 }

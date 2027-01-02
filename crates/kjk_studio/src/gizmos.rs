@@ -263,7 +263,7 @@ pub(crate) fn modes(tool: Tool, target: Target) -> Option<EnumSet<GizmoMode>> {
         return None;
     }
     match (tool, target) {
-        (Tool::Select | Tool::Measure, _) => None,
+        (Tool::Select | Tool::Measure | Tool::Listen, _) => None,
         // A light the game places at a fitting is not changed here. This
         // stood last, after the Move and Rotate tools had taken every
         // target, so the light had a gizmo that moved nothing.

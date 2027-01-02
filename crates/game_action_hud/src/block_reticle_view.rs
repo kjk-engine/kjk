@@ -70,7 +70,7 @@ fn show(
         .zip(snapshot.body(seat).filter(|own| button_and_blade(own)))
         .and_then(|(swap, own)| {
             let objects = Instances::in_snapshot(&swap.level, snapshot);
-            let standing = swap.level.module().map(|module| snapshot.standings(module));
+            let standing = snapshot.standings_in(&swap.level);
             let hostile = hostility(standing);
             let (bodies, _) = bodies_and_blows(snapshot, &objects);
             let by_id: HashMap<u32, _> = bodies.iter().map(|body| (body.id, body)).collect();
@@ -210,7 +210,7 @@ pub fn of(
 /// and the sides it shows in a staged fight.
 #[cfg(feature = "probes")]
 pub fn probes() -> sim::probe::Checks {
-    use sim::trace::duelling_probes::targeted::{Stage, staged};
+    use sim::trace::stages::{Stage, staged};
     let views_of = |stage| -> Staged {
         let views = staged(stage)?.into_iter().filter_map(|snapshot| {
             let mv = snapshot.body(sim::Seat(0))?.fighter?.saber.current_move;
@@ -712,7 +712,7 @@ fn guest_reads_snapshot(snapshot: &Snapshot) -> Result<String, String> {
     }
 }
 
-/// The sides and the angle in the staged fights (`targeted::staged`).
+/// The sides and the angle in the staged fights (`sim::trace::stages::staged`).
 ///
 /// Seat 0 swings from seat 1's left after seat 1 turned its camera to the
 /// left as it raised its guard. The first view to show a swing has the

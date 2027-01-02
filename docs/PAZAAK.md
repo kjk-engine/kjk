@@ -193,7 +193,7 @@ kjk play --stage tar_m02ae --gold 500 --item g_i_pazdeck --item g_i_pazcard_013=
 kjk playthrough k1 tar_m02ae data/routes/k1/taris_pazaak.route
 ```
 
-Approved test `pazaak` (`sim::pazaak::probes`); watching on screen,
+Approved test `pazaak` (`sim_probes::pazaak::probes`); watching on screen,
 `gui_layouts`' `pazaak_watch_table`, `pazaak_watch_sends_no_move` and
 `hud_pazaak_watch`, and `pazaak_watch_view` (`kjk sim probes --only
 "pazaak view"`); the save refusal's probes

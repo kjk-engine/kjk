@@ -20,10 +20,10 @@ use kjk_game::hud_api::{
     KotorHudLayouts, LastSceneCamera, ModActions, ModCursor, ModKeyMap, ModPadMap, ModeGeneration,
     ModesPublished, MovieShowing, NativeKotorHudRegistered, Outgoing, OwnSeat, PadMap, PadPresses,
     PhotoMode, PresentedSnapshot, ReplyInput, SceneSwap, ScriptedPointer, TargetViewProjected,
-    TargetViewUpdated, Targeted, Ui, UiFloated, UiStepped, ViewInputTracker, ViewModRuntime,
-    ViewModsBaseStepped, ViewModsStepped, body_sheet, build_frame_world, hud_installed,
-    photo_mode_off, pointer_state, register_builtin_ui_layer, resolve_targeted_object,
-    sample_held_view_inputs, view_camera_of,
+    TargetViewUpdated, Targeted, Ui, UiFloated, UiStepped, VehicleUse, ViewInputTracker,
+    ViewModRuntime, ViewModsBaseStepped, ViewModsStepped, body_sheet, build_frame_world,
+    hud_installed, photo_mode_off, pointer_state, register_builtin_ui_layer,
+    resolve_targeted_object, sample_held_view_inputs, view_camera_of,
 };
 use mod_abi::view::{
     ViewEntity, ViewPointerState, ViewScreenPoint, WorldPickResult, cursor_mode, pointer_buttons,
@@ -395,7 +395,7 @@ pub(crate) fn step_classic_hud(
     hud_events.wanted = true;
 
     let ui_open = ui.as_deref().is_some_and(|u| u.stack.is_open());
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let held_by_mod = sample_held_view_inputs(
         mod_keys.as_deref(),
         mod_actions.as_deref(),
@@ -866,6 +866,7 @@ fn handle_classic_hud_view_event(
 /// - `A` or `X` (or keyboard `R`) queues the selected Classic target column
 ///   action; on a non-hostile target, `A` performs its interaction (Talk, Open,
 ///   Loot, Use, Disarm, Revive).
+/// - `X` gets the character into a vehicle instead, while the screen offers one.
 /// - Holding `LB` focuses the personal action bar (Medpacs, Stims, Shields,
 ///   Self Force Powers, Mines, TSL Forms): `LB` + D-pad Left/Right picks the
 ///   slot, `LB` + D-pad Up/Down cycles its entries, and `LB` + `A` uses or
@@ -883,7 +884,7 @@ fn navigate_kotor_hud(
     mut hud_model: ResMut<kotor_hud_model::KotorHudModel>,
     mut ui: Option<ResMut<Ui>>,
     (presented, own_seat): (Option<Res<PresentedSnapshot>>, Option<Res<OwnSeat>>),
-    mod_inputs: Option<Res<ActiveModInputs>>,
+    (mod_inputs, vehicle): (Option<Res<ActiveModInputs>>, Option<Res<VehicleUse>>),
     (mut outgoing, mut acted, mut targeted, mut actions): (
         Option<ResMut<Outgoing>>,
         Option<ResMut<Acted>>,
@@ -991,7 +992,8 @@ fn navigate_kotor_hud(
     let up = presses.any(&[GamepadButton::DPadUp]);
     let down = presses.any(&[GamepadButton::DPadDown]);
     let a_pressed = presses.any(&[GamepadButton::South]);
-    let x_pressed = presses.any(&[GamepadButton::West]);
+    let boards = vehicle.is_some_and(|vehicle| vehicle.offers);
+    let x_pressed = !boards && presses.any(&[GamepadButton::West]);
     let r_pressed = keys
         .as_deref()
         .is_some_and(|k| k.just_pressed(KeyCode::KeyR));

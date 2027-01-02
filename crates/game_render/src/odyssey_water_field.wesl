@@ -84,7 +84,12 @@ struct WaterParams {
 
 // Whether the area has water files, so the field holds its water.
 fn water_field_on() -> bool {
+@if(DOORWAY_OWN) {
+    // The field is that of the shown cell.
+    return false;
+} @else {
     return water_params.info.x > 0.5;
+}
 }
 
 struct WaterPoint {

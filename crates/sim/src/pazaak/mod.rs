@@ -8,8 +8,6 @@
 use std::collections::BTreeMap;
 
 mod game;
-#[cfg(feature = "probes")]
-pub mod probes;
 
 pub use game::{
     END_MS, Laid, Match, Move, OPPONENT_MS, Outcome, PLAYER, Phase, SET_MS, SETS_TO_WIN, Side,
@@ -251,14 +249,14 @@ pub(crate) fn decode_slot(input: &mut Reader) -> Result<Option<Card>, DecodeErro
 
 /// The matches under way, counted in a byte (a snapshot's and the scripts'
 /// state's): one a player body, so a handful at most.
-pub(crate) fn encode_tables(tables: &[Match], out: &mut Writer) {
+pub fn encode_tables(tables: &[Match], out: &mut Writer) {
     out.u8(u8::try_from(tables.len()).expect("a match a player body"));
     for table in tables {
         table.encode(out);
     }
 }
 
-pub(crate) fn decode_tables(input: &mut Reader) -> Result<Vec<Match>, DecodeError> {
+pub fn decode_tables(input: &mut Reader) -> Result<Vec<Match>, DecodeError> {
     (0..input.u8()?).map(|_| Match::decode(input)).collect()
 }
 

@@ -1,0 +1,22 @@
+schema = 1
+record = "kjk.vehicles:object/person_adrift"
+
+# Somebody who left a ship in space without an escape pod. The character sits in the seat, and
+# nothing else is drawn. A pilot with a free seat takes the character on board. A beacon in the
+# suit makes it as easy to find as a small ship. Ships fly through it, and shots do nothing to it.
+[fields]
+name = "Person Adrift"
+hull = [{ at = [0.0, 0.0, 0.0], half = [0.35, 0.35, 0.95] }]
+solid = false
+signature = 1.0
+use_m = 40.0
+use_text = "Take the person on board"
+used_up = true
+
+[fields.seats.suit]
+kind = "passenger"
+# The middle of the body is in the middle of the object.
+at = [0.0, 0.0, -0.3]
+# Somebody without a hold on the ground.
+pose = "choke"
+camera = "orbit"

@@ -74,7 +74,8 @@ impl CellPool {
         }
         let (done, returned) = channel();
         let waiting = Arc::new(Mutex::new(Waiting {
-            cells: std::mem::take(cells).into_iter().enumerate().collect(),
+            left: (0..cells.len()).collect(),
+            cells: std::mem::take(cells).into_iter().map(Some).collect(),
             width,
             tools: Some((Arc::new(work), done)),
         }));
@@ -131,8 +132,11 @@ type Returned<R> = (CellId, CellWorld, thread::Result<R>);
 
 /// The cells that no thread has begun yet.
 struct Waiting<W, R> {
-    /// Each with its place among all cells.
-    cells: Vec<(usize, (CellId, CellWorld))>,
+    /// The places of these cells in `cells`, by rising number.
+    left: Vec<usize>,
+    /// All cells. There is nothing in the place of one that a thread has. A cell is large, so the
+    /// others stay where they are when one is taken.
+    cells: Vec<Option<(CellId, CellWorld)>>,
     /// How many threads there are.
     width: usize,
     /// The work and the way back to the caller. They go with the last cell. A
@@ -147,14 +151,15 @@ fn work_on<W: Fn(&mut CellWorld) -> R, R>(waiting: &Mutex<Waiting<W, R>>, own: u
         let mut waiting = waiting
             .lock()
             .expect("no thread panics while it takes a cell");
-        let (work, done) = match waiting.cells.len() {
+        let (work, done) = match waiting.left.len() {
             1 => waiting.tools.take(),
             _ => waiting.tools.clone(),
         }?;
         let width = waiting.width;
-        let mut places = waiting.cells.iter().map(|(place, _)| place % width);
+        let mut places = waiting.left.iter().map(|place| place % width);
         let at = places.position(|thread| thread == own).unwrap_or(0);
-        let (_, cell) = waiting.cells.remove(at);
+        let place = waiting.left.remove(at);
+        let cell = waiting.cells[place].take()?;
         Some((cell, work, done))
     };
     while let Some(((id, mut cell), work, done)) = next() {

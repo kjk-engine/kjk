@@ -122,7 +122,7 @@ pub(crate) fn note_play(snapshot: &sim::Snapshot, level: &sim::Level, seat: Opti
     let area = level.module().map_or("", |m| m.area.as_str());
     let talk = seat
         .and_then(|seat| snapshot.talk_for(seat))
-        .or_else(|| snapshot.talk.conversations.first());
+        .or_else(|| snapshot.talk.here().next());
     if let Ok(crumbs) = CRUMBS.lock()
         && snapshot.tick != 0
         && crumbs.tick == snapshot.tick

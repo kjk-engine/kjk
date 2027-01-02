@@ -1,0 +1,14 @@
+schema = 1
+record = "kjk.vehicles:shot/light_laser"
+
+[fields]
+speed_m_s = 600.0
+life_ms = 1600
+radius_m = 0.1
+damage = 25
+damage_type = "kjk.vehicles:damage_type/energy"
+color = [1.0, 0.2, 0.08]
+length_m = 6.0
+width_m = 0.16
+sound = "mgs_sith_fire"
+hit_sound = "mgs_sith_hit"

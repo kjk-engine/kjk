@@ -6,9 +6,9 @@
 //! `probes` (with the `probes` feature, off by default), the
 //! weather's and the emitters' checks.
 
-// `outln!`, the game's `println!` for piped output.
+// `outln!`, `println!` for piped output.
 #[macro_use]
-extern crate kjk_game;
+extern crate outln;
 
 #[cfg(all(
     not(debug_assertions),
@@ -27,21 +27,30 @@ pub mod child_run;
 // The commands that take the most flags, each with its own: a new flag
 // touches its command's file alone.
 mod bark_trunks_cli;
+pub mod cli_bake;
 mod cli_host;
 mod cli_join;
 mod cli_manager;
 pub mod cli_mdl;
 pub mod cli_mod;
+mod cli_mod_audit;
+mod cli_mod_drive;
+mod cli_mod_fight;
 pub mod cli_mod_pkg;
+mod cli_mod_records;
 pub mod cli_mod_wasm;
 mod cli_play;
 mod cli_profile;
 pub mod cli_save;
 mod commands_verb;
 mod coop_digests;
+mod distance_cli;
+mod floor_bake_cli;
 mod floor_unwrap;
 mod golden_verbs;
+mod hanging_bake_cli;
 mod headless_net;
+mod impostor_bake_cli;
 mod installs_report;
 mod levels;
 mod lighting_verbs;
@@ -57,10 +66,7 @@ mod mod_places;
 pub mod mod_preview;
 pub mod mod_reports;
 pub mod mod_scene;
-mod mod_sharing;
-mod mod_template_art;
 pub mod mod_templates;
-pub mod mod_time;
 pub mod mod_tools;
 pub mod mod_trial;
 pub mod mod_try;
@@ -74,19 +80,14 @@ mod rock_seams_cli;
 mod room_export;
 pub mod room_part;
 mod rules_page;
-mod run_folder;
 #[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod script_try;
 mod show;
+mod sky_ships_cli;
 pub mod speed_try;
 #[cfg_attr(not(feature = "editor_tools"), allow(dead_code))]
 mod talk_run;
 mod texture_export;
-mod floor_bake_cli;
-mod hanging_bake_cli;
-mod distance_cli;
-mod impostor_bake_cli;
-mod sky_ships_cli;
 mod wall_bake_cli;
 mod wall_room_cli;
 
@@ -103,7 +104,7 @@ macro_rules! checks {
     };
 }
 
-checks!(chain, fights, motion, playthrough);
+checks!(chain, motion, playthrough);
 
 /// Declares modules built with the `editor_tools` feature, which the
 /// `probes` feature takes in: the two verbs the level editor runs
@@ -141,6 +142,8 @@ macro_rules! probes {
 #[cfg(feature = "probes")]
 mod classic_force_probes;
 #[cfg(feature = "probes")]
+mod doorway_pictures;
+#[cfg(feature = "probes")]
 mod grapple_probes;
 #[cfg(feature = "probes")]
 mod gui_catalogue;
@@ -149,13 +152,27 @@ mod gui_monkey;
 #[cfg(feature = "probes")]
 mod gui_verbs;
 #[cfg(feature = "probes")]
+mod mod_check_probes;
+#[cfg(feature = "probes")]
+mod mod_event_probes;
+#[cfg(feature = "probes")]
+mod net_host_space_probes;
+#[cfg(feature = "probes")]
 mod power_registry_probes;
 #[cfg(feature = "probes")]
 mod saber_styles_probes;
 #[cfg(feature = "probes")]
 mod sample_mods;
 #[cfg(feature = "probes")]
+mod server_areas_probes;
+#[cfg(feature = "probes")]
+mod server_trial;
+#[cfg(feature = "probes")]
 mod sith_bleed_probes;
+#[cfg(feature = "probes")]
+mod space_pictures;
+#[cfg(feature = "probes")]
+mod space_probes;
 #[cfg(feature = "probes")]
 mod trace_m4;
 
@@ -167,7 +184,6 @@ probes!(
     bench,
     boss_verbs,
     brawl_verbs,
-    check,
     clips,
     collision_ja,
     collision_probes,
@@ -185,8 +201,6 @@ probes!(
     feats_verbs,
     fight_routines_verbs,
     force_verbs,
-    formats,
-    formats_ja,
     game_sweep,
     grenades_verbs,
     impact_verbs,
@@ -213,6 +227,7 @@ probes!(
     net_codec_verb,
     net_feel_verb,
     net_host_cells_verb,
+    net_host_space_verb,
     net_margins_verb,
     net_session_verb,
     net_verbs,
@@ -230,7 +245,6 @@ probes!(
     saber_verbs,
     saves_verbs,
     scene_check,
-    scene_log,
     scene_sweep,
     scenes,
     script_feat_probes,
@@ -240,7 +254,6 @@ probes!(
     sim_probes,
     sim_verbs,
     skeleton_probe,
-    speaker_census,
     specials_verbs,
     stealth_verbs,
     sweep_verbs,
@@ -255,6 +268,15 @@ probes!(
     workbench_probes,
     xp_verbs,
 );
+
+// The parts of the command line that need no game (`crates/headless_verbs`),
+// by the paths they had here (`crate::run_folder`).
+#[cfg(feature = "checks")]
+use headless_verbs::fights;
+pub use headless_verbs::mod_time;
+#[cfg(feature = "probes")]
+use headless_verbs::{check, formats, scene_log, speaker_census};
+use headless_verbs::{mod_sharing, mod_template_art, run_folder};
 
 // The game's modules and session builders the CLI and the verbs name, by
 // their paths here (`crate::scene`, `crate::discover`) as before the split;
@@ -411,6 +433,12 @@ enum Command {
     Mdl {
         #[command(subcommand)]
         cmd: cli_mdl::MdlCommand,
+    },
+    /// Make files from a model that a game needs, such as the shape of a station.
+    /// Opens no window.
+    Bake {
+        #[command(subcommand)]
+        cmd: cli_bake::BakeCommand,
     },
     /// Manage the player's mods and profiles, and scaffold, validate, pack,
     /// sign, verify and test mods. Opens no window.
@@ -1063,6 +1091,12 @@ enum Command {
         /// `kjk-artifacts/checkpoints/<game>-hybrid/`
         #[arg(long, conflicts_with_all = ["droids", "coop"])]
         hybrid: bool,
+        /// Play with this mod folder on top of the clean install. It can be given more than
+        /// once, and the last one is the highest. The run folder then also gets
+        /// `mod_events.txt` with every event that mods can hear, and `facts.json` says what the
+        /// code of each mod cost
+        #[arg(long = "mod", value_name = "FOLDER")]
+        mods: Vec<std::path::PathBuf>,
     },
     /// A game's routes (`data/routes/<game>/`) played through as the chain
     /// they make, each from the checkpoint its header names, the branches
@@ -1607,7 +1641,7 @@ pub fn commands() -> clap::Command {
 /// runs with no rendering system and no commit stamp, so
 /// `kjk_game::build_stamp` gives `dev` and `unknown`.
 pub fn dispatch_cli_for_test(args: &[&str]) -> Result<ExitCode, String> {
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     game_render::runtime::install(&[]);
     let line: Vec<String> = std::iter::once("kjk")
         .chain(args.iter().copied())
@@ -1630,7 +1664,7 @@ pub fn verify_profile_handlers(
     discovery: &vfs::Discovery,
     profile: &std::sync::Arc<kjk_game::profile::LoadedProfile>,
 ) -> Vec<(&'static str, Result<(), String>)> {
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    set_engine();
     game_render::runtime::install(&[]);
     let module_res =
         viewer::load_module_with(discovery, "tsl", "001ebo", Some(profile.as_ref()), None)
@@ -1715,15 +1749,70 @@ fn linux_environment() {
 /// hands to `run` (`crates/launcher/build.rs`).
 pub use kjk_game::BuildStamp;
 
+/// Which views of the vehicles of kjk a program has. Each of them is a plugin of its own, so a
+/// project can leave one out and put its own in its place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VehicleViews {
+    /// The vehicles, the ships, their shots and their effects
+    /// (`game_vehicles::VehicleDrawingPlugin`).
+    pub drawing: bool,
+    /// The lines and marks on the screen (`game_vehicles::VehicleHudPlugin`).
+    pub hud: bool,
+    /// The cameras of the seats (`kjk_game::hud_api::VehicleCameraPlugin`).
+    pub cameras: bool,
+}
+
+impl Default for VehicleViews {
+    fn default() -> Self {
+        Self {
+            drawing: true,
+            hud: true,
+            cameras: true,
+        }
+    }
+}
+
+/// What a program is made of that uses this library
+/// (`docs/modding-sdk/native/README.md`).
+pub struct Program {
+    pub stamp: BuildStamp,
+    /// The rendering systems in crates of their own (`kjk_game::systems`).
+    pub systems: &'static [kjk_game::systems::SystemCrate],
+    /// The crates of a project that take part in the simulation. They come after those of kjk.
+    pub parts: &'static [sim::Register],
+    pub vehicle_views: VehicleViews,
+}
+
 /// Parses the command line and runs what it asks for, with the program's
 /// commit stamp and the rendering systems in crates of their own that the
 /// program `kjk` hands in (`kjk_game::systems`). The program stamps itself,
 /// because only its build sees every crate it is built from, the rendering
 /// systems among them.
 pub fn run(stamp: BuildStamp, systems: &'static [kjk_game::systems::SystemCrate]) -> ExitCode {
-    kjk_game::set_build_stamp(stamp);
-    game_render::runtime::install(systems);
-    sim::set_default_stage_plugins(builtin_stage_plugins());
+    run_program(Program {
+        stamp,
+        systems,
+        parts: &[],
+        vehicle_views: VehicleViews::default(),
+    })
+}
+
+/// The same for the program of a project, which can have more than `kjk`.
+pub fn run_program(program: Program) -> ExitCode {
+    #[cfg(feature = "probes")]
+    vehicle_probes::begin();
+    kjk_game::set_build_stamp(program.stamp);
+    game_render::runtime::install(program.systems);
+    match engine_with(program.parts) {
+        // This is the first call, so nobody has asked for the engine yet.
+        Ok(engine) => drop(ENGINE.set(engine)),
+        Err(why) => {
+            eprintln!("this program cannot start: {why}");
+            return ExitCode::from(2);
+        }
+    }
+    let _ = VEHICLE_VIEWS.set(program.vehicle_views);
+    set_engine();
     launch_times::start();
     sim::combat::choose::log_choices(
         std::env::var_os("KJK_CHOICE_LOG").is_some_and(|value| value == "1"),
@@ -1873,6 +1962,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
             coop,
             coop_netem,
             hybrid,
+            mods,
         }) => {
             if coop && let Err(error) = net::netem::Conditions::parse(&coop_netem) {
                 eprintln!("--coop-netem: {error}");
@@ -1932,6 +2022,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
                         coop,
                         coop_netem,
                         hybrid,
+                        mods,
                     },
                 ),
                 Err(error) => {
@@ -2229,6 +2320,7 @@ fn dispatch(cli: Cli, size: (u32, u32)) -> ExitCode {
         Some(Command::Games) => games(),
         Some(Command::Installs { json, check }) => installs_report::run(json, check),
         Some(Command::Mdl { cmd }) => cli_mdl::run(cmd),
+        Some(Command::Bake { cmd }) => cli_bake::run(cmd),
         Some(Command::Mod { cmd }) => cli_mod::run(cmd, cli.profile.as_deref()),
         Some(Command::Save { cmd }) => cli_save::run(cmd),
         Some(Command::Profile { cmd }) => cli_profile::run(cmd, cli.profile.as_deref()),
@@ -2674,14 +2766,64 @@ fn launch(
     })
 }
 
+static ENGINE: std::sync::OnceLock<sim::Engine> = std::sync::OnceLock::new();
+static VEHICLE_VIEWS: std::sync::OnceLock<VehicleViews> = std::sync::OnceLock::new();
+
+/// What this program consists of: its combat, its vehicles (the feature `vehicles`), its star
+/// systems (the feature `space`) and the crates of a project ([`Program::parts`]).
+///
+/// # Panics
+///
+/// Panics when two of the crates of kjk have the same name or a record of kjk is
+/// wrong. Every start of the program would do this, so no such build is released.
+pub fn engine() -> &'static sim::Engine {
+    ENGINE.get_or_init(|| engine_with(&[]).unwrap_or_else(|error| panic!("{error}")))
+}
+
+/// The crates of kjk and then `parts`.
+pub fn engine_with(parts: &[sim::Register]) -> Result<sim::Engine, sim::EngineError> {
+    let own: &[sim::Register] = &[
+        combat_builtin::register,
+        faction_builtin::register,
+        #[cfg(feature = "vehicles")]
+        vehicle_builtin::register,
+        #[cfg(feature = "space")]
+        space_builtin::register,
+        #[cfg(feature = "space")]
+        space_kotor::register,
+    ];
+    sim::Engine::of(own.iter().chain(parts).copied())
+}
+
+/// Adds the views of vehicles that `views` names.
+fn add_vehicle_views(app: &mut bevy::prelude::App, views: VehicleViews) {
+    if views.drawing {
+        app.add_plugins(game_vehicles::VehicleDrawingPlugin::<
+            game_render::render_hub::Hub,
+        >::default());
+    }
+    if views.hud {
+        app.add_plugins(game_vehicles::VehicleHudPlugin);
+    }
+    if views.cameras {
+        app.add_plugins(kjk_game::hud_api::VehicleCameraPlugin);
+    }
+}
+
+/// Gives the simulation and the game what this build consists of.
+fn set_engine() {
+    sim::set_default_stage_plugins(builtin_stage_plugins());
+    kjk_game::installs::set_engine(engine().clone());
+}
+
 /// Built-in stage plugins registered into `sim`'s tick schedule by `kjk`.
-pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::StagePlugin>]> {
-    combat_builtin::stage_plugins()
+pub fn builtin_stage_plugins() -> std::sync::Arc<[std::sync::Arc<dyn sim::SimPlugin>]> {
+    engine().stages()
 }
 
 /// Built-in native combat modes compiled into this build of `kjk`.
 pub fn builtin_combat_modes() -> sim::CombatModeRegistry {
-    combat_builtin::combat_modes()
+    engine().combat_modes().clone()
 }
 
 fn play(script: &str, headless: bool, size: (u32, u32), scene: runtime::Scene) -> ExitCode {
@@ -2713,19 +2855,19 @@ fn play_with_context(
     let restart_bake = bake.clone();
     let plugins: Option<runtime::AddPlugins> = match &scene {
         runtime::Scene::Empty | runtime::Scene::Launch(_) => {
-            #[cfg(any(feature = "combat-action", feature = "combat-rtwp"))]
-            {
-                Some(Box::new(|app: &mut bevy::prelude::App| {
-                    #[cfg(feature = "combat-action")]
-                    app.add_plugins(game_action_hud::ActionHudPlugin);
-                    #[cfg(feature = "combat-rtwp")]
-                    app.add_plugins(game_rtwp_hud::RtwpPlugin);
-                }))
-            }
-            #[cfg(not(any(feature = "combat-action", feature = "combat-rtwp")))]
-            {
-                None
-            }
+            Some(Box::new(|app: &mut bevy::prelude::App| {
+                #[cfg(feature = "combat-action")]
+                app.add_plugins(game_action_hud::ActionHudPlugin);
+                #[cfg(feature = "combat-rtwp")]
+                app.add_plugins(game_rtwp_hud::RtwpPlugin);
+                add_vehicle_views(
+                    app,
+                    VEHICLE_VIEWS
+                        .get()
+                        .copied()
+                        .unwrap_or_else(Default::default),
+                );
+            }))
         }
         runtime::Scene::Sim(_) => {
             #[cfg(feature = "combat-action")]

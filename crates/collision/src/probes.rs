@@ -154,6 +154,26 @@ pub fn synthetic() -> Probes {
         !t.hit(),
     );
 
+    // Triangles with a corner no game file has, as a damaged one does.
+    let mut builder = LevelBuilder::new();
+    let wrong = [3.0e5, -1.0e10, 1.0e25, f32::INFINITY, f32::NAN];
+    for far in wrong {
+        builder.triangle(
+            [[-40.0, -40.0, 0.0], [far, -4.0, 9.0], [0.0, 4.0, far]],
+            Tag::level(Contents::SOLID, 0),
+        );
+    }
+    let refused = builder.refused;
+    let t = builder
+        .build()
+        .trace([7.0; 3], [8.0; 3], &player, Contents::PLAYER_SOLID);
+    probes.check(
+        "damaged_triangles",
+        "a triangle with a corner more than 100 km out, or that is no number, is refused, and a player stands and moves free of it",
+        Some(t),
+        refused == wrong.len() && !t.hit(),
+    );
+
     // A floor triangle under a falling player.
     let mut builder = LevelBuilder::new();
     builder.triangle(

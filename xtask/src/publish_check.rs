@@ -100,7 +100,7 @@ const REFERENCES: &[&str] = &["openjk", "quake", "reone", "xoreos"];
 
 /// The owner-approved places that may name the references and say how they
 /// were used: the licence notice and the contributors' rules.
-const PROVENANCE_FILES: &[&str] = &["NOTICE", "README.md", "CONTRIBUTING.md", "AGENT.md"];
+const PROVENANCE_FILES: &[&str] = &["NOTICE", "README.md", "CONTRIBUTING.md", "AGENTS.md"];
 
 /// Names with a reference prefix that are not the references': the games'
 /// own NWScript constants (`NPC_PLAYER`, TSL's `NPC_ATTON`, `NPC_AISTYLE_*`),

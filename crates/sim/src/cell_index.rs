@@ -11,10 +11,11 @@ use bevy_ecs::observer::On;
 use bevy_ecs::prelude::{Component, Entity, Has, Query, ResMut, Resource, World};
 use bevy_ecs::query::Allow;
 use sim_core::{CellId, SimId};
-use sim_world::{Avatar, Away, Id, Object};
+use sim_world::{Absent, Avatar, Away, Id, Object};
 
 use crate::cell_world::CellWorld;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 
 type Cells = BTreeMap<CellId, CellWorld>;
 
@@ -61,10 +62,12 @@ impl CellIndex {
             noted.entities.clear();
             noted.seats.clear();
         }
-        let mut all = world.query_filtered::<(&Id, Option<&Avatar>, Has<Object>), Allow<Away>>();
-        for (id, avatar, object) in all.iter(world) {
+        let mut all = world
+            .kept_filtered::<(&Id, Option<&Avatar>, Option<&Absent>, Has<Object>), Allow<Away>>();
+        for (id, avatar, absent, object) in all.iter(world) {
             self.entities.insert(id.0, cell);
-            let Some(Avatar(seat)) = avatar else {
+            let seat = avatar.map(|avatar| &avatar.0);
+            let Some(seat) = seat.or(absent.map(|absent| &absent.seat)) else {
                 continue;
             };
             // Right after a load, the own character of a player who plays a
@@ -116,10 +119,26 @@ impl Known for Avatar {
     }
 }
 
+/// A player who is away is still where the character is, because the player comes back there.
+impl Known for Absent {
+    type Key = Seat;
+    fn key(&self) -> Seat {
+        self.seat
+    }
+    fn notes(noted: &mut Noted) -> &mut Vec<(Seat, i32)> {
+        &mut noted.seats
+    }
+}
+
 /// Lets observers note who comes into `world` and who leaves it.
 fn watch(world: &mut World) {
     world.insert_resource(Noted::default());
-    let observers = [observe::<Id>(world), observe::<Avatar>(world)].concat();
+    let observers = [
+        observe::<Id>(world),
+        observe::<Avatar>(world),
+        observe::<Absent>(world),
+    ]
+    .concat();
     world.resource_mut::<Noted>().observers = observers;
 }
 

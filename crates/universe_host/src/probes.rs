@@ -2,21 +2,24 @@
 //! (`rig`), part of `kjk net probes`.
 
 mod ahead;
+mod areas;
 mod bad_link;
 mod changes;
+mod characters;
 mod compared;
 mod corrections;
 pub mod craft;
 mod drawn;
 mod fights;
 mod hostile;
-mod liar;
+pub mod liar;
 mod limits;
 mod modules;
 mod places;
-mod player;
+pub mod player;
 mod players;
-mod rig;
+pub mod rig;
+mod saving;
 mod sessions;
 mod ship;
 mod times;
@@ -42,15 +45,22 @@ pub type Session = (&'static str, fn(&mut Probes));
 pub fn groups() -> Vec<Group> {
     vec![
         ("a crowd with cells", || play(&[limits::CROWD])),
+        ("a crowd in front of an area", || play(&[limits::FULL_AREA])),
         ("sessions with cells", || play(&sessions())),
     ]
 }
 
-/// Every session but the one with a crowd.
+/// The sessions with 64 players. Each of them needs 3 GB.
+pub fn crowds() -> Vec<Session> {
+    vec![limits::CROWD, limits::FULL_AREA]
+}
+
+/// Every session but those with a crowd.
 pub fn sessions() -> Vec<Session> {
     [
         sessions::SESSIONS,
         changes::SESSIONS,
+        areas::SESSIONS,
         limits::SESSIONS,
         hostile::SESSIONS,
         waits::SESSIONS,
@@ -59,6 +69,8 @@ pub fn sessions() -> Vec<Session> {
         fights::SESSIONS,
         ship::SESSIONS,
         visitors::SESSIONS,
+        characters::SESSIONS,
+        saving::SESSIONS,
     ]
     .concat()
 }

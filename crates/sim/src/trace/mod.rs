@@ -26,21 +26,16 @@
 //!   stance sets' probes check (`stance_probes`);
 //! - `diff`: the first divergence between two traces.
 
-pub mod deflection_probes;
 mod diff;
-pub mod duel_probes;
-pub mod duelling_probes;
-pub(crate) mod duels;
+pub mod duels;
 mod geometry;
 mod movement;
 mod moves;
 mod record;
 mod rules;
-pub mod saber_fall_probes;
 mod scenario;
-pub mod stance_probes;
+pub mod stages;
 pub mod stances;
-pub mod style_probes;
 
 use std::path::{Path, PathBuf};
 

@@ -222,7 +222,7 @@ fn room_light_weight(light: GpuLight, position: vec3<f32>, normal: vec3<f32>, ro
 // takes the share of each light it blocks, so it never takes more than the
 // lightmap holds. It always leaves `ROOM_KEPT` of the baked light. A
 // fight's light is not in the lightmap, so its shadow is taken where its
-// light is added (`combat_lights`).
+// light is added (`combat_lights_fused`).
 //
 // `sunlit` is the share of the suns that reaches the point, where the
 // lightmap knows it, and 1 elsewhere. A sun's shadow takes that share of the

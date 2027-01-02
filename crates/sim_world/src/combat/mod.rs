@@ -15,6 +15,7 @@ pub mod gesture;
 pub mod grab;
 pub mod grenades;
 pub mod hits;
+pub mod hold;
 pub mod idle;
 pub mod items;
 pub mod missiles;

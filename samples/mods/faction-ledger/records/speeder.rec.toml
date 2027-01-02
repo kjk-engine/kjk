@@ -1,0 +1,40 @@
+# The bike of the Dock Guild. Only its members can sit on it, and only a warden can drive it.
+schema = 1
+
+[[records]]
+record = "faction-ledger:vehicle/dock_speeder"
+[records.fields]
+name = "Dock Guild speeder"
+model = "plc_swpbike1"
+model_at = [0.0, 0.0, -0.9]
+model_turn_deg = [180.0, 0.0, 0.0]
+mass_kg = 320
+hull = [
+    { at = [-1.4, 0.0, -0.13], half = [2.0, 0.32, 0.37] },
+    { at = [1.35, 0.68, -0.18], half = [2.0, 0.4, 0.23] },
+    { at = [1.35, -0.68, -0.18], half = [2.0, 0.4, 0.23] },
+]
+tuning = { air = "kjk.vehicles:handling/speeder_hover" }
+hull_points = 400
+signature = 0.3
+
+[records.fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [-0.75, 0.0, 0.2]
+pose = "kjk.vehicles:anim/ride_low"
+channels = ["flight"]
+camera = "chase_low"
+exits = [[-1.2, 1.2, -0.4], [-1.2, -1.2, -0.4]]
+open = true
+faction = "faction-ledger:faction/dock_guild"
+rank = "warden"
+
+[records.fields.seats.passenger]
+order = 1
+kind = "passenger"
+at = [-1.45, 0.0, 0.4]
+pose = "kjk.vehicles:anim/ride_upright"
+exits = [[-1.8, 1.2, -0.4], [-1.8, -1.2, -0.4]]
+open = true
+faction = "faction-ledger:faction/dock_guild"

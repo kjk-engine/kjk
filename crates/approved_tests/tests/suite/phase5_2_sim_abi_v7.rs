@@ -1000,7 +1000,7 @@ fn sim_cmds_combat_blow_exchange_temp_mod_queue_events_and_autopause() {
 fn fire_script_event_and_nav_goal_move_and_cancel() {
     approved_tests::init_stage_plugins();
     // Use `timing::crowd` (a module with creature objects that carry script hooks).
-    let (level, _) = sim::timing::crowd(5, false, 0);
+    let (level, _) = sim_probes::timing::crowd(5, false, 0);
     let mut world = SimWorld::new(WorldConfig::one_seat(), level).expect("crowd world");
     let snap = world.snapshot();
     let player_id = snap.body(Seat(0)).expect("player").id;
@@ -1912,7 +1912,7 @@ fn fire_script_event_records_what_the_game_records() {
         ("ScriptOnNotice", "k_notice"),
         ("ScriptEndRound", "k_end_round"),
     ];
-    let (level, _) = sim::timing::crowd(5, false, 0);
+    let (level, _) = sim_probes::timing::crowd(5, false, 0);
     let mut module = (**level.module().expect("the crowd's module")).clone();
     for placement in &mut module.placements {
         if let Placement::Own(facts) = placement

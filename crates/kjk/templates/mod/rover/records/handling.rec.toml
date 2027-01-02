@@ -1,0 +1,23 @@
+# How the vehicle drives.
+schema = 1
+record = "{{ID}}:handling/my_rover"
+
+[fields]
+# `wheeled` is the model for vehicles with wheels or tracks.
+model = "wheeled"
+# With `tracks` the vehicle turns on the spot, like a tank.
+steering = "wheels"
+top_speed_m_s = 25.0
+# The speed while the boost key is held.
+boost_speed_m_s = 35.0
+# How much faster and slower the vehicle gets each second.
+accel_m_s2 = 7.0
+brake_m_s2 = 12.0
+# How far the vehicle turns in a second at most, in degrees.
+turn_deg_s = 80.0
+# How wide its tightest turn is.
+turn_radius_m = 6.0
+# A small number makes the springs soft.
+spring_hz = 1.8
+# How far a wheel can move up from its place, and how far down.
+travel_m = 0.25

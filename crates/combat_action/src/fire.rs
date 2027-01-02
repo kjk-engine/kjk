@@ -8,6 +8,7 @@ pub mod pair;
 pub mod specials;
 
 use sim_world::combat::weapons;
+use sim_world::craft::Attached;
 
 use bevy_ecs::prelude::*;
 use collision::{Bodies, Contents, Extents, UNIT};
@@ -63,6 +64,20 @@ pub fn raise_to_aim(
     fighter.shooting.aim_step_with_rules(raising, msec, book);
 }
 
+/// How fast, over the ground, a bolt flies along `direction` that leaves a gun with `speed` while the
+/// shooter moves with `carried`. The bolt goes where the shooter aims. A shooter that is faster than
+/// the bolt cannot fire that way, and the bolt keeps its own speed then.
+fn along(direction: [f32; 3], speed: f32, carried: [f32; 3]) -> f32 {
+    let with = math::dot(direction, carried);
+    let left = with * with - math::dot(carried, carried) + speed * speed;
+    let over = with + math::fmax(left, 0.0).sqrt();
+    if left >= 0.0 && over > 0.0 {
+        over
+    } else {
+        speed
+    }
+}
+
 /// Processes ranged firing, item use, and grenade throws in character order.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fire(
@@ -89,10 +104,11 @@ pub fn fire(
         Res<SceneStrikes>,
     ),
     (mut casts, mut spent): (ResMut<Casts>, ResMut<Spent>),
-    (objects, placed, mines): (
+    (objects, placed, mines, riders): (
         Query<&Object>,
         Query<(&Id, &Object)>,
         Query<(&Id, &Object, &Placed)>,
+        Query<&Id, With<Attached>>,
     ),
     mut actors: Query<(
         &Id,
@@ -130,7 +146,8 @@ pub fn fire(
                     in_party(avatar, &fighting.0),
                 )
             }),
-    );
+    )
+    .with_rivals(&reputation.0);
     let regard = Regard::of(level.repute.as_ref(), &reputation.0, &regard_factions.0);
     let bashable = object_bodies(
         placed
@@ -155,10 +172,12 @@ pub fn fire(
         .collect();
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, avatar, ..)| (avatar.is_none(), avatar.map(|a| a.0), id.0));
+    let riders: Vec<SimId> = riders.iter().map(|id| id.0).collect();
     for (id, avatar, object, sheet, mut player, mut fighting) in actors {
         if clock.reason == StepReason::Predict && !played(id.0, avatar, lent) {
             continue;
         }
+        let carried = riders.contains(&id.0).then_some(player.0.velocity);
         let fighter = &mut fighting.0;
         if disabled_shooter(fighter, clock.time_ms) {
             continue;
@@ -206,9 +225,14 @@ pub fn fire(
                     math::length(math::sub(at, here)) <= squad_reach
                         && party == my_party
                         && (party || faction == my_faction)
+                        && !reputation.0.parts(id.0.0, other.0)
                 });
                 if near {
-                    heals.0.push((other, i32::from(points) * 100));
+                    heals.0.push(sim_world::Heal {
+                        by: id.0,
+                        to: other,
+                        amount: i32::from(points) * 100,
+                    });
                 }
             }
         }
@@ -503,7 +527,10 @@ pub fn fire(
                 }
                 _ => None,
             };
-            let rewound = view.map(|tick| history.targets_at(tick, level.friendly_fire));
+            let rewound = view.map(|tick| {
+                let then = history.targets_at(tick, level.friendly_fire);
+                then.with_rivals(&reputation.0)
+            });
             let active_targets = rewound.as_ref().unwrap_or(&targets);
             let bodies = shots.met(id.0, active_targets.met_by(id.0));
             let lag_ms = view.map_or(0, |tick| (clock.tick - tick) * u64::from(clock.msec));
@@ -516,8 +543,9 @@ pub fn fire(
                 ([0.0; 2], spec.spread, 0.0)
             } else {
                 let kick = bloom::kick_at_with_rules(&step_shooting, now, rulebook);
+                let on_ground = carried.map(|_| bloom::seated(ps));
                 let (cone, aim_sway) = bloom::shot_spread_and_sway_with_rules(
-                    ps,
+                    on_ground.as_ref().unwrap_or(ps),
                     &step_shooting,
                     blaster,
                     spec.shards,
@@ -646,6 +674,11 @@ pub fn fire(
                         }
                     }
                     Some(speed) => {
+                        // A bolt keeps the speed of the vehicle that its shooter sits in.
+                        let speed = match carried {
+                            Some(vehicle) => along(direction, speed, vehicle),
+                            None => speed,
+                        };
                         let velocity = scale(direction, speed).map(f32::round_ties_even);
                         let bolt = Missile {
                             owner: id.0,

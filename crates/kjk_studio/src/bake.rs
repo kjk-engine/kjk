@@ -432,7 +432,7 @@ fn detail_bake(
     }
     .line()?;
     let request = match &plan.entry.sun_args {
-        Some(suns) => Request::Suns(suns.clone()).line()? + &request,
+        Some(suns) => Request::Suns(suns.clone()).line()? + request.as_str(),
         None => request,
     };
     let mut open = OPEN

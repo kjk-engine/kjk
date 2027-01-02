@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use net::codec::{CellRebuilt, CellState};
 use net::session::cells_client::Past;
-use sim::{CellId, SimId, Snapshot};
+use sim::{CellId, Seat, SimId, Snapshot};
 
 /// The worlds of one cell on the host.
 #[derive(Default)]
@@ -52,9 +52,10 @@ impl Compared {
 
     /// Compares a snapshot of `cell` with the host's world. `made` is None when
     /// the client does not have it any more. `classic` is the tick of the
-    /// client's last snapshot in the classic form.
+    /// client's last snapshot in the classic form, and `seat` is its seat.
     pub fn look(
         &mut self,
+        seat: Option<Seat>,
         cell: CellId,
         made: Option<&CellRebuilt>,
         past: &BTreeMap<CellId, World>,
@@ -81,7 +82,10 @@ impl Compared {
             _ => 0,
         };
         let hidden = &self.hidden;
-        for what in world.past.faults(made, from, |id| hidden.contains(&id)) {
+        for what in world
+            .past
+            .faults(made, from, seat, |id| hidden.contains(&id))
+        {
             self.fault(what);
         }
         if self.names_hidden(&made.snapshot) {

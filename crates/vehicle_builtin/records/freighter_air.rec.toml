@@ -1,0 +1,21 @@
+schema = 1
+record = "kjk.vehicles:handling/freighter_air"
+
+[fields]
+model = "atmosphere"
+top_speed_m_s = 80.0
+boost_speed_m_s = 130.0
+reverse_speed_m_s = 12.0
+strafe_speed_m_s = 12.0
+climb_speed_m_s = 10.0
+stall_speed_m_s = 30.0
+accel_m_s2 = 18.0
+brake_m_s2 = 24.0
+coast_m_s2 = 12.0
+strafe_accel_m_s2 = 15.0
+repulsor_m_s2 = 35.0
+most_lift_g = 3.0
+pitch_deg_s = 45.0
+yaw_deg_s = 35.0
+roll_deg_s = 60.0
+turn_response_hz = 2.0

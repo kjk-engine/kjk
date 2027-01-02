@@ -37,6 +37,7 @@ pub const SESSIONS: &[Session] = &[
     ),
     ("a cell leaves the set", leaves),
     ("a break", breaks),
+    ("the solo mode of the first player", solo),
     ("another module", installs),
     ("loads on a bad link", loads_on_a_bad_link),
 ];
@@ -99,6 +100,38 @@ fn four_seats(probes: &mut Probes) {
         "each client has only the cells of its set, and every snapshot is the host's",
         classic && same && homes == [Some(A), Some(B), Some(B), Some(A)] && crossings == 6,
         &format!("everybody began in the classic form: {classic}; the clients have {sets:?} cells; {crossings} crossings"),
+    );
+}
+
+/// The companions follow the first player. Nobody else can tell them to stay behind.
+fn solo(probes: &mut Probes) {
+    let mut rig = Rig::new(two_and_one(2, [3, 3, 0], AddedInterest::default()), |_| {});
+    rig.gather(2);
+    for seat in 0..2 {
+        rig.wait_live(seat, B);
+    }
+    rig.walk(1, B);
+    let mut found = Vec::new();
+    for (seat, on) in [(1, true), (0, true), (1, false), (0, false)] {
+        rig.guests[seat].client.act(Action::Solo(on));
+        rig.run(1.0);
+        found.push([A, B].map(|cell| rig.world(cell).map(|world| world.solo)));
+    }
+    let asked = rig
+        .recording()
+        .ticks
+        .iter()
+        .flat_map(|tick| tick.input.actions());
+    let asked = asked
+        .filter(|(_, action)| matches!(action.bare(), Action::Solo(_)))
+        .count();
+    let expected = [false, true, true, false].map(|on| [Some(on); 2]);
+    rig.end(
+        probes,
+        "the solo mode of the first player",
+        "the second player turns it on and nothing changes, the first one turns it on in every cell, the second one cannot turn it off, and the first one can",
+        found == expected && asked == 4,
+        &format!("{asked} requests reached the world; the solo mode in the two cells after each of them: {found:?}"),
     );
 }
 

@@ -102,7 +102,7 @@ fn entity_part_mods_preserve_hash_parity_and_corruption_attribution() {
     }
 
     // 1. Unmodded snapshot: zero entity.mods allocs, exact Parts::hash == Snapshot::hash.
-    let (level, unmodded_snap) = sim::timing::crowd(16, false, 0);
+    let (level, unmodded_snap) = sim_probes::timing::crowd(16, false, 0);
     let unmodded_parts = unmodded_snap.split();
     assert_eq!(unmodded_parts.hash(), unmodded_snap.hash());
     let empty = empty_entity_mods();
@@ -292,7 +292,7 @@ mirror = { from = "internal", every_ms = 80 }
         to_local: 1,
         every_ms: 80, // 80 ms / 8 ms = 10 ticks period
     }];
-    let (base_level, start) = sim::timing::crowd(20, false, 0);
+    let (base_level, start) = sim_probes::timing::crowd(20, false, 0);
     let level = base_level.with_mods(Some(Arc::new(MirrorMods { descs, mirrors })));
     let mut world = SimWorld::from_snapshot(&start, level).expect("mirror world");
     let ids: Vec<SimId> = start.entities.iter().map(|e| e.id).collect();

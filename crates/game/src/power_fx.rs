@@ -51,7 +51,7 @@ use collision::{Contents, Extents};
 use sim::buttons;
 use sim::combat::force::{ForceState, Gesture, Power, Shapes};
 use sim::combat::{Missile, Outcome, grenades};
-use sim::{EntityState, SimId, Snapshot};
+use sim::{EntityState, Rebase, SimId, Snapshot};
 
 use crate::fight_effects::FightDrawn;
 use crate::grenade_view;
@@ -266,12 +266,19 @@ fn sound(
 ) {
     let powers = &mut *powers;
     if swap.generation != powers.generation {
-        *powers = Powers {
-            generation: swap.generation,
-            ..Powers::default()
-        };
-        heals.last = None;
-        heals.buffs.clear();
+        match swap.step_since(powers.generation) {
+            Some(step) => {
+                for missile in powers.lobs.values_mut() {
+                    missile.rebase(step.way);
+                }
+            }
+            None => {
+                *powers = Powers::default();
+                heals.last = None;
+                heals.buffs.clear();
+            }
+        }
+        powers.generation = swap.generation;
     }
     powers.rules = live.map(|live| std::sync::Arc::clone(&live.0));
     for snapshot in &presented.1 {
@@ -307,12 +314,15 @@ fn sound(
     for entity in &current.entities {
         if let Some(missile) = entity.missile.filter(|m| m.lob.is_some()) {
             let at = Vec3::from_array(missile.at(current.time_ms));
-            loops.0.push(Hold::at(FUSE_LOOP.to_string(), at));
+            loops.0.push(Hold {
+                who: Some(u64::from(entity.id.0)),
+                ..Hold::at(FUSE_LOOP.to_string(), at)
+            });
         }
     }
     // Borrowed, not copied: a fighter is large, and every entity is looked
     // at each frame.
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     for entity in &current.entities {
         let Some(f) = entity.fighter.as_ref().filter(|f| f.alive()) else {
             continue;
@@ -329,13 +339,19 @@ fn sound(
         ];
         for (until, name) in running {
             if until > now && !(talking && name == "speedloop.wav") {
-                loops.0.push(Hold::at(ja(name), at));
+                loops.0.push(Hold {
+                    who: Some(u64::from(entity.id.0)),
+                    ..Hold::at(ja(name), at)
+                });
             }
         }
         if let Some(shield) = f.pack.shield.filter(|s| s.until > now)
             && let ItemSound::Shield([_, hum, _]) = item_sound(shield.row)
         {
-            loops.0.push(Hold::at(kotor(hum), at));
+            loops.0.push(Hold {
+                who: Some(u64::from(entity.id.0)),
+                ..Hold::at(kotor(hum), at)
+            });
         }
     }
 }
@@ -444,7 +460,7 @@ fn changes(
         (force.rage_until, was.rage_until, "rage.wav", Channel::Auto),
     ];
     // Force Speed makes no sound in a conversation.
-    let talking = !snapshot.talk.conversations.is_empty();
+    let talking = snapshot.talk.here().next().is_some();
     for (until, before_until, name, channel) in toggles {
         if started(until, before_until, now) && !(talking && name == "speed.wav") {
             cues.push(on(entity, ja(name), channel, ms));

@@ -25,7 +25,9 @@
 //! Sending never blocks: a datagram the socket will not take now (its
 //! buffer full) is dropped and counted, as the network would drop it; the
 //! protocol above resends what matters. Receiving reads what has arrived;
-//! a datagram longer than `MAX_DATAGRAM` is dropped whole. An error a
+//! a datagram longer than `MAX_DATAGRAM` is dropped whole. After
+//! `MAX_READS_IN_A_ROW` datagrams `recv` answers once that nothing is there,
+//! so a loop that reads until then always comes to an end. An error a
 //! datagram socket reports for an earlier send (Windows turns an ICMP
 //! "port unreachable" into a connection reset on the next receive) is not
 //! a reason to stop: it is counted and reading goes on (and on host sockets
@@ -42,6 +44,11 @@ use crate::{Datagram, MAX_DATAGRAM, Peer, Transport};
 
 /// Receive errors in a row after which `recv` returns for now.
 const MAX_ERRORS_IN_A_ROW: u32 = 16;
+/// The datagrams read in a row, the ones that are too long among them, after
+/// which `recv` returns for now, also when more are waiting. Without it one
+/// sender who is faster than the reader keeps a host from its next tick. 64
+/// players who each send 60 datagrams a second send 384 in a tenth of a second.
+pub const MAX_READS_IN_A_ROW: u32 = 1_024;
 /// The receive buffer asked of the OS by default (bytes): 2 MiB.
 pub const RECV_BUFFER: usize = 2 << 20;
 /// The send buffer asked of the OS by default (bytes): 1 MiB.
@@ -174,6 +181,8 @@ pub struct Udp {
     recv_buffer: Option<usize>,
     /// The socket `recv` reads first next (they take turns).
     next: usize,
+    /// The datagrams read since `recv` last answered that nothing is there.
+    reads: u32,
     /// The OS's error for the IPv4 socket beside a lone IPv6 one.
     ipv4_refused: Option<String>,
 }
@@ -237,6 +246,7 @@ impl Udp {
             stats: UdpStats::default(),
             recv_buffer,
             next: 0,
+            reads: 0,
             ipv4_refused,
         })
     }
@@ -361,6 +371,19 @@ impl Transport for Udp {
     }
 
     fn recv(&mut self) -> Option<Datagram> {
+        let next = self.read_next();
+        if next.is_none() {
+            self.begin_again();
+        }
+        next
+    }
+}
+
+impl Udp {
+    /// The next datagram. There is none when nothing is there, and when `MAX_READS_IN_A_ROW` were
+    /// read since `begin_again`. The caller says when it begins again. A socket that also reads
+    /// other transports does so only when none of them has anything.
+    pub(super) fn read_next(&mut self) -> Option<Datagram> {
         let count = self.sockets.len();
         for turn in 0..count {
             let index = (self.next + turn) % count;
@@ -371,16 +394,20 @@ impl Transport for Udp {
         }
         None
     }
-}
 
-impl Udp {
+    /// Lets `recv` read `MAX_READS_IN_A_ROW` datagrams again.
+    pub(super) fn begin_again(&mut self) {
+        self.reads = 0;
+    }
+
     /// The next datagram on socket `index`, its sender as plain IPv4 when
     /// it came mapped.
     fn recv_on(&mut self, index: usize) -> Option<Datagram> {
         let mut errors = 0;
-        loop {
+        while self.reads < MAX_READS_IN_A_ROW {
             match self.sockets[index].recv_from(&mut self.buffer) {
                 Ok((len, from)) => {
+                    self.reads += 1;
                     if len > MAX_DATAGRAM {
                         self.stats.oversized += 1;
                         continue;
@@ -405,6 +432,7 @@ impl Udp {
                 }
             }
         }
+        None
     }
 }
 

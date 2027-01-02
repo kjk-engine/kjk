@@ -45,7 +45,7 @@ use super::{Avatar, Clock, Id, Object, Player, Static, containers, scripts};
 use crate::combat::Sheet;
 use crate::combat::sheet::skills;
 use crate::input::Seat;
-use crate::inventory::{Catalog, PARTY};
+use crate::inventory::Catalog;
 use crate::math;
 use crate::module::{ObjectData, ObjectKind};
 use crate::notice::{Notice, Notices, Sound};
@@ -220,7 +220,7 @@ struct Picker {
     at: [f32; 3],
 }
 
-/// The item tagged `tag` that `holder` (the party: `PARTY`) carries, if it
+/// The item tagged `tag` that `holder` (`State::pack_of`) carries, if it
 /// carries one.
 pub(crate) fn carried_tagged(
     state: &State,
@@ -324,7 +324,7 @@ pub(super) fn locks(
             .filter(|lock| !lock.key.is_empty())
             .and_then(|lock| {
                 Some((
-                    carried_tagged(state, catalog, PARTY, &lock.key)?,
+                    carried_tagged(state, catalog, state.pack_of(picker.id.0), &lock.key)?,
                     lock.auto_remove_key,
                 ))
             });
@@ -404,13 +404,13 @@ pub(super) fn refused(
     }
 }
 
-/// The bonus a security spike the party carries (`item`) gives, if it
-/// carries it and it is one.
-fn spike_bonus(state: &State, catalog: &Catalog, item: u32) -> Option<i16> {
+/// The bonus a security spike the party carries (`item`) gives to `user`, if
+/// it carries it and it is one.
+fn spike_bonus(state: &State, catalog: &Catalog, (user, item): (u32, u32)) -> Option<i16> {
     state
         .items
         .get(&item)
-        .filter(|carried| carried.holder == PARTY && carried.slot.is_none())
+        .filter(|carried| carried.holder == state.pack_of(user) && carried.slot.is_none())
         .and_then(|carried| state.item_facts(catalog, &carried.template))
         .map(|facts| i16::from(facts.tools))
         .filter(|tools| *tools > 0)
@@ -503,7 +503,7 @@ pub(super) fn begin(
     if security(library, &character.worn, &character.sheet).is_none() {
         return refuse(Notice::Line(lines::CANNOT_USE_SKILL));
     }
-    if spike.is_some_and(|item| spike_bonus(state, library.items(), item).is_none()) {
+    if spike.is_some_and(|item| spike_bonus(state, library.items(), (user.id.0, item)).is_none()) {
         return refuse(Notice::Line(lines::CANNOT_USE_ITEM));
     }
     let animation = match facts.kind {
@@ -556,7 +556,7 @@ pub(super) fn unlock(
     };
     let bonus = match used.tool {
         None => 0,
-        Some(item) => match spike_bonus(state, library.items(), item) {
+        Some(item) => match spike_bonus(state, library.items(), (user.id.0, item)) {
             Some(bonus) => bonus,
             None => {
                 out.notices
@@ -605,7 +605,7 @@ pub(super) fn unlock(
             view,
             state,
             out,
-            crate::script::xp::SkillXp::Lock,
+            (user.id, crate::script::xp::SkillXp::Lock),
             i16::from(dc),
             book,
         );

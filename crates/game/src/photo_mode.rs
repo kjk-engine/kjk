@@ -807,11 +807,15 @@ pub(crate) const SHUTTER: &str = "kjk/shutter";
 /// It is "Camera" by themightyglider on OpenGameArt, released under CC0
 /// (public domain), converted from Ogg Vorbis to FLAC. NOTICE names its
 /// source.
-const SHUTTER_FILE: &[u8] = include_bytes!("../sounds/camera-shutter.flac");
+/// It is in a function and not in a `const`, so that the crate's metadata has
+/// no copy of it.
+fn shutter_file() -> &'static [u8] {
+    include_bytes!("../sounds/camera-shutter.flac")
+}
 
 /// The shutter sound decoded, or `None` with a warning if it could not be.
 pub(crate) fn shutter() -> Option<audio::Clip> {
-    audio::Clip::decode(SHUTTER_FILE)
+    audio::Clip::decode(shutter_file())
         .inspect_err(|error| warn!(target: "sound", "the shutter sound: {error}"))
         .ok()
 }

@@ -320,13 +320,13 @@ pub(crate) type Table = std::sync::Arc<fmt_odyssey::twoda::TwoDa>;
 type AuditResult = std::sync::Arc<std::sync::Mutex<Option<Result<std::process::Output, String>>>>;
 
 /// What a drawing shows of the editor's state: how many changes there
-/// have been, whether the collision and the navigation mesh are drawn, the
-/// lighting (`EditorState::shown_lights`), and whether the rooms are
-/// measured from it.
+/// have been, whether the collision, the navigation mesh and the rooms' echo
+/// are drawn, the lighting (`EditorState::shown_lights`), and whether the
+/// rooms are measured from it.
 type DrawWanted = (
     u64,
     bool,
-    bool,
+    (bool, bool, Option<(usize, bool)>),
     (kjk_game::light_mode::Mode, Option<PathBuf>, bool),
     bool,
     bool,
@@ -369,6 +369,12 @@ pub struct EditorState {
     /// The rooms' copies made so far (`studio_core::map::room_copy`).
     made_rooms: MadeRooms,
     collision: Option<(u64, collision_odyssey::ModuleCollision)>,
+    /// The count of changes at which the collision did not build, so it is
+    /// not tried again every frame (`walls`).
+    walls_failed: Option<u64>,
+    /// The level as it stands still for the listener (`standing`), the count
+    /// of changes it was built at, and whether its doors are open.
+    standing: Option<((u64, bool), std::sync::Arc<kjk_game::sound::Standing>)>,
     pub(crate) show_collision: bool,
     shown_collision: bool,
     /// Viewer mode: the window draws only the view, with no panel, marker,
@@ -469,6 +475,17 @@ pub struct EditorState {
     /// handed to `console::AnimationTime` (`forward_anim`): a time to hold,
     /// or none to let the clock run.
     pub(crate) anim_asked: Option<Option<f32>>,
+    /// The rooms' echo: whether each room's floor shows its kind of room, and
+    /// each room of the drawn scene with its kind
+    /// (`kjk_game::sound::room::KINDS`).
+    pub(crate) show_echo: bool,
+    shown_echo: bool,
+    pub(crate) room_echoes: Vec<(String, u8)>,
+    /// How loud the selected sound object is on every part of the floor is
+    /// shown, and for which sound and doors it was last drawn
+    /// (`crate::hearing::carries`).
+    pub(crate) show_carry: bool,
+    shown_carry: Option<(usize, bool)>,
     /// What the last drawing was to show, when it failed (`redraw`). It is
     /// not tried again until one of these changes.
     draw_failed: Option<DrawWanted>,
@@ -586,6 +603,8 @@ pub struct EditorState {
     refused: Option<String>,
     /// What the editor plays for its user to hear (`listen`).
     pub(crate) listening: crate::listen::Listening,
+    /// The listener put into the level, and what they hear.
+    pub(crate) hearing: crate::hearing::Hearing,
     /// The install's templates read so far (`template_gff`), by name and
     /// type; `None` for one that does not read. The install does not change
     /// while the editor is open, so each is read and parsed once.
@@ -686,6 +705,8 @@ impl EditorState {
             creature_talks: BTreeMap::new(),
             made_rooms: BTreeMap::new(),
             collision: None,
+            walls_failed: None,
+            standing: None,
             show_collision: false,
             shown_collision: false,
             viewer,
@@ -696,6 +717,11 @@ impl EditorState {
             clay: false,
             pose: None,
             anim_asked: None,
+            show_echo: false,
+            shown_echo: false,
+            room_echoes: Vec::new(),
+            show_carry: false,
+            shown_carry: None,
             draw_failed: None,
             area_data: None,
             reload_asked: false,
@@ -772,6 +798,7 @@ impl EditorState {
             answer: None,
             refused: None,
             listening: Default::default(),
+            hearing: Default::default(),
             install_templates: Default::default(),
             game_journal,
             elsewhere: Default::default(),
@@ -873,6 +900,8 @@ impl EditorState {
             creature_talks: BTreeMap::new(),
             made_rooms: BTreeMap::new(),
             collision: None,
+            walls_failed: None,
+            standing: None,
             show_collision: false,
             shown_collision: false,
             viewer,
@@ -883,6 +912,11 @@ impl EditorState {
             clay: false,
             pose: None,
             anim_asked: None,
+            show_echo: false,
+            shown_echo: false,
+            room_echoes: Vec::new(),
+            show_carry: false,
+            shown_carry: None,
             draw_failed: None,
             area_data: None,
             reload_asked: false,
@@ -959,6 +993,7 @@ impl EditorState {
             answer: None,
             refused: None,
             listening: Default::default(),
+            hearing: Default::default(),
             install_templates: Default::default(),
             game_journal,
             elsewhere: Default::default(),
@@ -1431,7 +1466,7 @@ impl EditorState {
             }
             _ => return false,
         };
-        if self.show_collision || self.show_nav {
+        if self.show_collision || self.show_nav || self.show_echo || self.show_carry {
             return false;
         }
         let unlit = self.light_view == Mode::Off;
@@ -1772,6 +1807,100 @@ impl EditorState {
             }
         }
         self.collision.as_ref().map(|(_, built)| built)
+    }
+
+    /// The navigation mesh as play bakes it, with the project's changes.
+    pub(crate) fn floor_mesh(&mut self) -> Option<collision::nav::NavMesh> {
+        let boxes = self.editor.project.area_file.boxes.clone();
+        // A new map's rooms cut from a Jedi Academy level are joined as
+        // play joins them.
+        let ja = (self.editor.project.map.iter())
+            .flat_map(|map| &map.rooms)
+            .any(|room| matches!(room.source, level_data::map::RoomSource::Ja { .. }));
+        let built = self.collision()?;
+        let floor = studio_core::nav::edited(built.collision.nav_faces(), &boxes);
+        let level = &built.collision.level;
+        let radius = sim::walk::CLEARANCE * collision::UNIT;
+        let walk = collision::nav::DEFAULT_WALK_RADIUS_M;
+        if ja {
+            let mut mesh = asset_ja::level_collision::joined_nav(&floor, level, radius, walk);
+            asset_ja::level_collision::mark_joined(&mut mesh, level);
+            return Some(mesh);
+        }
+        let rise = collision::nav::SEAM_RISE;
+        let mut mesh = collision::nav::NavMesh::build_unmeasured(&floor, radius, walk, rise);
+        mesh.mark(level);
+        Some(mesh)
+    }
+
+    /// Whether the level's walls are not known, because its collision never
+    /// built (`standing`).
+    pub(crate) fn walls_missing(&self) -> bool {
+        self.collision.is_none() && self.walls_failed.is_some()
+    }
+
+    /// The level as it stands still for the listener: its walls and its floor,
+    /// with each door as the level starts, or every one that can open open.
+    /// Also the count of changes it was built at. It is not built again while
+    /// the project is being changed, which would hold up a drag.
+    pub(crate) fn standing(
+        &mut self,
+        doors_open: bool,
+    ) -> Option<(std::sync::Arc<kjk_game::sound::Standing>, u64)> {
+        let changes = self.editor.changes();
+        let old = self.collision.as_ref().is_none_or(|(at, _)| *at != changes);
+        let settled = self.quiet >= SETTLE_FRAMES && !self.dragging;
+        if old && settled && self.walls_failed != Some(changes) && self.collision().is_none() {
+            self.walls_failed = Some(changes);
+        }
+        let (built, _) = self.collision.as_ref()?;
+        let built = *built;
+        if let Some((of, standing)) = &self.standing
+            && *of == (built, doors_open)
+        {
+            return Some((standing.clone(), built));
+        }
+        // The walls and the floor are the same however the doors stand. A
+        // project changed since is not built again here.
+        let kept = (self.standing.take())
+            .filter(|((at, _), _)| *at == built)
+            .map(|(_, standing)| (standing.walls.clone(), standing.floor.clone()));
+        let (walls, floor) = match kept {
+            Some(kept) => kept,
+            None => {
+                let floor = (built == changes).then(|| self.floor_mesh()).flatten();
+                let (_, module) = self.collision.as_ref()?;
+                let walls = std::sync::Arc::new(module.collision.level.clone());
+                (walls, floor.map(std::sync::Arc::new))
+            }
+        };
+        let (_, module) = self.collision.as_ref()?;
+        let mut doors = vec![0; walls.entities().count()];
+        let mut shut = std::collections::BTreeSet::new();
+        for entity in &module.collision.entities {
+            let instance = module.area().instances.get(entity.entity as usize);
+            if let Some(slot) = walls.slot(entity.entity)
+                && let Some(instance) = instance
+                && entity.kind == asset_odyssey::module::Kind::Door
+            {
+                doors[slot] = if doors_open {
+                    walls.state(entity.entity).unwrap_or(0)
+                } else {
+                    instance.animation_state as u8
+                };
+                if doors[slot] == 0 {
+                    shut.insert(entity.entity);
+                }
+            }
+        }
+        let standing = std::sync::Arc::new(kjk_game::sound::Standing {
+            walls,
+            doors,
+            floor,
+            shut,
+        });
+        self.standing = Some(((built, doors_open), standing.clone()));
+        Some((standing, built))
     }
 
     /// The tag an entry goes by: its own, else its template's.

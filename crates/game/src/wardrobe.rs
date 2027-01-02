@@ -21,16 +21,21 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use asset_odyssey::model::ModelIr;
+use asset_odyssey::texture::TextureIr;
 use bevy::ecs::system::StaticSystemParam;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, poll_once};
 use console::{DumpDue, DumpFacts};
 
+use crate::active_scenes::RenderCell;
+use crate::behind::Expected;
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
+use crate::net_join::Joined;
 use crate::play::{Dressed, Redressed, Wear};
 use crate::scene::{ActiveScenes, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
+use crate::viewer::{LoadedScene, Placed};
 
 /// What the wardrobe dresses with.
 pub struct Setup {
@@ -67,6 +72,9 @@ pub struct Redress {
     pub generation: u32,
 }
 
+/// What a seat puts on, and the task that loads it.
+type Underway = (Wear, Task<Result<Dressed, String>>);
+
 #[derive(Resource)]
 pub struct Wardrobe {
     setup: Setup,
@@ -76,9 +84,12 @@ pub struct Wardrobe {
     cache: Arc<Mutex<BTreeMap<String, Option<ModelIr>>>>,
     /// The robe and cape solvers made for those models.
     loose: Arc<Mutex<crate::loose_parts::Wearables>>,
-    loading: BTreeMap<u8, (Wear, Task<Result<Dressed, String>>)>,
+    loading: BTreeMap<u8, Underway>,
     /// For `play_view`, until it hangs them.
     pub done: Vec<Redress>,
+    /// The same for the scenes behind the doorways (`behind`), by their cells.
+    loading_behind: BTreeMap<(RenderCell, u8), Underway>,
+    pub done_behind: Vec<(RenderCell, Redress)>,
     dressings: usize,
     notes: Vec<String>,
 }
@@ -93,6 +104,8 @@ impl Wardrobe {
             loose: Arc::default(),
             loading: BTreeMap::new(),
             done: Vec::new(),
+            loading_behind: BTreeMap::new(),
+            done_behind: Vec::new(),
             dressings: 0,
             notes: Vec::new(),
         }
@@ -175,10 +188,11 @@ pub fn dress<H: RenderHub>(
         Option<Res<crate::settings::Settings>>,
         Res<crate::headgear::TalkHides>,
     ),
+    behind: (Option<Res<Expected>>, Option<ResMut<Joined>>),
 ) {
     let models = H::Models::models(&mut models);
     dress_with(
-        wardrobe, presented, scene, roots, models, commands, dump, hides,
+        wardrobe, presented, scene, roots, models, commands, dump, hides, behind,
     );
 }
 
@@ -195,6 +209,7 @@ fn dress_with(
         Option<Res<crate::settings::Settings>>,
         Res<crate::headgear::TalkHides>,
     ),
+    (expected, joined): (Option<Res<Expected>>, Option<ResMut<Joined>>),
 ) {
     let wardrobe = &mut *wardrobe;
     if wardrobe.setup.named {
@@ -260,7 +275,7 @@ fn dress_with(
                     let body = spawn(
                         (seat, &wear, read),
                         (&wardrobe.setup, scene, root),
-                        (models, &mut commands),
+                        (&mut *models, &mut commands),
                     );
                     wardrobe.dressings += 1;
                     wardrobe.done.push(Redress {
@@ -272,6 +287,16 @@ fn dress_with(
                 None => {}
             }
         }
+    }
+    if let (Some(expected), Some(scenes), Some(mut joined)) = (expected, scenes, joined)
+        && !(expected.0.is_empty() && wardrobe.loading_behind.is_empty())
+    {
+        dress_behind(
+            wardrobe,
+            (&expected, scenes.into_inner(), &mut joined),
+            (tsl, &hidden),
+            (&mut *models, &mut commands),
+        );
     }
     if dump_due.0 {
         facts.0.insert(
@@ -290,11 +315,101 @@ fn dress_with(
 /// `root`, and kept for the scenes composed from now on.
 fn spawn(
     (seat, wear, read): (u8, &Wear, Dressed),
-    (setup, scene, root): (&Setup, &mut crate::viewer::LoadedScene, Entity),
-    (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
+    (setup, scene, root): (&Setup, &mut LoadedScene, Entity),
+    spawning: (&mut dyn SpawnModels, &mut Commands),
 ) -> Redress {
+    let (body, mut models, textures) = add_body((seat, read), (scene, root, None), spawning);
+    // As a scene composes a seat: the weapons in the new body's hands,
+    // where its own models put them.
+    let weapons = crate::play::hang(&mut models, &setup.weapons, None);
+    let mut dressed = setup.dressed.lock().unwrap_or_else(PoisonError::into_inner);
+    dressed.models.insert(
+        seat,
+        crate::play::SeatModels {
+            models,
+            weapons,
+            weapon_sabers: setup.weapon_sabers,
+        },
+    );
+    dressed.textures.extend(textures);
+    if let Some(now) = dressed.wears.get_mut(usize::from(seat)) {
+        *now = wear.clone();
+    }
+    body
+}
+
+/// Dresses the seats in the scenes behind the doorways as they are dressed now. The player who
+/// steps through then has the same clothes in the scene that comes in.
+fn dress_behind(
+    wardrobe: &mut Wardrobe,
+    (expected, scenes, joined): (&Expected, &mut ActiveScenes, &mut Joined),
+    (tsl, hidden): (bool, crate::headgear::Hidden),
+    (models, commands): (&mut dyn SpawnModels, &mut Commands),
+) {
+    let behind = expected.scenes(scenes);
+    let is_there = |cell: &RenderCell| behind.iter().any(|(there, ..)| there == cell);
+    wardrobe
+        .loading_behind
+        .retain(|(cell, _), _| is_there(cell));
+    for (cell, root, coming) in behind {
+        let Some(entry) = scenes.entry_mut(cell) else {
+            continue;
+        };
+        let Some(wears) = entry.sim_cell.and_then(|cell| joined.cells.wears_in(cell)) else {
+            continue;
+        };
+        for (seat, now) in wears.iter_mut().enumerate() {
+            let seat = seat as u8;
+            let Some(wanted) = wardrobe.wanted((&coming.snapshot, tsl), seat, hidden) else {
+                continue;
+            };
+            if wanted == *now {
+                wardrobe.loading_behind.remove(&(cell, seat));
+                continue;
+            }
+            let underway = wardrobe.loading_behind.get(&(cell, seat));
+            if underway.is_none_or(|(wear, _)| *wear != wanted) {
+                let envmap = entry.scene.default_envmap.clone();
+                if let Some(task) = wardrobe.load(wanted.clone(), envmap) {
+                    (wardrobe.loading_behind).insert((cell, seat), (wanted, task));
+                }
+                continue;
+            }
+            if !underway.is_some_and(|(_, task)| task.is_finished()) {
+                continue;
+            }
+            let Some(prepared) = entry.to_prepare() else {
+                continue;
+            };
+            let Some((wear, task)) = wardrobe.loading_behind.remove(&(cell, seat)) else {
+                continue;
+            };
+            match block_on(poll_once(task)) {
+                Some(Ok(read)) => {
+                    let at = (&mut *prepared.scene, root, Some(cell));
+                    let (body, ..) = add_body((seat, read), at, (&mut *models, &mut *commands));
+                    wardrobe.dressings += 1;
+                    wardrobe.done_behind.push((cell, body));
+                }
+                Some(Err(error)) => wardrobe.notes.push(format!("{}: {error}", wear.body)),
+                None => {}
+            }
+            // One that does not load is not tried again in this scene.
+            *now = wear;
+        }
+    }
+}
+
+/// Seat `seat`'s new body (`read`) added to `scene` and spawned under `root`,
+/// with its models and textures as they were read. `hidden` is the scene's cell
+/// when the player does not see it yet.
+fn add_body(
+    (seat, read): (u8, Dressed),
+    (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
+    (spawning, commands): (&mut dyn SpawnModels, &mut Commands),
+) -> (Redress, Vec<Placed>, BTreeMap<String, TextureIr>) {
     let Dressed {
-        mut models,
+        models,
         textures,
         hold,
         gait,
@@ -315,6 +430,7 @@ fn spawn(
         }));
     let batch = Batch {
         bakes: true,
+        hidden,
         ..Batch::default()
     };
     let mut spawner = spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
@@ -329,23 +445,7 @@ fn spawn(
     }
     drop(spawner);
     scene.retain_runtime_textures_ref(&textures);
-    // As a scene composes a seat: the weapons in the new body's hands,
-    // where its own models put them.
-    let weapons = crate::play::hang(&mut models, &setup.weapons, None);
-    let mut dressed = setup.dressed.lock().unwrap_or_else(PoisonError::into_inner);
-    dressed.models.insert(
-        seat,
-        crate::play::SeatModels {
-            models,
-            weapons,
-            weapon_sabers: setup.weapon_sabers,
-        },
-    );
-    dressed.textures.extend(textures);
-    if let Some(now) = dressed.wears.get_mut(usize::from(seat)) {
-        *now = wear.clone();
-    }
-    Redress {
+    let body = Redress {
         seat,
         body: first,
         hold,
@@ -355,5 +455,6 @@ fn spawn(
         head_arc_v,
         head_rigid,
         generation: 0,
-    }
+    };
+    (body, models, textures)
 }

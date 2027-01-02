@@ -17,13 +17,13 @@ use crate::input::buttons;
 use crate::math::{scale, short_to_degrees, sin_cos_deg};
 
 #[cfg(feature = "probes")]
-pub(crate) const FLOOR_MIN_M: f32 = rules::remote::flight::FLOOR_MIN_M;
+pub const FLOOR_MIN_M: f32 = rules::remote::flight::FLOOR_MIN_M;
 #[cfg(feature = "probes")]
-pub(crate) const FLOOR_MAX_M: f32 = rules::remote::flight::FLOOR_MAX_M;
+pub const FLOOR_MAX_M: f32 = rules::remote::flight::FLOOR_MAX_M;
 #[cfg(feature = "probes")]
-pub(crate) const HALF_SIZE_M: f32 = rules::remote::flight::HALF_SIZE_M;
+pub const HALF_SIZE_M: f32 = rules::remote::flight::HALF_SIZE_M;
 #[cfg(feature = "probes")]
-pub(crate) const LEASH_M: f32 = rules::remote::flight::LEASH_M;
+pub const LEASH_M: f32 = rules::remote::flight::LEASH_M;
 
 fn flight_box(half_size_m: f32) -> Extents {
     Extents {
@@ -43,7 +43,7 @@ const FLOOR_SOLID: Contents = Contents(Contents::SOLID.0 | Contents::SHAPE.0);
 
 /// The floor's height beneath `at` (m), within the floor search.
 #[cfg(feature = "probes")]
-pub(crate) fn floor(level: &Level, at: [f32; 3]) -> Option<f32> {
+pub fn floor(level: &Level, at: [f32; 3]) -> Option<f32> {
     let flight = &rules::DEFAULTS.remote.flight;
     floor_with(level, None, at, flight.floor_search_m, flight.half_size_m)
 }
@@ -99,7 +99,7 @@ pub(crate) fn behind_with_rules(
 
 /// Whether a droid's box at `at` (m) is inside the level.
 #[cfg(feature = "probes")]
-pub(crate) fn inside(level: &Level, at: [f32; 3]) -> bool {
+pub fn inside(level: &Level, at: [f32; 3]) -> bool {
     let bounds = flight_box(rules::DEFAULTS.remote.flight.half_size_m);
     level.with(None, |world| {
         world.trace(at, at, &bounds, DROID_SOLID).start_solid
@@ -272,7 +272,7 @@ pub(in crate::world) fn fly(
 
 /// `at`, pulled to within `LEASH_M` of the nearest of `party` (m).
 #[cfg(feature = "probes")]
-pub(crate) fn leashed(party: &[[f32; 3]], at: [f32; 3]) -> [f32; 3] {
+pub fn leashed(party: &[[f32; 3]], at: [f32; 3]) -> [f32; 3] {
     leashed_with_rules(party, at, LEASH_M)
 }
 

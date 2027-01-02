@@ -16,6 +16,7 @@
 //!   same everywhere; no `sin`, `cos` or `powf` from the platform library
 //!   (`crate::math` has the sim's own).
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use std::sync::{Arc, OnceLock};
 
@@ -43,190 +44,113 @@ use crate::motion::{self, AnimTable, MotionState};
 use crate::rng::SimRng;
 use crate::walk;
 pub mod arena;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod arena_probes;
 mod bars;
 pub mod charting;
 pub mod cheats;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod cheats_probes;
+mod component_kinds;
 pub mod containers;
-#[cfg(feature = "probes")]
-pub mod coop_items;
 pub mod coop_talk;
+mod craft_around;
+pub(crate) mod craft_charts;
+mod craft_choices;
+mod craft_decks;
+mod craft_detail;
+pub(crate) mod craft_docks;
+pub(crate) mod craft_facts;
+pub(crate) mod craft_fittings;
+pub(crate) mod craft_fleets;
+mod craft_guns;
+mod craft_harm;
+pub mod craft_hooks;
+pub(crate) mod craft_hulls;
+mod craft_minds;
+mod craft_missiles;
+pub(crate) mod craft_mounts;
+mod craft_news;
+pub(crate) mod craft_objects;
+mod craft_parts;
+mod craft_pilots;
+mod craft_plans;
+pub(crate) mod craft_pods;
+mod craft_ramming;
+pub(crate) mod craft_range;
+pub(crate) mod craft_repairs;
+pub(crate) mod craft_seats;
+mod craft_sensors;
+pub(crate) mod craft_sky;
+pub(crate) mod craft_spawn;
+mod craft_squads;
+pub(crate) mod craft_stages;
+pub(crate) mod craft_systems;
+mod craft_tows;
+pub(crate) mod craft_travel;
+mod craft_turrets;
+pub(crate) mod crafts;
 mod cutscene_combat;
 pub mod drivers;
+pub mod event_log;
 use crate::script::dialogue::Told;
 use crate::script::effects::Hold;
-#[cfg(feature = "probes")]
-pub mod destroy_probes;
 pub mod falls;
-#[cfg(feature = "probes")]
-pub mod feats;
-#[cfg(feature = "probes")]
-pub mod galaxy;
 mod history;
 pub mod item_uses;
 pub mod locks;
 pub mod objects;
+mod paces;
 pub mod remote;
 pub mod uses;
 pub use history::REWIND_MS;
-pub(crate) mod covert;
-mod minds;
-#[cfg(feature = "probes")]
-pub use minds::{battle_ring_probes, probes as minds_probes, tactic_probes};
-#[cfg(feature = "probes")]
-pub mod academy_surrender_probes;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod aim_probes;
-#[cfg(feature = "probes")]
-pub mod armour_force_probes;
-#[cfg(feature = "probes")]
-pub mod arrival_probes;
-#[cfg(feature = "probes")]
-#[allow(
-    clippy::disallowed_methods,
-    reason = "checks and traces set up their own cases on one machine"
-)]
-pub mod bloom_shot_probes;
-#[cfg(feature = "probes")]
-pub mod bulk_probes;
-#[cfg(feature = "probes")]
-pub mod choice_probes;
-#[cfg(feature = "probes")]
-pub mod companion_talent_probes;
-#[cfg(feature = "probes")]
-pub mod effects_probes;
-#[cfg(feature = "probes")]
-pub mod enemy_choice_probes;
-#[cfg(feature = "probes")]
-pub mod feat_choice_probes;
-#[cfg(feature = "probes")]
-pub mod floor_probes;
-#[cfg(feature = "probes")]
-pub mod force_points_probes;
-#[cfg(feature = "probes")]
-pub mod force_probes;
-#[cfg(feature = "probes")]
-pub mod held_probes;
-#[cfg(feature = "probes")]
-pub mod hold_probes;
-#[cfg(feature = "probes")]
-pub mod medpac_hit_probes;
+pub mod covert;
+mod host_orders;
+pub mod minds;
 mod minigame;
-#[cfg(feature = "probes")]
-pub mod own_item_probes;
-#[cfg(feature = "probes")]
-pub mod pace_probes;
-#[cfg(feature = "probes")]
-pub mod pair_probes;
+mod mod_actors;
+mod mod_calls;
+pub(crate) mod mod_campaign;
+pub use mod_campaign::MOST_SKIP_S;
+pub(crate) mod mod_factions;
+pub mod mod_interact;
+mod mod_prices;
+mod mod_screens;
+mod mod_sync;
+pub(crate) mod mod_systems;
 pub mod party;
-#[cfg(feature = "probes")]
-pub mod party_fights_probes;
-#[cfg(feature = "probes")]
-pub mod persuade_roll_probes;
-#[cfg(feature = "probes")]
-pub mod picks_probes;
-#[cfg(feature = "probes")]
-pub mod player_probes;
-#[cfg(feature = "probes")]
-pub mod power_cycle_probes;
-#[cfg(feature = "probes")]
-pub mod power_rows_probes;
 mod powers;
-#[cfg(feature = "probes")]
-pub mod presentation_probes;
-#[cfg(feature = "probes")]
-pub mod regen_probes;
 pub mod remains;
-#[cfg(feature = "probes")]
-pub mod reputation_probes;
-#[cfg(feature = "probes")]
-pub mod routine_probes;
-#[cfg(feature = "probes")]
-pub mod rows_by_label_probes;
-mod scene;
-#[cfg(feature = "probes")]
-pub mod scream_probes;
-#[cfg(feature = "probes")]
-pub mod speaker_probes;
-#[cfg(feature = "probes")]
-pub mod special_choice_probes;
-pub(crate) mod stances;
-#[cfg(feature = "probes")]
-pub mod talk_end_probes;
-#[cfg(feature = "probes")]
-pub mod tsl_probes;
-#[cfg(feature = "probes")]
-pub mod weapon_set_probes;
-#[cfg(feature = "probes")]
-pub mod workshop_probes;
+pub mod scene;
+pub(crate) mod ship_fight;
+pub mod stances;
 use scene::HeldExt as _;
-#[cfg(feature = "probes")]
-pub use scene::probes as scene_probes;
 pub(crate) use scene::seat_bodies;
-pub(crate) mod scripts;
+pub mod scripts;
 pub use scripts::HEARTBEAT_MS;
-#[cfg(feature = "probes")]
-pub mod spawner_probes;
 mod spawners;
 pub mod strikes;
 pub mod switch;
-pub(crate) mod traps;
+pub mod traps;
 
 // The world's own parts, each a file of its own so parallel changes meet
 // less, their names taken here as they were before the split.
-#[cfg(feature = "probes")]
-pub mod cantina_probes;
-#[cfg(feature = "probes")]
-pub mod doorway_probes;
-#[cfg(feature = "probes")]
-pub mod facing_probes;
 pub mod grapples;
 pub mod ground_nav;
-mod harm;
+pub mod harm;
 mod interaction;
-#[cfg(feature = "probes")]
-pub mod jam_probes;
-mod jams;
-#[cfg(feature = "probes")]
-pub mod made_waypoint_probes;
+pub mod jams;
 use jams::Jams;
-mod level;
+pub mod level;
 pub(crate) mod modes;
-mod movement;
+pub mod movement;
 mod rewind;
 pub use rewind::RewindPoint;
 
-#[cfg(feature = "probes")]
-pub mod push_probes;
 mod shut_in;
 pub(crate) mod sim_v7;
-mod slide;
+pub mod slide;
 mod stages;
-pub(crate) mod state;
-#[cfg(feature = "probes")]
-pub mod step_down_probes;
-#[cfg(feature = "probes")]
-pub mod tucked_probes;
+pub mod state;
 pub use ground_nav::{CombatExchange, CombatExchangeKind, WeaponGripStyle};
 pub use modes::{ActiveSimModes, LocomotionMode, PendingModeSwitch};
-pub(crate) use movement::*;
-#[cfg(feature = "probes")]
-pub(crate) use sim_world::saber::parries_held;
+pub use movement::*;
 
 /// Computes predicted client-side blade sweep cuts against `bodies` for contact sparks.
 pub fn seen_cuts(
@@ -279,7 +203,7 @@ pub fn seen_cuts_with_rules(
         });
         wall.fraction < 1.0 || wall.start_solid
     };
-    for plugin in stage_plugins.iter() {
+    for plugin in sim_world::combat_stages(&stage_plugins) {
         let cuts = plugin.seen_cuts(
             &level.anims,
             ps,
@@ -297,23 +221,24 @@ pub fn seen_cuts_with_rules(
     }
     Vec::new()
 }
+pub(crate) use crafts::{craft_entity, level_crafts};
+pub(crate) use ship_fight::OwnShip;
 pub use sim_v7::ModSettings;
 pub use sim_world::SHOT;
 pub use sim_world::muzzle::{hand_muzzle, muzzle, shot_muzzle};
-pub use stages::{Phase, Stage, StagePlugin, default_stage_plugins, set_default_stage_plugins};
+pub use stages::{Phase, SimPlugin, Stage, default_stage_plugins, set_default_stage_plugins};
 #[cfg(feature = "probes")]
 pub use stages::{
     ScheduledSystem, scheduled_systems, scheduled_systems_with, stage_order, stage_order_with,
 };
+pub use {crafts::LevelCraft, interaction::*, level::*};
 use {harm::*, state::*};
-pub use {interaction::*, level::*};
 
 use crate::instance::Instances;
 use crate::snapshot::{
     Departing, EntityState, Going, Kind, ObjectState, Place, SimId, Snapshot, Stash, Transition,
 };
 
-use crate::combat::sheet::SheetSimExt as _;
 pub use sim_world::BODY;
 pub use sim_world::StepReason;
 use sim_world::{
@@ -324,6 +249,8 @@ pub(crate) use sim_world::{RuleBookRes, Rules};
 /// The seats a world can hold, 0 to 63: a trigger or a doorway keeps who
 /// stands in it as one bit per seat (`ObjectState::tenants`).
 pub const MAX_SEATS: u8 = 64;
+// There is a cell for everybody, however far apart the players are.
+const _: () = assert!(sim_core::MAX_ACTIVE_CELLS == sim_core::cells_for(MAX_SEATS));
 
 /// What the seats past the first play (I30 P2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -403,13 +330,13 @@ use sim_world::mod_state::{DamageTaken, InCombat, SeatsHeld};
 pub(crate) struct CheatState(pub(crate) cheats::Cheats);
 
 #[derive(Resource, Default, Clone)]
-struct Inputs(TickInput);
+pub struct Inputs(pub TickInput);
 
 /// The conversations as everyone sees them (`Snapshot::talk`): the
 /// authority's scripts write it, a snapshot restores it, and a player held
 /// in one stands still (`hold_talkers`) wherever the step runs.
 #[derive(Resource, Default)]
-struct Talking(Told);
+pub struct Talking(pub Told);
 
 /// What players see of the items in play (`Snapshot::goods`): the
 /// authority's scripts gather it, a snapshot restores it.
@@ -432,20 +359,20 @@ struct Tabled(Vec<crate::pazaak::Match>);
 pub(crate) struct Personas(pub std::sync::Arc<Vec<crate::persona::Persona>>);
 
 #[derive(Resource)]
-struct Static(Level);
+pub struct Static(pub Level);
 
 /// The module the world is in, the transition asked for, the modules left.
 #[derive(Resource)]
-pub(crate) struct Module {
+pub struct Module {
     pub(crate) place: Option<Place>,
     pub(crate) pending: Option<Transition>,
     pub(crate) stash: Stash,
     /// The area's sound as scripts set it (`snapshot::AreaSound`).
     pub(crate) sound: crate::snapshot::AreaSound,
     /// The screen's fade as scripts set it (`snapshot::Fade`).
-    pub(crate) fade: Option<crate::snapshot::Fade>,
+    pub fade: Option<crate::snapshot::Fade>,
     /// The engine's fade in at the module's beginning.
-    pub(crate) world_fade_in: crate::snapshot::WorldFadeIn,
+    pub world_fade_in: crate::snapshot::WorldFadeIn,
     /// The video effect scripts enabled (`Snapshot::video_effect`).
     pub(crate) video_effect: Option<u16>,
     /// Every object of the area, by number: its placements and what play
@@ -647,7 +574,7 @@ fn thrown(
 ) {
     let push = &book.force.push;
     // A grapple finisher holds its pair where it put them (`world::grapples`).
-    if !fighter.alive() || fighter.grapple.is_some() {
+    if !fighter.alive() || fighter.is_held() {
         return;
     }
     if let Some(ms) = knockdown
@@ -669,11 +596,11 @@ fn thrown(
     ];
 }
 
-use sim_world::Heals;
 #[cfg(feature = "probes")]
 use sim_world::Sides;
 use sim_world::Targets;
 use sim_world::combat::damage::held_with_rules;
+use sim_world::{Heal, Heals};
 
 fn held(sheet: &Sheet, fighter: &Fighter) -> crate::combat::Weapon {
     held_with_rules(sheet, fighter, &rules::DEFAULTS)
@@ -693,17 +620,13 @@ fn sides_of<'a>(
         ),
     >,
 ) -> Sides {
-    Sides::of_actors(
-        level.module.as_deref().map(|module| &module.repute),
-        &scripts.state.reputation,
-        actors,
-    )
+    Sides::of_actors(level.repute(), &scripts.state.reputation, actors)
 }
 
 #[cfg(feature = "probes")]
-pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
+pub fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
     let level = world.resource::<Static>().0.clone();
-    let mut actors = world.query::<(
+    let mut actors = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Object>,
@@ -730,7 +653,8 @@ pub(crate) fn stopped_by(world: &mut World, shooter: SimId) -> Vec<u32> {
                 in_party(avatar, &fighting.0),
             )
         }),
-    );
+    )
+    .with_rivals(&scripts.state.reputation);
     let mut stopped: Vec<u32> = (sides.met(shooter, targets.met_by(shooter)).iter())
         .map(|body| body.entity & !BODY)
         .filter(|&entity| entity != shooter.0)
@@ -936,14 +860,18 @@ type RestoreRow = (
     Option<&'static Object>,
     Option<&'static Bolt>,
     Option<&'static Wanderer>,
+    Option<&'static sim_world::craft::CraftBody>,
 );
 
 pub struct SimWorld {
     pub(crate) cell_id: crate::CellId,
-    pub(crate) world: World,
+    pub world: World,
     schedule: Schedule,
     rows: QueryState<EntityRow, bevy_ecs::query::Allow<Away>>,
     restore_rows: QueryState<RestoreRow, bevy_ecs::query::Allow<Away>>,
+    craft_rows: crafts::CraftRows,
+    chart_rows: QueryState<&'static sim_world::travel::Charts>,
+    absent_rows: QueryState<state::AbsentRow, bevy_ecs::query::Allow<Away>>,
     live_ids_scratch: Vec<SimId>,
     needs_full_prune: bool,
 }
@@ -962,6 +890,13 @@ impl SimWorld {
     /// Assigns this world's cell identity.
     pub fn set_cell_id(&mut self, cell_id: crate::CellId) {
         self.cell_id = cell_id;
+    }
+
+    /// Lets everything fall in this world as in the cell with the frame `frame`. No snapshot
+    /// says how that is.
+    pub fn falls_as_in(&mut self, frame: &crate::CellFrame) {
+        let physics = sim_world::craft::CellPhysics::of(frame);
+        self.world.insert_resource(physics);
     }
 
     /// Extracts the universe-global [`crate::CampaignState`] from this world.
@@ -1098,6 +1033,11 @@ impl SimWorld {
         scripts.state.talk.hide_replies = !on;
     }
 
+    /// Whether the players see the replies that somebody chooses ([`Self::set_show_replies`]).
+    pub fn shows_replies(&self) -> bool {
+        !self.script_state().talk.hide_replies
+    }
+
     /// Whether targeted blocks apply. They apply only under the Advanced
     /// rules when the session chose them, and never under Jedi Academy's.
     pub fn targeted(&self) -> bool {
@@ -1122,21 +1062,15 @@ impl SimWorld {
         let stance = stances::made_with(self.saber_rules(), self.level(), stances::SEAT);
         let mut players = self
             .world
-            .query::<(&Id, &Avatar, &mut PlayerSheet, &mut Fighting)>();
+            .kept::<(&Id, &Avatar, &mut PlayerSheet, &mut Fighting)>();
         let (id, mut sheet, mut fighting) = players
             .iter_mut(&mut self.world)
             .find(|(_, avatar, ..)| avatar.0 == seat)
             .map(|(id, _, sheet, fighting)| (id.0, sheet, fighting))
             .ok_or(format!("seat {} has no character", seat.0))?;
-        let (mut made, career, unspent) =
-            crate::creation::sheet(&classes, creation, sheet.0.faction)
+        let (made, career, unspent) =
+            crate::creation::player(&classes, creation, sheet.0.faction, tsl)
                 .map_err(|refused| format!("creation refused: {refused:?}"))?;
-        if tsl {
-            made.flags |= crate::combat::sheet::flags::TSL;
-        }
-        made.flags |= crate::combat::sheet::flags::PLAYER_CHARACTER;
-        made.mastery = crate::combat::sheet::mastery::of_classes(&career, true);
-        made.force_levels = crate::combat::Sheet::force_levels_of(&career, Some(&classes));
         sheet.0 = made;
         fighting.0 = Fighter::of(&made);
         fighting.0.stance_set = stance;
@@ -1188,7 +1122,7 @@ impl SimWorld {
             .cloned()
             .ok_or("the level has no scripts")?;
         let before = {
-            let mut players = self.world.query::<(&Id, &Avatar, &PlayerSheet)>();
+            let mut players = self.world.kept::<(&Id, &Avatar, &PlayerSheet)>();
             players
                 .iter(&self.world)
                 .find(|(_, avatar, _)| avatar.0 == seat)
@@ -1233,7 +1167,7 @@ impl SimWorld {
             .collect();
         let mut players = self
             .world
-            .query::<(&Avatar, &mut PlayerSheet, &mut Fighting)>();
+            .kept::<(&Avatar, &mut PlayerSheet, &mut Fighting)>();
         let (mut sheet, mut fighting) = players
             .iter_mut(&mut self.world)
             .find(|(avatar, ..)| avatar.0 == seat)
@@ -1280,7 +1214,7 @@ impl SimWorld {
                 Ok((slot, facts))
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut players = self.world.query::<(&Id, &Avatar, &mut PlayerSheet)>();
+        let mut players = self.world.kept::<(&Id, &Avatar, &mut PlayerSheet)>();
         let (id, mut sheet) = players
             .iter_mut(&mut self.world)
             .find(|(_, avatar, _)| avatar.0 == seat)
@@ -1301,13 +1235,13 @@ impl SimWorld {
     pub fn add_player_flags(&mut self, flags: u16) {
         let mut own = self
             .world
-            .query_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
+            .kept_filtered::<(&Avatar, &mut PlayerSheet), Without<Object>>();
         for (_, mut sheet) in own.iter_mut(&mut self.world) {
             sheet.0.flags |= flags;
         }
         let mut benched = self
             .world
-            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+            .kept_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
         for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags |= flags;
         }
@@ -1316,13 +1250,13 @@ impl SimWorld {
     /// Clears `flags` on every player's sheet (a test aid a checkpoint was
     /// made with, taken off again).
     pub fn drop_player_flags(&mut self, flags: u16) {
-        let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
+        let mut players = self.world.kept::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
         }
         let mut benched = self
             .world
-            .query_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
+            .kept_filtered::<(&Benched, &mut PlayerSheet), bevy_ecs::query::Allow<Away>>();
         for (_, mut sheet) in benched.iter_mut(&mut self.world) {
             sheet.0.flags &= !flags;
         }
@@ -1330,7 +1264,7 @@ impl SimWorld {
 
     /// Every player's rank in skill `row` (`skills.2da`) set to `rank`.
     pub fn set_player_skill(&mut self, row: usize, rank: u8) {
-        let mut players = self.world.query::<(&Avatar, &mut PlayerSheet)>();
+        let mut players = self.world.kept::<(&Avatar, &mut PlayerSheet)>();
         for (_, mut sheet) in players.iter_mut(&mut self.world) {
             if let Some(skill) = sheet.0.skills.get_mut(row) {
                 *skill = rank;
@@ -1354,12 +1288,12 @@ impl SimWorld {
         let lent = lent(&self.world.resource::<scripts::Scripts>().state.party);
         let mut creatures = self
             .world
-            .query_filtered::<(&Id, &Player, &Fighting), Without<Avatar>>();
+            .kept_filtered::<(&Id, &Player, &Fighting), Without<Avatar>>();
         let mut players = self
             .world
-            .query::<(&Id, &Avatar, &Player, Option<&Fighting>)>();
-        let mut objects = self.world.query::<&Object>();
-        let mut placed = self.world.query::<(&Id, &Object)>();
+            .kept::<(&Id, &Avatar, &Player, Option<&Fighting>)>();
+        let mut objects = self.world.kept::<&Object>();
+        let mut placed = self.world.kept::<(&Id, &Object)>();
         let world = &self.world;
         let bulks = interaction::bulks(placed.iter(world));
         let lent_fighter = lent.and_then(|id| {
@@ -1455,8 +1389,8 @@ impl SimWorld {
     /// `uses::Target::aimed`) past nothing but the object, doors as they
     /// stand. For a driver choosing where to stand to use something.
     pub fn may_use(&mut self, user: &MotionState, index: u32, verb: Verb) -> bool {
-        let mut objects = self.world.query::<(&Id, &Object)>();
-        let mut bodies = self.world.query::<(&Id, &Player, &Fighting)>();
+        let mut objects = self.world.kept::<(&Id, &Object)>();
+        let mut bodies = self.world.kept::<(&Id, &Player, &Fighting)>();
         let world = &self.world;
         let Some((id, object)) = objects
             .iter(world)
@@ -1524,9 +1458,7 @@ impl SimWorld {
         let (a, b) = (side(a)?, side(b)?);
         let level = &world.resource::<Static>().0;
         let scripts = world.resource::<scripts::Scripts>();
-        let standing = level
-            .module()
-            .map(|module| module.repute.with(&scripts.state.reputation));
+        let standing = level.standing(&scripts.state.reputation);
         Some(crate::module::relation(standing, a, b))
     }
 
@@ -1554,6 +1486,9 @@ impl SimWorld {
     }
 
     fn advance(&mut self, tick: u64, input: &TickInput, msec: u32, reason: StepReason) {
+        // The ECS writes down every component that is removed until somebody clears the list. No
+        // system reads it. Without this, a world would need more memory with every shot.
+        self.world.clear_trackers();
         {
             let mut clock = self.world.resource_mut::<Clock>();
             assert_eq!(
@@ -1608,6 +1543,8 @@ impl SimWorld {
             .resource::<crate::components::ModComponentTables>()
             .is_empty();
         self.world.resource_mut::<DespawnedIds>().track = tracked;
+        component_kinds::before_step(&mut self.world);
+        paces::choose(&mut self.world);
         self.schedule.run(&mut self.world);
         // Drop component rows for despawned entities at the end of every step
         // (rather than inside `snapshot()`) so `advance_only` and `step` keep
@@ -1629,6 +1566,12 @@ impl SimWorld {
                 self.live_ids_scratch.clear();
                 self.live_ids_scratch
                     .extend(self.rows.iter(&self.world).map(|row| row.0.0));
+                // A mod can give a craft a component too.
+                let mut crafts = self
+                    .world
+                    .kept_filtered::<&Id, With<sim_world::craft::CraftBody>>();
+                self.live_ids_scratch
+                    .extend(crafts.iter(&self.world).map(|id| id.0));
                 self.live_ids_scratch.sort_unstable_by_key(|id| id.0);
                 let live = &self.live_ids_scratch;
                 self.world
@@ -1645,6 +1588,11 @@ impl SimWorld {
                 despawned.clear();
             }
             self.world.resource_mut::<DespawnedIds>().ids = despawned;
+            component_kinds::after_step(&mut self.world);
+        } else {
+            // Whoever left has no rows here. Somebody who comes back later brings rows along, and
+            // they must not go because of the old departure.
+            self.world.resource_mut::<DespawnedIds>().ids.clear();
         }
         // Authority-only: drain discrete mod notices emitted during this tick's
         // hooks through `ModNoticeSink` (enforcing per-mod and per-seat byte caps)
@@ -1814,10 +1762,7 @@ pub fn lent(party: &crate::script::party::Party) -> Option<SimId> {
 /// body holding the first seat's avatar (`seat_0`: its character, or the
 /// one it is switched to): that one and the body it acts through
 /// (`acting_body`).
-pub(crate) fn host_bodies(
-    seat_0: Option<SimId>,
-    lent: Option<SimId>,
-) -> [script_ncs::vm::ObjectId; 2] {
+pub fn host_bodies(seat_0: Option<SimId>, lent: Option<SimId>) -> [script_ncs::vm::ObjectId; 2] {
     use script_ncs::vm::ObjectId;
     seat_0.map_or([ObjectId::INVALID; 2], |pc| {
         let acting = acting_body(LEADER_SEAT, pc, lent);
@@ -1831,7 +1776,7 @@ pub(crate) fn host_bodies(
 /// party member a guest drives its mind's while that is steered
 /// (`Mind::steered`, carried by the snapshot: predicting, its last, as a
 /// creature's); the dead and the stunned press nothing.
-fn command_for(
+pub fn command_for(
     inputs: &TickInput,
     avatar: Option<&Avatar>,
     player: &MotionState,
@@ -1857,7 +1802,12 @@ fn command_for(
 /// ground. `sheet` is the body's sheet, as `firing::aims` reads it, or none
 /// for a creature, which never aims.
 #[cfg(feature = "probes")]
-fn slowed_to_aim(command: Command, fighter: &Fighter, sheet: Option<&Sheet>, now: u64) -> Command {
+pub fn slowed_to_aim(
+    command: Command,
+    fighter: &Fighter,
+    sheet: Option<&Sheet>,
+    now: u64,
+) -> Command {
     slowed_to_aim_with_rules(command, fighter, sheet, now, &rules::DEFAULTS)
 }
 
@@ -1912,8 +1862,9 @@ fn wander(
 }
 
 /// Authority only: a new wanderer each time sim time passes a multiple of
-/// `SPAWN_EVERY_MS`, in the placeholder world. A module has none, and open
-/// space neither, because the walls that they turn at stay at the origin.
+/// `SPAWN_EVERY_MS`, in the placeholder world. A module and the room inside of
+/// a ship have none. Open space has none either, because the walls that they turn
+/// at stay at the origin.
 fn spawn_wanderers(
     clock: Res<Clock>,
     level: Res<Static>,
@@ -1921,7 +1872,8 @@ fn spawn_wanderers(
     mut next_id: ResMut<NextId>,
     mut commands: Commands,
 ) {
-    if level.0.module.is_some() || level.0.is_open_space() {
+    let is_real = level.0.module.is_some() || is_inside(level.0.name());
+    if is_real || level.0.is_open_space() {
         return;
     }
     let before = clock.time_ms - u64::from(clock.msec);

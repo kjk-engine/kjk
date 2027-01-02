@@ -31,7 +31,14 @@
 //!   cast plays on it (`scene::BodyClips`) key its emitters and pass their
 //!   `detonate` events from where the frame before left them: the welding
 //!   droid's sparks under its `weld`, a war droid's under its `cdie` and
-//!   `cdead`.
+//!   `cdead`. They key its meshes' self-illumination too, and the line it
+//!   speaks keys it over them (`scene::Spoken`): a droid's eyes that
+//!   flicker as it talks and go dark as it dies. Alpha keyed on a body's
+//!   meshes is not shown.
+//!
+//! The scene of a cell behind a doorway (`doorways`) moves in the same way,
+//! by the snapshot of that cell. Its rooms and placeables are drawn there, and
+//! its creatures are not, because they have a body in the shown scene.
 //!
 //! The view's look only. Loops keep the animations' clock (`anim` holds
 //! it, the particles with it). A placeable's loop and its changes keep
@@ -43,8 +50,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use asset_odyssey::anim::AnimationIr;
+use asset_odyssey::model::ModelIr;
 use bevy::camera::primitives::{Aabb, Frustum};
 use bevy::camera::visibility::{NoAutoAabb, NoFrustumCulling};
+use bevy::ecs::query::QueryFilter;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::camera::MipBias;
 use bevy::tasks::ComputeTaskPool;
@@ -54,6 +64,7 @@ use sim::{Kind, look};
 
 use crate::material::OdysseyMaterial;
 use crate::spawn::{ModelAssets, Spawner};
+use kjk_game::doorway_walls::WallsBehind;
 use kjk_game::heat_haze::HeatHazeMaterial;
 use kjk_game::left_scenes::Left;
 use kjk_game::lifecycle_view::SceneCamera;
@@ -61,11 +72,12 @@ use kjk_game::model_fx::{self, Lit, Spray};
 #[cfg(feature = "probes")]
 use kjk_game::probe_kit::{Checks, check, not_installed};
 use kjk_game::scene::{
-    Animator, BodyClips, DormantCell, OwnFxDrawn, OwnFxPosed, PrimaryScene, SceneModel,
-    StagedModels, animation_seconds, game_to_bevy, has_primary_scene, unbound,
+    Animator, BodyClips, CellMember, CellSceneEntry, DormantCell, OwnFxDrawn, OwnFxPosed,
+    PrimaryScene, RenderCell, SceneModel, Spoken, StagedModels, animation_seconds, game_to_bevy,
+    has_primary_scene, unbound,
 };
-use kjk_game::sim_host::PresentedSnapshot;
-use kjk_game::viewer::Plays;
+use kjk_game::sim_host::{PresentedSnapshot, SceneSwap};
+use kjk_game::viewer::{LoadedScene, Plays};
 
 /// The most a frame steps the particles: a long frame (a module loading)
 /// does not throw them all at once.
@@ -80,6 +92,7 @@ impl Plugin for OwnFxPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<Movers>()
             .init_resource::<BodyClips>()
+            .init_resource::<Spoken>()
             .init_resource::<StagedModels>()
             .init_resource::<kjk_game::scene::BodyLights>()
             .configure_sets(
@@ -144,31 +157,71 @@ impl Stepping<'_> {
     }
 }
 
-/// The scene's models that move of themselves, which of its `own_fx` were
-/// bound, the next emitter's seed, the clock they were last shown at
-/// and how far it went since the frame before. The sim's clock (`sim_ms`)
-/// is kept too, for the clips that play on it: a pause stops them, and
-/// their `detonate` events with them.
-#[derive(Resource)]
-struct Movers {
+/// The models of one scene that move of themselves, which of its `own_fx` were
+/// bound, and the next emitter's seed.
+struct InScene {
     movers: Vec<Mover>,
     bound: BTreeSet<usize>,
     seed: u32,
+}
+
+impl Default for InScene {
+    fn default() -> InScene {
+        InScene {
+            movers: Vec::new(),
+            bound: BTreeSet::new(),
+            seed: 1,
+        }
+    }
+}
+
+/// The clock that the models were last shown at and how far it went since the
+/// frame before. The sim's clock (`sim_ms`) is kept too, for the clips that play
+/// on it: a pause stops them, and their `detonate` events with them.
+#[derive(Default)]
+struct Clocks {
     seconds: Option<f32>,
     dt: f32,
     sim_ms: Option<f64>,
 }
 
-impl Default for Movers {
-    fn default() -> Movers {
-        Movers {
-            movers: Vec::new(),
-            bound: BTreeSet::new(),
-            seed: 1,
-            seconds: None,
-            dt: 0.0,
-            sim_ms: None,
-        }
+/// The models that move of themselves, of every scene that the player sees.
+#[derive(Resource, Default)]
+struct Movers {
+    shown: InScene,
+    /// For the hidden scenes that the player left or sees through a doorway.
+    elsewhere: Left<InScene>,
+    /// The hidden scenes that the player sees through a doorway (`doorways`).
+    behind: Vec<RenderCell>,
+    clocks: Clocks,
+    /// The `SceneSwap::generation` of the shown scene.
+    generation: u32,
+}
+
+impl Movers {
+    fn is_empty(&self) -> bool {
+        self.shown.movers.is_empty() && self.behind.is_empty()
+    }
+}
+
+/// The scenes behind the doorways, with what the snapshots of their cells say.
+#[derive(SystemParam)]
+struct SeenScenes<'w> {
+    walls: Option<Res<'w, WallsBehind>>,
+    swap: Option<Res<'w, SceneSwap>>,
+}
+
+impl SeenScenes<'_> {
+    /// Each hidden scene that is seen, its root and the snapshot of its cell.
+    fn scenes<'a>(
+        &'a self,
+        primary: &'a PrimaryScene,
+    ) -> impl Iterator<Item = (&'a CellSceneEntry, Entity, &'a sim::Snapshot)> {
+        let walls = self.walls.as_deref().zip(primary.scenes());
+        (walls
+            .into_iter()
+            .flat_map(|(walls, scenes)| walls.scenes(scenes)))
+        .map(|(entry, root, behind)| (entry, root, behind.snapshot()))
     }
 }
 
@@ -187,24 +240,43 @@ struct Mover {
     /// loop that has come round began longer ago than its moment.
     moments: Vec<(Arc<AnimationIr>, f32, f32, f32)>,
     names: Vec<String>,
+    /// A body's clips' weights, each over those before it.
+    weights: Vec<f32>,
     was: Vec<(Arc<AnimationIr>, f32)>,
     spaces: Vec<Mat4>,
     /// Its model's light nodes' names, lowercase (a body's lights).
     light_nodes: Vec<String>,
+    /// A body whose clips change a mesh's self-illumination.
+    glows: bool,
     lit: Option<Vec<Lit>>,
     sprays: Vec<Spray>,
     look: Option<Look>,
     last_pose_hash: Option<u64>,
 }
 
+impl InScene {
+    fn place_again(&mut self, loaded: &LoadedScene) {
+        for mover in &mut self.movers {
+            if let Some(own) = loaded.own_fx.get(mover.fx) {
+                mover.place_again(&loaded.models[own.model].ir);
+            }
+        }
+    }
+}
+
 impl Mover {
     /// The scene is shown again after another one. What happened to the model
-    /// since then has no way there: it is placed as the next snapshot has it.
-    fn place_again(&mut self) {
+    /// since then has no way there: it is placed as the next snapshot has it,
+    /// and a body's meshes glow as its model (`ir`) has them until a clip
+    /// keys them.
+    fn place_again(&mut self, ir: &ModelIr) {
         self.was.clear();
         self.last_pose_hash = None;
         if let Some(look) = &mut self.look {
             *look = Look::default();
+        }
+        if self.glows {
+            (self.lit.iter_mut().flatten()).for_each(|lit| lit.reset(ir));
         }
     }
 }
@@ -331,26 +403,89 @@ impl Look {
 /// model is spawned: a new scene's from its start, a placeable made in
 /// play (`made`, which adds to the scene's `own_fx` unnoticed) as it
 /// comes; one whose model left the scene is dropped. A scene that the player
-/// comes back to has them already (`left_scenes`).
+/// comes back to has them already (`left_scenes`). A scene behind a doorway gets
+/// them as soon as the player sees it.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn bind(
     primary: PrimaryScene,
-    models: Query<(Entity, &SceneModel), Without<DormantCell>>,
+    behind: SeenScenes,
+    (models, hidden): (
+        Query<(Entity, &SceneModel), Without<DormantCell>>,
+        Query<(Entity, &SceneModel), With<DormantCell>>,
+    ),
     mut movers: ResMut<Movers>,
     mut assets: ModelAssets,
     mut hazes: ResMut<Assets<HeatHazeMaterial>>,
     mut commands: Commands,
-    (mut last_rev, mut elsewhere): (Local<u64>, Local<Left<Movers>>),
+    mut last_rev: Local<u64>,
 ) {
     let Some((primary_cell, loaded)) = primary.cell().zip(primary.get()) else {
         return;
     };
+    let movers = &mut *movers;
     let rev = primary.rev();
     let is_new = *last_rev != rev;
     *last_rev = rev;
-    elsewhere.follow(&mut *movers, primary.scenes(), is_new);
     if is_new {
-        movers.movers.iter_mut().for_each(Mover::place_again);
+        // After a step through a doorway, both scenes go on.
+        let swap = behind.swap.as_deref();
+        let is_step = swap.is_some_and(|swap| swap.step_since(movers.generation).is_some());
+        movers.generation = swap.map_or(0, |swap| swap.generation);
+        let left = movers.elsewhere.drawn();
+        movers.elsewhere.turn(&mut movers.shown, primary.scenes());
+        let was_seen = movers.behind.contains(&primary_cell);
+        movers.behind.clear();
+        if is_step {
+            movers.behind.extend(left);
+        }
+        if !(is_step && was_seen) {
+            movers.shown.place_again(loaded);
+            movers.clocks = Clocks::default();
+        }
     }
+    movers.elsewhere.note(primary.scenes());
+    let mut spawning = (&mut assets, &mut *hazes, &mut commands);
+    bind_scene(
+        &mut movers.shown,
+        (primary_cell, loaded),
+        &models,
+        &mut spawning,
+    );
+    let was = std::mem::take(&mut movers.behind);
+    for (entry, ..) in behind.scenes(&primary) {
+        let its = movers.elsewhere.of(entry.cell);
+        let is_known = was.contains(&entry.cell);
+        if !is_known {
+            its.place_again(&entry.scene);
+        }
+        let had = its.movers.len();
+        bind_scene(its, (entry.cell, &entry.scene), &hidden, &mut spawning);
+        // The renderer cuts what belongs to another cell at the opening. The
+        // sprays of the shown scene say nothing of their cell.
+        let new = if is_known && !is_new {
+            had.min(its.movers.len())
+        } else {
+            0
+        };
+        for spray in its.movers[new..].iter().flat_map(|mover| &mover.sprays) {
+            let member = CellMember(entry.cell);
+            (spawning.2.entity(spray.entity)).try_insert(member);
+        }
+        movers.behind.push(entry.cell);
+    }
+}
+
+/// [`bind`] for one scene, whose list is `movers`.
+fn bind_scene<F: QueryFilter>(
+    movers: &mut InScene,
+    (cell, loaded): (RenderCell, &LoadedScene),
+    models: &Query<(Entity, &SceneModel), F>,
+    (assets, hazes, commands): &mut (
+        &mut ModelAssets,
+        &mut Assets<HeatHazeMaterial>,
+        &mut Commands,
+    ),
+) {
     movers.movers.retain(|mover| models.contains(mover.root));
     let ready: Vec<(usize, (Entity, &SceneModel))> = (0..loaded.own_fx.len())
         .filter(|fx| !movers.bound.contains(fx))
@@ -360,7 +495,7 @@ fn bind(
                 fx,
                 models
                     .iter()
-                    .find(|(_, spawned)| spawned.cell == primary_cell && spawned.index == model)?,
+                    .find(|(_, spawned)| spawned.cell == cell && spawned.index == model)?,
             ))
         })
         .collect();
@@ -388,8 +523,8 @@ fn bind(
             (&own.fx, &placed.ir, &own.chunks),
             (&spawner.textures, &loaded.textures, &area),
             &mut stores,
-            &mut hazes,
-            &mut commands,
+            hazes,
+            commands,
             root,
             &mut seed,
         );
@@ -411,11 +546,13 @@ fn bind(
             animators,
             moments: Vec::new(),
             names: Vec::new(),
+            weights: Vec::new(),
             was: Vec::new(),
             spaces: Vec::new(),
             light_nodes: (placed.ir.lights.iter())
                 .map(|light| placed.ir.nodes[light.node].name.to_ascii_lowercase())
                 .collect(),
+            glows: matches!(own.plays, Plays::Body) && own.fx.animates_glow(&placed.ir),
             lit: None,
             sprays,
             look: matches!(own.plays, Plays::Look { .. }).then(Look::default),
@@ -429,13 +566,15 @@ fn bind(
 /// where no sim runs (`kjk module`).
 fn look(
     primary: PrimaryScene,
+    behind: SeenScenes,
     presented: Option<Res<PresentedSnapshot>>,
     mut movers: ResMut<Movers>,
     mut pose_epoch: Option<ResMut<kjk_game::shadows::PlaceablePoseEpoch>>,
 ) {
     let Some(loaded) = primary.get() else { return };
+    let movers = &mut *movers;
     let Some(presented) = presented else {
-        for mover in &mut movers.movers {
+        for mover in &mut movers.shown.movers {
             if let (Some(look), Plays::Look { placed, clips, .. }) =
                 (&mut mover.look, &loaded.own_fx[mover.fx].plays)
                 && !look.seen
@@ -445,24 +584,43 @@ fn look(
         }
         return;
     };
-    let current = presented.0.current();
-    for mover in &mut movers.movers {
-        let own = &loaded.own_fx[mover.fx];
-        let (Some(look), Plays::Look { object, clips, .. }) = (&mut mover.look, &own.plays) else {
-            continue;
-        };
-        let Some(entity) = current
-            .entities
-            .iter()
-            .find(|entity| entity.kind == Kind::Object(ObjectKind::Placeable, *object))
-        else {
-            continue;
-        };
-        let state = entity.object.unwrap_or(sim::ObjectState::default());
-        if look.see((state.state, state.damage), clips, current.time_ms as f64)
-            && let Some(epoch) = pose_epoch.as_deref_mut()
-        {
-            epoch.note_changed(own.model, false);
+    movers.shown.look(loaded, presented.0.current(), |model| {
+        if let Some(epoch) = pose_epoch.as_deref_mut() {
+            epoch.note_changed(model, false);
+        }
+    });
+    for (entry, _, snapshot) in behind.scenes(&primary) {
+        let its = movers.elsewhere.of(entry.cell);
+        its.look(&entry.scene, snapshot, |_| {});
+    }
+}
+
+impl InScene {
+    /// The looks of the placeables of `loaded` as `current` has them. `changed`
+    /// is told the model of each one with another look.
+    fn look(
+        &mut self,
+        loaded: &LoadedScene,
+        current: &sim::Snapshot,
+        mut changed: impl FnMut(usize),
+    ) {
+        for mover in &mut self.movers {
+            let own = &loaded.own_fx[mover.fx];
+            let (Some(look), Plays::Look { object, clips, .. }) = (&mut mover.look, &own.plays)
+            else {
+                continue;
+            };
+            let Some(entity) = current
+                .entities
+                .iter()
+                .find(|entity| entity.kind == Kind::Object(ObjectKind::Placeable, *object))
+            else {
+                continue;
+            };
+            let state = entity.object.unwrap_or(sim::ObjectState::default());
+            if look.see((state.state, state.damage), clips, current.time_ms as f64) {
+                changed(own.model);
+            }
         }
     }
 }
@@ -479,10 +637,11 @@ type PoseMaterials<'w> = (
 #[allow(clippy::too_many_arguments)]
 fn pose(
     (time, held): (Res<Time>, Res<AnimationTime>),
-    primary: PrimaryScene,
-    (presented, bodies, staged): (
+    (primary, behind): (PrimaryScene, SeenScenes),
+    (presented, bodies, spoken, staged): (
         Option<Res<PresentedSnapshot>>,
         Res<BodyClips>,
+        Res<Spoken>,
         Res<StagedModels>,
     ),
     mut movers: ResMut<Movers>,
@@ -495,12 +654,15 @@ fn pose(
     mut pose_epoch: Option<ResMut<kjk_game::shadows::PlaceablePoseEpoch>>,
 ) {
     let movers = &mut *movers;
-    if movers.movers.is_empty() {
+    if movers.is_empty() {
         return;
     }
-    let Some(loaded) = primary.get() else { return };
+    let Some(shown_scene) = primary.get() else {
+        return;
+    };
     let seconds = animation_seconds(&time, &held);
-    movers.dt = movers
+    let clocks = &mut movers.clocks;
+    clocks.dt = clocks
         .seconds
         .replace(seconds)
         .map_or(0.0, |was| (seconds - was).clamp(0.0, STEP_MAX));
@@ -512,10 +674,10 @@ fn pose(
             Some(presented.0.current().area_sound.clone()),
         )
     });
-    let sim_dt = (movers.sim_ms.replace(now)).map_or(0.0, |was| {
+    let sim_dt = (clocks.sim_ms.replace(now)).map_or(0.0, |was| {
         (((now - was) / 1000.0) as f32).clamp(0.0, STEP_MAX)
     });
-    let dt = movers.dt;
+    let dt = clocks.dt;
     let looped = |clip: &Arc<AnimationIr>, elapsed: f32, step: f32| {
         (
             clip.clone(),
@@ -524,7 +686,21 @@ fn pose(
             step,
         )
     };
-    for mover in &mut movers.movers {
+    let shown = (movers.shown.movers.iter_mut()).map(|mover| (mover, shown_scene, asked.as_ref()));
+    let seen: Vec<_> = (behind.scenes(&primary))
+        .map(|(entry, _, snapshot)| (entry, &snapshot.area_sound))
+        .collect();
+    let elsewhere = movers.elsewhere.lists();
+    let elsewhere = elsewhere.filter_map(|(cell, its)| {
+        let (entry, asked) = seen.iter().find(|(entry, _)| entry.cell == cell)?;
+        Some((its, *entry, *asked))
+    });
+    let elsewhere = elsewhere.flat_map(|(its, entry, asked)| {
+        (its.movers.iter_mut()).map(move |mover| (mover, &*entry.scene, Some(asked)))
+    });
+    for (mover, loaded, asked) in shown.chain(elsewhere) {
+        // The numbers of the models that others pose are those of the shown scene.
+        let is_shown = std::ptr::eq(loaded, shown_scene);
         let own = &loaded.own_fx[mover.fx];
         let ir = &loaded.models[own.model].ir;
         // Each clip's moment; the later ones' keys over the earlier ones'.
@@ -539,13 +715,10 @@ fn pose(
                 _,
             ) => {
                 // A script's clip loops from when it began, over the loops.
-                let script = asked
-                    .as_ref()
-                    .and_then(|asked| asked.room(*room))
-                    .and_then(|asked| {
-                        let since = ((now - asked.since_ms as f64).max(0.0) / 1000.0) as f32;
-                        Some(looped(scripted.get(&asked.anim)?, since, sim_dt))
-                    });
+                let script = asked.and_then(|asked| asked.room(*room)).and_then(|asked| {
+                    let since = ((now - asked.since_ms as f64).max(0.0) / 1000.0) as f32;
+                    Some(looped(scripted.get(&asked.anim)?, since, sim_dt))
+                });
                 let looping = loops.iter().map(|clip| looped(clip, seconds, dt));
                 mover.moments.extend(looping.chain(script));
             }
@@ -555,10 +728,16 @@ fn pose(
                     .extend(look.playing(clips, (now, sim_dt), (seconds, dt)));
             }
             (Plays::Look { .. }, None) => {}
-            // Posed by the cast: only its emitters are keyed here.
+            // Posed by the cast: only its emitters and its glow are keyed here.
+            // Nobody sees the bodies of a scene behind a doorway (`behind`).
+            (Plays::Body, _) if !is_shown => {}
             (Plays::Body, _) => {
                 let playing = bodies.0.get(&own.model).into_iter().flatten();
-                (mover.moments).extend(playing.map(|(clip, at)| (clip.clone(), *at, *at, dt)));
+                mover.weights.clear();
+                for (clip, at, weight) in playing {
+                    mover.moments.push((clip.clone(), *at, *at, dt));
+                    mover.weights.push(*weight);
+                }
             }
         }
         mover.names.resize_with(mover.moments.len(), String::new);
@@ -567,7 +746,7 @@ fn pose(
             name.push_str(&clip.name);
             name.make_ascii_lowercase();
         }
-        if !staged.0.contains(&own.model) {
+        if !(is_shown && staged.0.contains(&own.model)) {
             let mut pose_hash = 0xcbf2_9ce4_8422_2325u64;
             let mut posed_placeable = false;
             for ((clip, at, ..), name) in mover.moments.iter().zip(&mover.names) {
@@ -586,7 +765,8 @@ fn pose(
                     }
                 }
             }
-            if matches!(own.plays, Plays::Look { .. })
+            if is_shown
+                && matches!(own.plays, Plays::Look { .. })
                 && let Some(epoch) = pose_epoch.as_deref_mut()
             {
                 if posed_placeable {
@@ -609,9 +789,29 @@ fn pose(
                 (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
             );
         }
+        if mover.lit.is_none() && mover.glows && is_shown {
+            mover.lit = crate::fx_looks::glow_materials(
+                (&own.fx, ir, &mover.nodes),
+                &loaded.textures,
+                &children,
+                (&mut mesh_materials, &mut materials, moving.as_deref_mut()),
+            );
+        }
+        let body = matches!(own.plays, Plays::Body);
+        let line = (spoken.0.as_ref()).filter(|line| is_shown && body && line.body == own.model);
         for lit in mover.lit.iter_mut().flatten() {
-            for ((_, at, ..), name) in mover.moments.iter().zip(&mover.names) {
-                lit.key(&own.fx, name, *at);
+            let clips = mover.moments.iter().zip(&mover.names);
+            if body {
+                for (((_, at, ..), name), weight) in clips.zip(&mover.weights) {
+                    lit.blend_glow(&own.fx, name, *at, *weight);
+                }
+            } else {
+                for ((_, at, ..), name) in clips {
+                    lit.key(&own.fx, name, *at);
+                }
+            }
+            if let Some(line) = line {
+                lit.key_glow(&own.fx, &line.clip.name, line.moments, line.blend);
             }
             crate::fx_looks::show(lit, &mut materials, animated.as_deref_mut());
         }
@@ -629,7 +829,11 @@ type DrawVisuals<'w> = (
 /// and draws a shown model's, facing the camera as placed.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
-    (primary, room_light): (PrimaryScene, kjk_game::particle_light::ParticleLight),
+    (primary, behind, room_light): (
+        PrimaryScene,
+        SeenScenes,
+        kjk_game::particle_light::ParticleLight,
+    ),
     mut movers: ResMut<Movers>,
     (transforms, globals): (Query<&Transform>, Query<&GlobalTransform>),
     cameras: Query<(Entity, &Projection, Option<&Camera>, Option<&MipBias>), SceneCamera>,
@@ -655,19 +859,20 @@ fn draw(
         });
     let suppress_wave_sprites = lighting.is_some_and(|mode| mode.enhanced()) && modern_water;
     let movers = &mut *movers;
-    let Some(loaded) = primary.get() else {
+    let Some(shown_scene) = primary.get() else {
         body_lights.set_if_neq(kjk_game::scene::BodyLights(Vec::new()));
         return;
     };
-    if movers.movers.is_empty() {
+    if movers.is_empty() {
         body_lights.set_if_neq(kjk_game::scene::BodyLights(Vec::new()));
         return;
     }
     let mut carried = Vec::new();
-    let dt = movers.dt;
+    let dt = movers.clocks.dt;
     // The emitters whose job the water map gives the water system to draw
-    // (`EmitterEntry::replace`), hidden under modern water.
-    let water_map = loaded.area_data.water().filter(|_| suppress_wave_sprites);
+    // (`EmitterEntry::replace`), hidden under modern water. The water system
+    // draws the shown scene alone.
+    let shown_water = (shown_scene.area_data.water()).filter(|_| suppress_wave_sprites);
     // The camera's right and up, in the game's space, turned into each
     // model's (a room is only moved; a placeable turned by its bearing).
     let camera = (cameras.iter().next()).and_then(|(camera, projection, cam_comp, mip_bias)| {
@@ -693,7 +898,25 @@ fn draw(
     // Each emitter's step and mesh, made side by side once its clips have
     // keyed it (`Stepping`).
     let mut stepping: Vec<Stepping> = Vec::new();
-    for mover in &mut movers.movers {
+    let to_game = game_to_bevy().inverse();
+    let shown = (movers.shown.movers.iter_mut()).map(|mover| (mover, shown_scene, to_game));
+    let seen: Vec<_> = (behind.scenes(&primary))
+        .map(|(entry, root, _)| {
+            // A scene behind a doorway is turned to where it is seen.
+            let turned = transforms.get(root).map_or(game_to_bevy(), |t| t.rotation);
+            (entry, turned.inverse())
+        })
+        .collect();
+    let elsewhere = movers.elsewhere.lists();
+    let elsewhere = elsewhere.filter_map(|(cell, its)| {
+        let (entry, to_game) = seen.iter().find(|(entry, _)| entry.cell == cell)?;
+        Some((its, *entry, *to_game))
+    });
+    let elsewhere = elsewhere.flat_map(|(its, entry, to_game)| {
+        (its.movers.iter_mut()).map(move |mover| (mover, &*entry.scene, to_game))
+    });
+    for (mover, loaded, to_game) in shown.chain(elsewhere) {
+        let is_shown = std::ptr::eq(loaded, shown_scene);
         let own = &loaded.own_fx[mover.fx];
         let placed = &loaded.models[own.model];
         let ir = &placed.ir;
@@ -705,7 +928,7 @@ fn draw(
                 .map_or(Quat::IDENTITY, |t| t.rotation),
             false => Quat::from_rotation_z(placed.facing),
         };
-        let game = bearing.inverse() * game_to_bevy().inverse() * turn;
+        let game = bearing.inverse() * to_game * turn;
         let facing = (game * Vec3::X, game * Vec3::Y);
         // A body's clips pass their events from where the frame before
         // left them (the cast says nothing of how long ago one began). The
@@ -719,7 +942,8 @@ fn draw(
             });
         let shown = visibility
             .get(mover.root)
-            .is_ok_and(|(v, ..)| *v != Visibility::Hidden);
+            .is_ok_and(|(v, ..)| *v != Visibility::Hidden)
+            && (is_shown || !body);
         if body {
             mover.was.clear();
             (mover.was).extend(
@@ -730,7 +954,9 @@ fn draw(
             );
         }
         let room_fx = matches!(own.plays, Plays::Room { .. });
-        if (shown || room_fx) && !ir.lights.is_empty() && (body || !own.fx.lights.is_empty()) {
+        // The lights of another cell are lit by the renderer of the doorway.
+        let is_lamp = is_shown && (shown || room_fx);
+        if is_lamp && !ir.lights.is_empty() && (body || !own.fx.lights.is_empty()) {
             // A hidden body or placeable lights nothing; a culled room still
             // emits its animated lights so they do not pop off when reaching
             // into a neighbouring visible room (`pick_lights` culls by reach
@@ -770,7 +996,9 @@ fn draw(
             (ir, &mover.nodes, Mat4::IDENTITY),
             local,
         );
-        room_light.light_sprays((&own.fx, &mut mover.sprays, &mover.spaces), &globals, dt);
+        if is_shown {
+            room_light.light_sprays((&own.fx, &mut mover.sprays, &mover.spaces), &globals, dt);
+        }
         // Where the model is, for its particles' boxes: a room's or a
         // placeable's stays put; a body's moves before it is drawn, so its
         // particles are always drawn.
@@ -793,6 +1021,7 @@ fn draw(
                 globals.get(mover.root).ok(),
             )
         });
+        let water_map = shown_water.as_ref().filter(|_| is_shown);
         for (spray, &space) in mover.sprays.iter_mut().zip(&mover.spaces) {
             let emitter = own.fx.emitters.get(spray.emitter);
             // Under modern water, an original wave sprite is hidden. In an
@@ -806,10 +1035,13 @@ fn draw(
                 && emitter.is_some_and(|emitter| {
                     kjk_game::surface::is_legacy_wave_emitter(&emitter.texture)
                 }))
-                || replaced.as_deref().is_some_and(|replaced| {
-                    emitter.is_some_and(|emitter| replaced.hides(own.model, &emitter.node))
-                })
-                || water_map.as_deref().is_some_and(|map| {
+                || replaced
+                    .as_deref()
+                    .filter(|_| is_shown)
+                    .is_some_and(|replaced| {
+                        emitter.is_some_and(|emitter| replaced.hides(own.model, &emitter.node))
+                    })
+                || water_map.is_some_and(|map| {
                     emitter.is_some_and(|emitter| {
                         map.emitter(&emitter.texture)
                             .is_some_and(|entry| entry.replace)
@@ -828,7 +1060,7 @@ fn draw(
             // under Enhanced lighting only.
             spray.opacity = emitter
                 .filter(|_| suppress_wave_sprites)
-                .and_then(|emitter| water_map.as_deref()?.emitter(&emitter.texture))
+                .and_then(|emitter| water_map?.emitter(&emitter.texture))
                 .filter(|entry| entry.role == kjk_game::water_files::EmitterRole::ShoreWave)
                 .map_or(1.0, |entry| entry.opacity.clamp(0.0, 1.0));
             let mut detonated = body_detonated;
@@ -940,7 +1172,9 @@ fn draw(
             Plays::Body => "body_fx",
         };
         for key in ["room_fx", "placeable_fx", "body_fx"] {
+            let loaded = shown_scene;
             let dumped: Vec<serde_json::Value> = movers
+                .shown
                 .movers
                 .iter()
                 .filter(|mover| kind(&loaded.own_fx[mover.fx].plays) == key)
@@ -957,6 +1191,7 @@ fn draw(
                         "playing": mover.moments.iter().map(|(clip, at, ..)| (&clip.name, at)).collect::<Vec<_>>(),
                         "posed": mover.animators.len(),
                         "lit": mover.lit.as_ref().map_or(0, Vec::len),
+                        "glow": mover.lit.iter().flatten().map(|lit| lit.light().1).collect::<Vec<_>>(),
                         "emitters": mover.sprays.len(),
                         "particles": mover.sprays.iter().map(Spray::particles).sum::<usize>(),
                         "shown": visibility.get(mover.root).is_ok_and(|(v, ..)| *v != Visibility::Hidden),

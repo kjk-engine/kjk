@@ -15,12 +15,20 @@
 //! See `docs/LIFECYCLE.md`.
 
 pub mod area_additions;
+#[cfg(feature = "probes")]
+pub mod campaign_probes;
 pub mod classes;
 pub mod codex;
 pub mod combat_mode;
 mod doors;
 pub mod encounters;
+#[cfg(feature = "probes")]
+pub mod faction_probes;
 pub mod imported;
+#[cfg(feature = "probes")]
+pub mod interact_probes;
+#[cfg(feature = "probes")]
+pub mod interop_probes;
 mod items;
 pub mod ja_anims;
 pub mod journal;
@@ -28,7 +36,15 @@ mod library;
 pub mod links;
 pub mod lobby;
 mod minigame;
+pub mod mod_campaign;
 pub mod mod_hooks;
+#[cfg(feature = "wasm-mods")]
+mod mod_pilots;
+pub mod mod_plugins;
+pub mod mod_scripts;
+pub mod mod_space;
+pub mod mod_trials;
+pub mod mod_vehicles;
 pub mod odyssey_anim;
 pub use minigame::probes as minigame_probes;
 mod objects;
@@ -37,9 +53,16 @@ mod pazaak;
 pub mod portraits;
 pub mod recording_source;
 pub mod rows;
+#[cfg(feature = "probes")]
+pub mod screen_probes;
 mod sheets;
 mod sim_bounds;
+#[cfg(feature = "probes")]
+pub mod takedown_probes;
+#[cfg(feature = "probes")]
+pub mod throng_probes;
 pub mod view_rig;
+pub mod view_vehicles;
 pub mod workshop;
 
 pub use collision_odyssey::Collision;
@@ -59,7 +82,8 @@ pub use doors::door_open_ms;
 pub use items::item_catalog;
 pub use library::{
     clear_static_libraries_cache, clip_names, clip_probes, dialog_animations, gather_probes,
-    health_regeneration, mod_power_shapes, regeneration, voice_resolution_probes,
+    health_regeneration, mod_power_shapes, regeneration, rounds_from_tables,
+    voice_resolution_probes,
 };
 pub use objects::{lock as lock_facts, module_data};
 use parallel::Recent;
@@ -1404,6 +1428,7 @@ pub fn plan_with_additions(
             .flat_map(|(_, facts)| &facts.scripts)
             .map(|(_, script)| script.clone())
             .chain(SCREEN_SCRIPTS.iter().map(|script| script.to_string()))
+            .chain(source.mod_scripts())
             .chain(
                 minigame
                     .iter()
@@ -1562,10 +1587,10 @@ pub fn plan_with_additions(
              strings: named,
              ..
          }| {
-            named_creatures = named
-                .iter()
+            // The mods' encounters name more.
+            named_creatures = (named.iter().cloned())
+                .chain(source.mod_creatures())
                 .filter(|name| source.exists(name, ResType::UTC))
-                .cloned()
                 .collect();
             let items = match imported {
                 Some(imported) => {

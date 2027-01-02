@@ -4,15 +4,17 @@
 //! title; the hosts (`sim_host`, `kjk move run`, the `kjk lifecycle`
 //! verbs) commit what it prepared. Nothing here touches a running world.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use asset_odyssey::module::ModuleIr;
 use asset_odyssey::texture::TextureIr;
 use session::{Plan, Request};
+use sim::Level;
 use sim::motion::AnimTable;
 use sim::script::Hints;
+use sim_core::campaign::files_of_area;
 
 use vfs::resolver::Resolver;
 use vfs::{DirIndex, Discovery, Game};
@@ -57,10 +59,18 @@ pub struct Installer {
     combat_modes: sim::CombatModeRegistry,
     /// Explicit stage plugins attached to every level planned by this
     /// installer, when set.
-    stage_plugins: Option<Arc<[Arc<dyn sim::StagePlugin>]>>,
+    stage_plugins: Option<Arc<[Arc<dyn sim::SimPlugin>]>>,
+    /// The star systems of every planned level, when they are not those of the
+    /// install (`with_stars`).
+    stars: Option<Arc<space_api::UniverseCatalog>>,
+    /// Whether ships fly in the world of the planned levels. The areas of the stations have
+    /// airlocks then (`Install::level_data_in_space`).
+    in_space: bool,
     /// Whether this session runs under a JA-free policy that locks
     /// Odyssey-native combat modes non-switchable on every planned level.
     odyssey_only: AtomicBool,
+    /// The area with the tables of the ports of a server ([`Installer::port_tables`]).
+    port_tables: OnceLock<Level>,
 }
 
 /// What a loading screen needs to pick its hint. It holds where the hints
@@ -230,11 +240,7 @@ pub struct PreparedCellData {
 
 impl PreparedCellData {
     pub fn from_plan(plan: Plan, open_ms: f64, plan_ms: f64) -> Self {
-        let mut h = blake3::Hasher::new();
-        h.update(b"kjk-prepared-cell-v1\0");
-        h.update(plan.level.name().as_bytes());
-        h.update(plan.level.resources().as_bytes());
-        let digest = *h.finalize().as_bytes();
+        let digest = server_port::files::digest(&plan.level);
         Self {
             plan,
             open_ms,
@@ -405,8 +411,40 @@ impl Installer {
             bake_folder: None,
             combat_modes: sim::CombatModeRegistry::new(),
             stage_plugins: None,
+            stars: None,
+            in_space: crate::campaign_host::flies(profile),
             odyssey_only: AtomicBool::new(false),
+            port_tables: OnceLock::new(),
         })
+    }
+
+    /// Every level planned by this installer is one of a world with flights. The levels of a
+    /// profile with a mod whose ships fly are so from the beginning. A server has flights for
+    /// every player, also for one without such a mod.
+    pub fn in_space(self) -> Self {
+        Installer {
+            in_space: true,
+            ..self
+        }
+    }
+
+    /// Whether the planned levels are those of a world with flights.
+    pub fn is_in_space(&self) -> bool {
+        self.in_space
+    }
+
+    /// Every level planned by this installer has the star systems `stars`. The areas of the
+    /// game then know the ports and the stage that a world has beside them.
+    pub fn with_stars(self, stars: Arc<space_api::UniverseCatalog>) -> Self {
+        Installer {
+            stars: Some(stars),
+            ..self.in_space()
+        }
+    }
+
+    fn stars(&self) -> Arc<space_api::UniverseCatalog> {
+        let own = self.stars.as_ref().map(Arc::clone);
+        own.unwrap_or_else(|| self.install.universe())
     }
 
     /// Attaches `combat_modes` to every level planned by this installer.
@@ -421,7 +459,7 @@ impl Installer {
     /// installer.
     pub fn with_stage_plugins(
         self,
-        stage_plugins: impl Into<Arc<[Arc<dyn sim::StagePlugin>]>>,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim::SimPlugin>]>>,
     ) -> Self {
         Installer {
             stage_plugins: Some(stage_plugins.into()),
@@ -432,6 +470,11 @@ impl Installer {
     /// Native combat modes attached to levels planned by this installer.
     pub fn combat_modes(&self) -> &sim::CombatModeRegistry {
         &self.combat_modes
+    }
+
+    /// The stage plugins of every level that this installer plans, when they are set.
+    pub fn stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim::SimPlugin>]>> {
+        self.stage_plugins.as_ref()
     }
 
     /// Sets whether levels planned by this installer lock Odyssey-native
@@ -488,9 +531,13 @@ impl Installer {
         &self.install
     }
 
-    /// The install's merged level data (`areas/`, `lighting/`, `bakes/`).
+    /// The install's merged level data (`areas/`, `lighting/`, `bakes/`), for the world of this
+    /// installer.
     pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
-        self.install.level_data()
+        match self.in_space {
+            true => self.install.level_data_in_space(),
+            false => self.install.level_data(),
+        }
     }
 
     /// The install's files.
@@ -511,6 +558,12 @@ impl Installer {
     /// on the install's base layers, which are opened once and shared.
     pub fn resolver(&self, module: &str) -> Result<Resolver, String> {
         self.install.resolver(Some(module))
+    }
+
+    /// The files that the place `name` is drawn with (`Install::resolver_of_place`), also when it
+    /// is no module.
+    pub fn resolver_of_place(&self, name: &str) -> Result<Resolver, String> {
+        self.install.resolver_of_place(name)
     }
 
     /// A request for `module` of this installer's game, for a world of
@@ -537,7 +590,8 @@ impl Installer {
     /// Studio collision and navigation additions for `module` from this
     /// install's `LevelData`.
     pub(crate) fn area_additions(&self, module: &str) -> Option<session::AreaAdditions> {
-        let level_data = self.install.level_data();
+        let level_data = self.level_data();
+        let module = files_of_area(module);
         let area = level_data.area(module).cloned().map(Arc::new);
         let ja_prop_triangles = level_data.ja_prop_triangles(module).to_vec();
         if area.is_none() && ja_prop_triangles.is_empty() {
@@ -572,6 +626,10 @@ impl Installer {
             .clone()
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone())
+            .with_vehicles(self.install.vehicles())
+            .with_universe(self.stars())
+            .with_faction_records(self.install.factions())
+            .with_animations(self.install.animations())
             .with_odyssey_only(self.odyssey_only());
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
@@ -589,6 +647,17 @@ impl Installer {
         self.prepare_with(request, scene, &|_| {})
     }
 
+    /// The area whose tables the ports of a server with the files of a game have. It is planned
+    /// once, because every flight into space makes such a level.
+    pub fn port_tables(&self) -> Result<&Level, String> {
+        if let Some(level) = self.port_tables.get() {
+            return Ok(level);
+        }
+        let request = crate::net_join::planned(&server_port::files::tables(self.game));
+        let level = self.prepare(&request, false)?.plan.level;
+        Ok(self.port_tables.get_or_init(|| level))
+    }
+
     /// Direct read-only access to the underlying `AreaCache` (for telemetry and
     /// battle-test spikes).
     pub fn area_cache(&self) -> &session::AreaCache {
@@ -602,7 +671,7 @@ impl Installer {
 
     /// Stable pointer identity of the merged Studio `LevelData` snapshot.
     pub fn level_data_identity(&self) -> usize {
-        Arc::as_ptr(self.install.level_data()) as usize
+        Arc::as_ptr(self.level_data()) as usize
     }
 
     /// Cheap stamp of `override/` (directory mtimes + entry count, plus per-file
@@ -723,7 +792,7 @@ impl Installer {
                         self.game,
                         ir,
                         area,
-                        Arc::clone(self.install.level_data()),
+                        Arc::clone(self.level_data()),
                         self.bake_folder.as_deref(),
                     );
                     (
@@ -738,7 +807,7 @@ impl Installer {
                     self.game,
                     ir,
                     area,
-                    Arc::clone(self.install.level_data()),
+                    Arc::clone(self.level_data()),
                     self.bake_folder.as_deref(),
                 );
                 let sound = if rules::task_budget::is_cancelled() {
@@ -766,7 +835,7 @@ impl Installer {
                     self.game,
                     ir,
                     area,
-                    Arc::clone(self.install.level_data()),
+                    Arc::clone(self.level_data()),
                     self.bake_folder.as_deref(),
                 );
                 (
@@ -801,7 +870,15 @@ impl Installer {
         progress: &dyn Fn(f32),
     ) -> Result<Prepared, String> {
         let started = Instant::now();
-        let resolver = self.resolver(&request.module)?;
+        // A copy of an area is the same area under another name.
+        let (area, files) = (&request.module, files_of_area(&request.module));
+        let is_copy = files != area;
+        let of_copy = is_copy.then(|| Request {
+            module: files.to_string(),
+            ..request.clone()
+        });
+        let request = of_copy.as_ref().unwrap_or(request);
+        let resolver = self.resolver(files)?;
         let open_ms = started.elapsed().as_secs_f64() * 1000.0;
         progress(OPENED);
         let additions = self.area_additions(&request.module);
@@ -839,7 +916,14 @@ impl Installer {
             .clone()
             .with_mods(self.install.mods()?)
             .with_combat_modes(self.combat_modes.clone())
+            .with_vehicles(self.install.vehicles())
+            .with_universe(self.stars())
+            .with_faction_records(self.install.factions())
+            .with_animations(self.install.animations())
             .with_odyssey_only(self.odyssey_only());
+        if is_copy {
+            plan.level = plan.level.renamed(area);
+        }
         if let Some(plugins) = &self.stage_plugins {
             plan.level = plan.level.with_stage_plugins(Arc::clone(plugins));
         }
@@ -1013,6 +1097,7 @@ impl Installer {
     /// module with no `load_<module>` image and no hint shows the area's
     /// name there.
     pub fn loading_screen(&self, module: &str, ask: Option<&mut HintAsk>) -> LoadingScreen {
+        let module = files_of_area(module);
         let global = self.install.base().ok();
         let bar = global.and_then(|resolver| viewer::texture(resolver, "bluefill"));
         let name = format!("load_{module}");

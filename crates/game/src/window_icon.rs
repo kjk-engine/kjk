@@ -7,7 +7,11 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use bevy::winit::WINIT_WINDOWS;
 
-const ICON: &[u8] = include_bytes!("../icon.png");
+/// The icon's file. It is in a function and not in a `const`, so that the
+/// crate's metadata has no copy of it.
+fn icon_png() -> &'static [u8] {
+    include_bytes!("../icon.png")
+}
 
 pub struct WindowIconPlugin;
 
@@ -34,7 +38,7 @@ fn set_icon(
             return;
         };
         *set = true;
-        let icon = image::load_from_memory_with_format(ICON, image::ImageFormat::Png)
+        let icon = image::load_from_memory_with_format(icon_png(), image::ImageFormat::Png)
             .map_err(|error| error.to_string())
             .and_then(|image| {
                 let image = image.into_rgba8();

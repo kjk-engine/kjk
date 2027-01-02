@@ -87,6 +87,11 @@ impl State {
             ..State::default()
         }
     }
+
+    /// The player is seen in a place that is turned by `yaw` from now on.
+    pub fn turn(&mut self, yaw: f32) {
+        self.legs_yaw.angle = wrap_360(self.legs_yaw.angle + yaw);
+    }
 }
 
 /// A frame's result: the model's yaw (the legs'), the torso's aim, and the
@@ -97,6 +102,14 @@ pub struct Pose {
     pub legs_yaw: f32,
     pub torso: Angles,
     pub bones: Vec<(&'static str, Angles)>,
+}
+
+impl Pose {
+    /// The same pose in a place that is turned by `yaw`.
+    pub fn turn(&mut self, yaw: f32) {
+        self.legs_yaw = wrap_360(self.legs_yaw + yaw);
+        self.torso[YAW] = wrap_360(self.torso[YAW] + yaw);
+    }
 }
 
 /// One frame, `frame_ms` after the last, at `time_ms`.

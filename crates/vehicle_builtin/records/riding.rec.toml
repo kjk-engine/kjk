@@ -1,0 +1,201 @@
+# How people sit on vehicles without a cabin, and how they get on and off.
+#
+# `points` is the direction in which a bone points: to the right, forward and up. `turn_deg` leans
+# a bone forward when its first number is negative. `move_m` on `rootdummy` lowers the whole body.
+# The hands and the feet go on from here to the places in `ik` of the seat, so they only have to be
+# close to them.
+schema = 1
+
+# Low over the handles, with the feet behind the body.
+[[records]]
+record = "kjk.vehicles:anim/ride_low"
+[records.fields]
+length_s = 4.0
+loops = true
+fade_s = 0.2
+[records.fields.bones]
+rootdummy = [
+    { at_s = 0.0, move_m = [0, 0, -0.30] },
+    { at_s = 2.0, move_m = [0, 0, -0.29] },
+    { at_s = 4.0, move_m = [0, 0, -0.30] },
+]
+torso_g = [
+    { at_s = 0.0, turn_deg = [-34, 0, 0] },
+    { at_s = 2.0, turn_deg = [-32, 0, 0] },
+    { at_s = 4.0, turn_deg = [-34, 0, 0] },
+]
+torsoupr_g = [{ at_s = 0.0, turn_deg = [-14, 0, 0] }]
+head_g = [{ at_s = 0.0, turn_deg = [40, 0, 0] }]
+rbicep_g = [{ at_s = 0.0, points = [0.25, 0.75, -0.65] }]
+rforearm_g = [{ at_s = 0.0, points = [-0.10, 0.85, -0.45] }]
+lbicep_g = [{ at_s = 0.0, points = [-0.25, 0.75, -0.65] }]
+lforearm_g = [{ at_s = 0.0, points = [0.10, 0.85, -0.45] }]
+rthigh_g = [{ at_s = 0.0, points = [0.45, 0.35, -0.80] }]
+rshin_g = [{ at_s = 0.0, points = [0.00, -0.90, -0.40] }]
+lthigh_g = [{ at_s = 0.0, points = [-0.45, 0.35, -0.80] }]
+lshin_g = [{ at_s = 0.0, points = [0.00, -0.90, -0.40] }]
+
+# Upright, with the legs on both sides, as on an animal or behind somebody else.
+[[records]]
+record = "kjk.vehicles:anim/ride_upright"
+[records.fields]
+length_s = 4.0
+loops = true
+fade_s = 0.2
+[records.fields.bones]
+rootdummy = [
+    { at_s = 0.0, move_m = [0, 0, -0.42] },
+    { at_s = 2.0, move_m = [0, 0, -0.41] },
+    { at_s = 4.0, move_m = [0, 0, -0.42] },
+]
+torso_g = [
+    { at_s = 0.0, turn_deg = [-8, 0, 0] },
+    { at_s = 2.0, turn_deg = [-6, 0, 0] },
+    { at_s = 4.0, turn_deg = [-8, 0, 0] },
+]
+head_g = [{ at_s = 0.0, turn_deg = [6, 0, 0] }]
+rbicep_g = [{ at_s = 0.0, points = [0.25, 0.45, -0.85] }]
+rforearm_g = [{ at_s = 0.0, points = [-0.15, 0.95, -0.15] }]
+lbicep_g = [{ at_s = 0.0, points = [-0.25, 0.45, -0.85] }]
+lforearm_g = [{ at_s = 0.0, points = [0.15, 0.95, -0.15] }]
+rthigh_g = [{ at_s = 0.0, points = [0.60, 0.65, -0.45] }]
+rshin_g = [{ at_s = 0.0, points = [0.05, -0.25, -0.95] }]
+lthigh_g = [{ at_s = 0.0, points = [-0.60, 0.65, -0.45] }]
+lshin_g = [{ at_s = 0.0, points = [-0.05, -0.25, -0.95] }]
+
+# A hop onto the saddle. One leg swings over it.
+[[records]]
+record = "kjk.vehicles:anim/mount"
+[records.fields]
+length_s = 0.9
+fade_s = 0.12
+[records.fields.bones]
+rootdummy = [
+    { at_s = 0.0, move_m = [0, 0, 0] },
+    { at_s = 0.15, move_m = [0, 0, -0.12] },
+    { at_s = 0.45, move_m = [0, 0, 0.28] },
+    { at_s = 0.9, move_m = [0, 0, -0.32] },
+]
+torso_g = [
+    { at_s = 0.0, turn_deg = [0, 0, 0] },
+    { at_s = 0.15, turn_deg = [-22, 0, 0] },
+    { at_s = 0.45, turn_deg = [-30, 8, 0] },
+    { at_s = 0.9, turn_deg = [-24, 0, 0] },
+]
+head_g = [
+    { at_s = 0.0, turn_deg = [0, 0, 0] },
+    { at_s = 0.45, turn_deg = [12, 0, 0] },
+    { at_s = 0.9, turn_deg = [22, 0, 0] },
+]
+rbicep_g = [
+    { at_s = 0.0, points = [0.35, 0.10, -0.90] },
+    { at_s = 0.45, points = [0.45, 0.55, -0.65] },
+    { at_s = 0.9, points = [0.25, 0.65, -0.70] },
+]
+rforearm_g = [
+    { at_s = 0.0, points = [0.10, 0.40, -0.90] },
+    { at_s = 0.45, points = [0.10, 0.70, -0.60] },
+    { at_s = 0.9, points = [-0.10, 0.90, -0.35] },
+]
+lbicep_g = [
+    { at_s = 0.0, points = [-0.35, 0.10, -0.90] },
+    { at_s = 0.3, points = [-0.25, 0.70, -0.65] },
+    { at_s = 0.9, points = [-0.25, 0.65, -0.70] },
+]
+lforearm_g = [
+    { at_s = 0.0, points = [-0.10, 0.40, -0.90] },
+    { at_s = 0.3, points = [0.00, 0.60, -0.80] },
+    { at_s = 0.9, points = [0.10, 0.90, -0.35] },
+]
+rthigh_g = [
+    { at_s = 0.0, points = [0.10, 0.05, -1.00] },
+    { at_s = 0.15, points = [0.15, 0.35, -0.90] },
+    { at_s = 0.45, points = [0.90, 0.05, -0.35] },
+    { at_s = 0.9, points = [0.50, 0.50, -0.70] },
+]
+rshin_g = [
+    { at_s = 0.0, points = [0.05, -0.10, -1.00] },
+    { at_s = 0.15, points = [0.05, -0.45, -0.90] },
+    { at_s = 0.45, points = [0.70, -0.45, -0.50] },
+    { at_s = 0.9, points = [0.00, -0.70, -0.70] },
+]
+lthigh_g = [
+    { at_s = 0.0, points = [-0.10, 0.05, -1.00] },
+    { at_s = 0.15, points = [-0.15, 0.35, -0.90] },
+    { at_s = 0.45, points = [-0.35, 0.10, -0.95] },
+    { at_s = 0.9, points = [-0.50, 0.50, -0.70] },
+]
+lshin_g = [
+    { at_s = 0.0, points = [-0.05, -0.10, -1.00] },
+    { at_s = 0.15, points = [-0.05, -0.45, -0.90] },
+    { at_s = 0.45, points = [-0.05, -0.30, -0.95] },
+    { at_s = 0.9, points = [0.00, -0.70, -0.70] },
+]
+
+# The same way back. The character lands on bent knees.
+[[records]]
+record = "kjk.vehicles:anim/dismount"
+[records.fields]
+length_s = 0.8
+fade_s = 0.12
+[records.fields.bones]
+rootdummy = [
+    { at_s = 0.0, move_m = [0, 0, -0.32] },
+    { at_s = 0.35, move_m = [0, 0, 0.22] },
+    { at_s = 0.65, move_m = [0, 0, -0.14] },
+    { at_s = 0.8, move_m = [0, 0, 0] },
+]
+torso_g = [
+    { at_s = 0.0, turn_deg = [-24, 0, 0] },
+    { at_s = 0.35, turn_deg = [-20, -8, 0] },
+    { at_s = 0.65, turn_deg = [-18, 0, 0] },
+    { at_s = 0.8, turn_deg = [0, 0, 0] },
+]
+head_g = [
+    { at_s = 0.0, turn_deg = [22, 0, 0] },
+    { at_s = 0.8, turn_deg = [0, 0, 0] },
+]
+rbicep_g = [
+    { at_s = 0.0, points = [0.25, 0.65, -0.70] },
+    { at_s = 0.35, points = [0.60, 0.35, -0.70] },
+    { at_s = 0.8, points = [0.35, 0.10, -0.90] },
+]
+rforearm_g = [
+    { at_s = 0.0, points = [-0.10, 0.90, -0.35] },
+    { at_s = 0.35, points = [0.30, 0.60, -0.70] },
+    { at_s = 0.8, points = [0.10, 0.40, -0.90] },
+]
+lbicep_g = [
+    { at_s = 0.0, points = [-0.25, 0.65, -0.70] },
+    { at_s = 0.35, points = [-0.25, 0.60, -0.75] },
+    { at_s = 0.8, points = [-0.35, 0.10, -0.90] },
+]
+lforearm_g = [
+    { at_s = 0.0, points = [0.10, 0.90, -0.35] },
+    { at_s = 0.35, points = [0.00, 0.60, -0.80] },
+    { at_s = 0.8, points = [-0.10, 0.40, -0.90] },
+]
+rthigh_g = [
+    { at_s = 0.0, points = [0.50, 0.50, -0.70] },
+    { at_s = 0.35, points = [0.90, 0.05, -0.35] },
+    { at_s = 0.65, points = [0.15, 0.40, -0.90] },
+    { at_s = 0.8, points = [0.10, 0.05, -1.00] },
+]
+rshin_g = [
+    { at_s = 0.0, points = [0.00, -0.70, -0.70] },
+    { at_s = 0.35, points = [0.70, -0.45, -0.50] },
+    { at_s = 0.65, points = [0.05, -0.50, -0.85] },
+    { at_s = 0.8, points = [0.05, -0.10, -1.00] },
+]
+lthigh_g = [
+    { at_s = 0.0, points = [-0.50, 0.50, -0.70] },
+    { at_s = 0.35, points = [-0.30, 0.10, -0.95] },
+    { at_s = 0.65, points = [-0.15, 0.40, -0.90] },
+    { at_s = 0.8, points = [-0.10, 0.05, -1.00] },
+]
+lshin_g = [
+    { at_s = 0.0, points = [0.00, -0.70, -0.70] },
+    { at_s = 0.35, points = [-0.05, -0.30, -0.95] },
+    { at_s = 0.65, points = [-0.05, -0.50, -0.85] },
+    { at_s = 0.8, points = [-0.05, -0.10, -1.00] },
+]

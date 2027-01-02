@@ -19,18 +19,6 @@ use crate::inventory::{Catalog, ItemFacts};
 use crate::script::{Change, Library, Out, State, View, items::holder};
 use crate::snapshot::SimId;
 
-#[cfg(feature = "probes")]
-mod probes;
-
-#[cfg(feature = "probes")]
-pub use probes::probes;
-
-#[cfg(feature = "probes")]
-pub use probes::activated::probes as activated_probes;
-
-#[cfg(feature = "probes")]
-pub use probes::hands_locked_probes;
-
 /// A character as the step found it: who holds its carried items (the
 /// party, or itself), its sheet and its uses not yet taken from them.
 #[derive(Clone, PartialEq)]
@@ -57,8 +45,19 @@ pub(super) fn spend(
         .filter(|(user, row)| {
             let user = ObjectId(user.0);
             state
-                .casting(catalog, holder(view, &state.party, user), user, *row)
-                .is_some_and(|item| state.spend(catalog, out, item))
+                .casting(catalog, holder(view, state, user), user, *row)
+                .is_some_and(|item| {
+                    let template = state.items.get(&item).map(|item| item.template.clone());
+                    let took = state.spend(catalog, out, item);
+                    if let Some(template) = template.filter(|_| took) {
+                        out.told.push(crate::events::Told::new(
+                            sim_core::events::topics::ITEM_USED,
+                            [Some(user.0), Some(user.0)],
+                            &[("item", &template)],
+                        ));
+                    }
+                    took
+                })
         })
         .map(|(user, row)| (user.0, *row))
         .collect()
@@ -84,13 +83,17 @@ fn device_rows<'a>(
     rows
 }
 
-/// The `spells.2da` rows of the devices the party carries that a character
-/// of race `race` may use (`device_rows`).
-pub(super) fn party_devices(state: &State, library: &Library, race: u8) -> Vec<u16> {
+/// The `spells.2da` rows of the devices the party carries that `who`, a
+/// character of race `race`, may use (`device_rows`).
+pub(super) fn party_devices(
+    state: &State,
+    library: &Library,
+    (who, race): (ObjectId, u8),
+) -> Vec<u16> {
     let catalog = library.items();
     let held = state
         .items
-        .held_by(crate::inventory::PARTY)
+        .held_by(state.pack_of(who.0))
         .filter(|(_, item)| item.slot.is_none())
         .filter_map(|(_, item)| {
             let facts = state.item_facts(catalog, &item.template)?;

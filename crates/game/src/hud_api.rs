@@ -130,9 +130,10 @@ pub use crate::combat_modes::{
 };
 pub use crate::dialogue_view::ReplyInput;
 pub use crate::form_view::known as known_forms;
+pub use crate::head_look::hostile_to_party;
 pub use crate::hud::{HudShown, hud_installed};
 pub use crate::lifecycle_view::{OverlayCamera, SceneCamera};
-pub use crate::loot::Outgoing;
+pub use crate::loot::{Outgoing, new_items};
 pub use crate::movie_view::Showing as MovieShowing;
 pub use crate::odyssey_anim::AnimationRigMode;
 pub use crate::pad::{ModActions, PadPresses};
@@ -144,7 +145,7 @@ pub use crate::scene::Headless;
 pub use crate::scripted_input::ScriptedPointer;
 pub use crate::session_flow::{SessionGen, SessionLifecycle, SessionTransition};
 pub use crate::settings::{ActiveModInputs, ModKeyMap, ModPadMap};
-pub use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+pub use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 pub use crate::target_view::{
     Acted, ClassicTargetContext, ClassicTargetKind, DrawnTargets, TargetViewProjected,
     TargetViewUpdated, Targeted,
@@ -182,6 +183,7 @@ pub use crate::discover;
 pub use crate::fight_effects::{FightDrawn, gun_muzzle};
 pub use crate::first_person::{Eyes, FLASH_SCALE};
 pub use crate::fp_hands::{pistol_grip, set_pistol_grip};
+pub use crate::hatches::Hatch;
 #[cfg(feature = "probes")]
 pub use crate::hud::Gauges;
 pub use crate::hud::{gauges, item_icon};
@@ -207,9 +209,18 @@ pub use crate::shots::{OwnFire, ReticleInput};
 #[cfg(feature = "probes")]
 pub use crate::sim_host::{Controls, Look, player_command};
 pub use crate::sim_host::{InHand, PresentedDoors, view_ms};
+pub use crate::space_view::{Jumping, jumping};
 pub use crate::target_view::{LookTurn, Turning, camera_turn, turn_ms};
 pub use crate::ui_view::UiIntents;
+pub use crate::vehicle_screen::{SCREEN_KEY, is_at_workshop, place_name};
+pub use crate::vehicle_shots::{DrawnShot, DrawnShots, ShotKey};
+pub use crate::vehicle_use::{
+    AIM_KEY, Chase, Cockpit, CraftsWithModel, DrawnCraft, DrawnCrafts, EJECT_KEY, HELM_KEYS,
+    OBJECT_KEY, PART_KEYS, POWER_KEYS, Repair, SeatLook, Seated, TRIP_KEYS, VehicleCamera,
+    VehicleCameraPlugin, VehicleUse, WING_KEYS, known, nearby, seat_camera, text_of,
+};
 pub use crate::weapons::armed as weapon_armed;
+pub use session::view_vehicles::{Known, is_enemy as is_enemy_craft, is_jammed, lock_of};
 
 /// Runs when `scripted_input::apply_scripted_play` applies scripted play keys
 /// and `LookTurn` easing inside [`Picked`].

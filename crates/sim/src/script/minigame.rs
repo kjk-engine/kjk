@@ -619,7 +619,7 @@ pub(crate) fn commit(state: &mut super::State, overlay: &Overlay) {
 /// and those it lists that they do not: read off this file's own match arms
 /// (`kjk sim probes --only "mod routines"`). Both empty when in step.
 #[cfg(feature = "probes")]
-pub(crate) fn answered_drift() -> (Vec<String>, Vec<String>) {
+pub fn answered_drift() -> (Vec<String>, Vec<String>) {
     use std::collections::BTreeSet;
     let source = include_str!("minigame.rs");
     let (Some(start), Some(end)) = (

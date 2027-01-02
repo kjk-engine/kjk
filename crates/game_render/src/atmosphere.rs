@@ -465,6 +465,7 @@ fn spawn_atmosphere(
         fitted: false,
         dark_unlit: false,
         baked: false,
+        windowed: false,
     };
 
     // 1. Rising lit steam / exhaust plumes

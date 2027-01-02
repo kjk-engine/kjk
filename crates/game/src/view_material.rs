@@ -7,6 +7,11 @@
 
 use bevy::prelude::*;
 
+/// The systems of `PostUpdate` that draw a mesh with another material than before, such as a faded
+/// copy of its own one. The renderer cuts the meshes at a doorway into another cell after them.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct MaterialsSwapped;
+
 /// A material a view can make and change.
 pub trait ViewMaterial: Material {
     /// A flat material drawn over the world: `texture` (or white)

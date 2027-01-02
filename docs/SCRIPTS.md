@@ -94,6 +94,19 @@ the games' own compiled scripts; nothing of them is in the repo.
   in a row. The decompiler takes blocks 64 deep, which is deeper than the
   compiler writes, and 64 steps (`++`, `--`) in a row. No script of either
   game comes near any of these. Past a limit the mistake is named.
+- kjk has routines of its own for vehicles (`script_ncs::kjk`). Their
+  prototypes, constants and explanations are in
+  `crates/script_ncs/src/kjk_vehicles.nss`, which is built into the
+  compiler. A script gets them with `#include "kjk_vehicles"`, and `read`
+  is not asked for that name. Their numbers begin at 0xE000, above the
+  routines of both games. A compiled script holds these numbers, so a
+  routine never changes its place, its parameters or its result, and a new
+  one comes at the end of the file. The decompiler writes the include when
+  a script calls one of them. `sim::script::vehicles` carries them out,
+  and `world::craft_facts` gives them what they read. What they change goes
+  through the same queue as the requests of mods (`Change::Craft`).
+  [`modding-sdk/vehicle-scripts.md`](modding-sdk/vehicle-scripts.md)
+  explains them to modders.
 - Mod folders keep script sources in `override/*.nss` (compiled when the
   profile loads; no `.ncs` files are stored in a mod folder). kjk Studio
   compiles a project's scripts to check for errors and writes debug notes
@@ -352,11 +365,22 @@ the games' own compiled scripts; nothing of them is in the repo.
   below the place where the grenade bursts. A character who is away from the
   area is not found. A cone with no length contains nobody. Neither original
   game looks at the line of sight argument, and the dead and the caster are in
-  the list, because the scripts leave them out themselves. While a conversation
-  holds the world, a party member's attacks, powers and throws are its
-  `CutsceneAttack`'s alone (scene mode, `scene::ROLLS`: KOTOR rolls
-  no party attack in a conversation; that this takes in powers and throws
-  is [verify]).
+  the list, because the scripts leave them out themselves.
+
+  `GetFirstObjectInArea` and `GetNextObjectInArea` go through the area from the
+  least X coordinate up. KOTOR keeps one place in the area's list for these two
+  and for the shape routines (read in K1's program). A script may therefore
+  begin with `GetFirstObjectInArea` and go on with `GetNextObjectInShape`,
+  which takes up the list after that object and gives the ones in its own
+  shape. KOTOR 2's repaired protocol droids blow up with such a script
+  (`k_fab_prot_user`). kjk keeps the place for each caller. A search of a shape
+  that runs inside a walk of the area does not move the walk's place, as it
+  would in KOTOR.
+
+  While a conversation holds the world, a party member's attacks, powers and
+  throws are its `CutsceneAttack`'s alone (scene mode, `scene::ROLLS`: KOTOR
+  rolls no party attack in a conversation; that this takes in powers and
+  throws is [verify]).
 - Items, inventories, equipment and gold (`script::items`):
   `WORLD-STATE.md`.
 - Names (the whole-game sweep's most reached gaps): a plan reads the
@@ -623,9 +647,10 @@ the games' own compiled scripts; nothing of them is in the repo.
   natural healing (`world::powers`: each `regeneration.2da` `TimePerHP`,
   the out-of-combat or in-combat base, the Constitution and Treat Injury
   (a droid's Repair) bonuses, more with the Regenerate feat);
-  `SetOrientOnClick` false keeps a creature from turning to whoever talks
-  to it, and true lets it turn again, even one whose creature file says
-  `NotReorienting`; `IsMeditating` is false (only the meditative stance, which no
+  `SetOrientOnClick` false keeps a creature from turning to a player who
+  uses it to start a conversation, and true lets it turn again, even one
+  whose creature file says `NotReorienting` (it still turns at the start of
+  each line, `DIALOGUE.md`); `IsMeditating` is false (only the meditative stance, which no
   action here takes, sets it).
 - TSL's `ActionSwitchWeapons` (the party AI's `GN_CheckRangedPreferred`
   in `k_inc_generic`, compiled into 63 scripts: in Ranged Support it
@@ -851,11 +876,16 @@ them:
 - `EffectForceResistanceDecrease` lowers the Force resistance a target has
   from effects.
 - `EffectSeeInvisible` is KOTOR's true seeing.
-- `MagicalEffect`, `SupernaturalEffect`, `ExtraordinaryEffect`,
-  `VersusAlignmentEffect` and `VersusRacialTypeEffect` return the effect
-  they are given. The subtype and the restriction to an alignment or a
-  race are not kept.
-- `GetEffectSubType` answers magical for every effect.
+- `MagicalEffect`, `SupernaturalEffect` and `ExtraordinaryEffect` return the
+  effect with that subtype. Every effect starts as a magical one, and a link
+  made with `EffectLinkEffects` is magical again. All the parts of an effect
+  have its subtype when it is applied (`Lasting::subtype`). The subtype
+  changes nothing about what an effect does.
+- `VersusAlignmentEffect` and `VersusRacialTypeEffect` return the effect they
+  are given. The restriction to an alignment or a race is not kept.
+- `GetEffectSubType` answers the effect's subtype, for an effect on a
+  character and for one that is not applied yet. Mods use it to find their own
+  effect and remove it before they apply it again.
   `GetEffectDurationType` answers permanent for an effect that runs until
   it is removed, and temporary for one that runs for a time.
 - `TouchAttackMelee` and `TouchAttackRanged` roll a d20 plus the attacker's

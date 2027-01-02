@@ -43,7 +43,7 @@ use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{Blending, Encoding, TextureIr};
 use bevy::asset::UntypedHandle;
-use bevy::math::{Mat4, Quat, Vec2, Vec3};
+use bevy::math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use bevy::prelude::{Assets, Entity, Handle, Mesh};
 use bevy::prelude::{GlobalTransform, Projection};
 use bevy::render::storage::ShaderBuffer;
@@ -861,6 +861,29 @@ impl ModelFx {
                     _ => false,
                 })
             })
+        })
+    }
+
+    /// Whether a clip keys the self-illumination of a mesh of `ir` (this
+    /// model) away from the mesh's own.
+    pub fn animates_glow(&self, ir: &ModelIr) -> bool {
+        const EPS: f32 = 1e-4;
+        self.surfaces.values().any(|surfaces| {
+            surfaces
+                .iter()
+                .filter(|(_, surface)| !surface.illum.is_empty())
+                .any(|(node, surface)| {
+                    ir.meshes
+                        .iter()
+                        .filter(|mesh| mesh.node == *node)
+                        .any(|mesh| {
+                            surface.illum.iter().any(|(_, glow)| {
+                                glow.iter()
+                                    .zip(&mesh.self_illum)
+                                    .any(|(keyed, own)| (keyed - own).abs() > EPS)
+                            })
+                        })
+                })
         })
     }
 
@@ -1917,14 +1940,34 @@ impl Lit {
 
     /// What `clip` keys on its node `at` seconds in, over what it shows.
     pub fn key(&mut self, fx: &ModelFx, clip: &str, at: f32) {
-        let keyed = fx
-            .surfaces
-            .get(clip)
-            .and_then(|surfaces| surfaces.get(&self.node));
-        if let Some(keys) = keyed {
+        if let Some(keys) = self.keyed(fx, clip) {
             self.alpha = sample_alpha(&keys.alpha, at).unwrap_or(self.alpha);
             self.illum = sample_illum(&keys.illum, at).unwrap_or(self.illum);
         }
+    }
+
+    /// What `clip` keys on its node's self-illumination alone: the share
+    /// `blend` of the way from its value `from` seconds in to its value `to`
+    /// seconds in (the two mouth shapes of a spoken line, or one moment).
+    pub fn key_glow(&mut self, fx: &ModelFx, clip: &str, (from, to): (f32, f32), blend: f32) {
+        if let Some(keys) = self.keyed(fx, clip)
+            && let Some(a) = sample_illum(&keys.illum, from)
+            && let Some(b) = sample_illum(&keys.illum, to)
+        {
+            self.illum = [0, 1, 2].map(|i| a[i] + (b[i] - a[i]) * blend);
+        }
+    }
+
+    /// Moves its self-illumination by `weight` (0 to 1) towards what `clip`
+    /// keys on its node `at` seconds in.
+    pub fn blend_glow(&mut self, fx: &ModelFx, clip: &str, at: f32, weight: f32) {
+        if let Some(to) = (self.keyed(fx, clip)).and_then(|keys| sample_illum(&keys.illum, at)) {
+            self.illum = [0, 1, 2].map(|i| self.illum[i] + (to[i] - self.illum[i]) * weight);
+        }
+    }
+
+    fn keyed<'a>(&self, fx: &'a ModelFx, clip: &str) -> Option<&'a Surface> {
+        fx.surfaces.get(clip)?.get(&self.node)
     }
 }
 
@@ -2244,6 +2287,26 @@ impl Spray {
     /// What `clip` keys on its emitter `at` seconds in, over its values.
     pub fn key(&mut self, fx: &ModelFx, clip: &str, at: f32) {
         self.values.key(&fx.emitters[self.emitter], clip, at);
+    }
+
+    /// It goes on under `parent`, in another scene. Its places are moved by `by`
+    /// when they count from there, and not from its emitter.
+    pub(crate) fn go_on(&mut self, fx: &ModelFx, parent: Entity, by: Affine3A) {
+        self.parent = parent;
+        self.looked = None;
+        self.particles.was = self.particles.was.map(|was| by.transform_point3(was));
+        self.particles.moving = by.transform_vector3(self.particles.moving);
+        if !fx.emitters[self.emitter].world {
+            return;
+        }
+        for particle in &mut self.particles.list {
+            for at in [&mut particle.at, &mut particle.from, &mut particle.trail] {
+                *at = by.transform_point3(*at);
+            }
+            for way in [&mut particle.velocity, &mut particle.heading] {
+                *way = by.transform_vector3(*way);
+            }
+        }
     }
 
     /// Its emitter's own values again and no particles, as new (its rolls

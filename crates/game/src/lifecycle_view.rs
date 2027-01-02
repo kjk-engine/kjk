@@ -23,6 +23,7 @@
 //! so it needs no UI plugin and shows in headless captures too.
 
 pub use crate::scene_view::{AssetsCounted, OverlayCamera, SceneCamera};
+use std::collections::BTreeMap;
 use std::time::Instant;
 
 use bevy::camera::visibility::RenderLayers;
@@ -32,9 +33,11 @@ use bevy::prelude::*;
 use sim::Kind;
 use sim::module::ObjectKind;
 
+use crate::active_scenes::RenderCell;
+use crate::doorway_walls::WallsBehind;
 use crate::pipelines::{Compiled, WarmingUp};
 use crate::scene::{self, Animator, DormantCell, PrimaryScene, SceneModel};
-use crate::sim_host::{Loading, PresentedSnapshot};
+use crate::sim_host::{Loading, PresentedSnapshot, view_ms};
 use crate::ui_view::Ui;
 use crate::view_material::{OverlayLooks, Overlays, ViewMaterial};
 
@@ -534,7 +537,7 @@ pub(crate) fn uninstall(world: &mut World) {
         hold.0 = false;
     }
     if let Some(mut doors) = world.get_resource_mut::<Doors>() {
-        doors.0.clear();
+        *doors = Doors::default();
     }
 }
 
@@ -933,8 +936,16 @@ struct DoorAnim {
     lit: Option<Vec<crate::model_fx::Lit>>,
 }
 
+/// The doors of the shown scene, and those of the scenes that the player sees through a doorway
+/// (`doorways`).
 #[derive(Resource, Default)]
-struct Doors(Vec<DoorAnim>);
+struct Doors {
+    shown: Vec<DoorAnim>,
+    behind: BTreeMap<RenderCell, Vec<DoorAnim>>,
+    /// The cell of `shown`, and the `SceneSwap::generation` of it.
+    of: Option<RenderCell>,
+    generation: u32,
+}
 
 /// Open state `state`'s clip of a door's two (opening or closing): the
 /// first for a way the model has no clip for.
@@ -963,6 +974,12 @@ fn door_state(
     Some((state.state, broken))
 }
 
+/// The models of the shown scene, and those of the hidden ones.
+type DoorModels<'w, 's> = (
+    Query<'w, 's, &'static SceneModel, Without<DormantCell>>,
+    Query<'w, 's, &'static SceneModel, With<DormantCell>>,
+);
+
 /// What a door's keyed alpha is shown through: its meshes' materials, and
 /// the animated materials' slots where the material plugin runs.
 #[allow(clippy::too_many_arguments)]
@@ -970,15 +987,16 @@ fn doors<H: crate::model_spawn::RenderHub>(
     primary: PrimaryScene,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     presented: Res<PresentedSnapshot>,
-    models: Query<&SceneModel, Without<DormantCell>>,
+    models: DoorModels,
     transforms: Query<&mut Transform>,
     mut looks: StaticSystemParam<H::Looks>,
     doors: ResMut<Doors>,
     last_rev: Local<u64>,
+    behind: Option<Res<WallsBehind>>,
 ) {
     let looks = <H::Looks as crate::model_spawn::LooksParam>::looks(&mut looks);
     doors_with(
-        primary, swap, presented, models, transforms, looks, doors, last_rev,
+        primary, swap, presented, models, transforms, looks, doors, last_rev, behind,
     )
 }
 
@@ -987,107 +1005,201 @@ fn doors_with(
     primary: PrimaryScene,
     swap: Option<Res<crate::sim_host::SceneSwap>>,
     presented: Res<PresentedSnapshot>,
-    models: Query<&SceneModel, Without<DormantCell>>,
+    (models, hidden): DoorModels,
     mut transforms: Query<&mut Transform>,
     looks: &mut dyn crate::model_fx::FxLooks,
     mut doors: ResMut<Doors>,
     mut last_rev: Local<u64>,
+    behind: Option<Res<WallsBehind>>,
 ) {
     let (Some(scene), Some(swap)) = (primary.get(), swap) else {
         return;
     };
+    let doors = &mut *doors;
     let primary_cell = primary.cell();
     let current = presented.0.current();
-    let instances = sim::Instances::in_snapshot(&swap.level, current);
+    let state = DoorStates::of(&swap.level, current);
     let rev = primary.rev();
     if *last_rev != rev {
         *last_rev = rev;
-        doors.0.clear();
-        let nodes: Vec<(usize, &Vec<Entity>)> = models
-            .iter()
-            .filter(|model| Some(model.cell) == primary_cell)
-            .map(|model| (model.index, &model.nodes))
-            .collect();
-        for door in &scene.doors {
-            let Some((_, nodes)) = nodes.iter().find(|(index, _)| *index == door.model) else {
-                continue;
-            };
-            let placed = &scene.models[door.model];
-            let bind = |clip: &Option<std::sync::Arc<asset_odyssey::anim::AnimationIr>>| {
-                clip.as_ref()
-                    .and_then(|clip| scene::animator(placed, clip, nodes))
-            };
-            let (state, broken) =
-                door_state(current, &instances, door.object).unwrap_or((0, false));
-            doors.0.push(DoorAnim {
-                object: door.object,
-                opening: [bind(&door.opening[0]), bind(&door.opening[1])],
-                closing: [bind(&door.closing[0]), bind(&door.closing[1])],
-                busted: bind(&door.busted),
-                broken,
-                state,
-                from: 0,
-                since: None,
-                model: door.model,
-                fx: door.fx.clone(),
-                lit: None,
-            });
+        // After a step through a doorway, the doors of both scenes go on.
+        let is_step = swap.step_since(doors.generation).is_some();
+        let was = std::mem::take(&mut doors.shown);
+        let kept = primary_cell.and_then(|cell| doors.behind.remove(&cell));
+        if let Some(before) = doors.of.filter(|_| is_step) {
+            doors.behind.insert(before, was);
+        } else {
+            doors.behind.clear();
+        }
+        doors.shown = match kept.filter(|_| is_step) {
+            Some(kept) => kept,
+            None => bind_doors(scene, models_of(&models, primary_cell), &state),
+        };
+        (doors.of, doors.generation) = (primary_cell, swap.generation);
+    }
+    let now = view_ms(&presented.0);
+    let nodes = |door: &DoorAnim| {
+        (models.iter())
+            .find(|model| model.index == door.model)
+            .map(|model| &model.nodes)
+    };
+    for door in &mut doors.shown {
+        door.animate((scene, &nodes), &state, now, (&mut transforms, &mut *looks));
+    }
+    let seen = primary.scenes().zip(behind.as_deref());
+    let seen: Vec<_> = seen
+        .into_iter()
+        .flat_map(|(scenes, behind)| behind.scenes(scenes))
+        .collect();
+    (doors.behind).retain(|cell, _| seen.iter().any(|(entry, ..)| entry.cell == *cell));
+    for (entry, _, behind) in seen {
+        let state = DoorStates::of(behind.walls().0, behind.snapshot());
+        let its = || models_of(&hidden, Some(entry.cell));
+        let doors = (doors.behind.entry(entry.cell))
+            .or_insert_with(|| bind_doors(&entry.scene, its(), &state));
+        let nodes = |door: &DoorAnim| {
+            its()
+                .find(|(index, _)| *index == door.model)
+                .map(|(_, nodes)| nodes)
+        };
+        for door in doors {
+            door.animate(
+                (&entry.scene, &nodes),
+                &state,
+                now,
+                (&mut transforms, &mut *looks),
+            );
         }
     }
-    let (previous, alpha) = (presented.0.previous(), presented.0.alpha());
-    let now = previous.time_ms as f64
-        + (current.time_ms as f64 - previous.time_ms as f64) * f64::from(alpha);
-    for door in &mut doors.0 {
-        let Some((state, broken)) = door_state(current, &instances, door.object) else {
-            continue;
+}
+
+/// The models of the scene of `cell`: their indices and their nodes.
+fn models_of<'a, F: bevy::ecs::query::QueryFilter>(
+    models: &'a Query<&'static SceneModel, F>,
+    cell: Option<RenderCell>,
+) -> impl Iterator<Item = (usize, &'a Vec<Entity>)> {
+    (models.iter())
+        .filter(move |model| Some(model.cell) == cell)
+        .map(|model| (model.index, &model.nodes))
+}
+
+/// The doors as one snapshot has them.
+struct DoorStates<'a> {
+    snapshot: &'a sim::Snapshot,
+    instances: sim::Instances,
+}
+
+impl<'a> DoorStates<'a> {
+    fn of(level: &sim::Level, snapshot: &'a sim::Snapshot) -> Self {
+        DoorStates {
+            snapshot,
+            instances: sim::Instances::in_snapshot(level, snapshot),
+        }
+    }
+
+    fn get(&self, object: u32) -> Option<(u8, bool)> {
+        door_state(self.snapshot, &self.instances, object)
+    }
+}
+
+/// The doors of `scene`, whose spawned models are `models`, each one as `states` has it now.
+fn bind_doors<'a>(
+    scene: &crate::viewer::LoadedScene,
+    models: impl Iterator<Item = (usize, &'a Vec<Entity>)>,
+    states: &DoorStates,
+) -> Vec<DoorAnim> {
+    let nodes: BTreeMap<usize, &Vec<Entity>> = models.collect();
+    let bound = |door: &crate::viewer::DoorView| {
+        let nodes = nodes.get(&door.model)?;
+        let placed = &scene.models[door.model];
+        let bind = |clip: &Option<std::sync::Arc<asset_odyssey::anim::AnimationIr>>| {
+            clip.as_ref()
+                .and_then(|clip| scene::animator(placed, clip, nodes))
+        };
+        let (state, broken) = states.get(door.object).unwrap_or((0, false));
+        Some(DoorAnim {
+            object: door.object,
+            opening: [bind(&door.opening[0]), bind(&door.opening[1])],
+            closing: [bind(&door.closing[0]), bind(&door.closing[1])],
+            busted: bind(&door.busted),
+            broken,
+            state,
+            from: 0,
+            since: None,
+            model: door.model,
+            fx: door.fx.clone(),
+            lit: None,
+        })
+    };
+    scene.doors.iter().filter_map(bound).collect()
+}
+
+impl DoorAnim {
+    /// Poses the door as `states` has it at `now` (sim ms), and keys its meshes. `nodes` finds the
+    /// nodes of its model in the scene.
+    #[allow(clippy::type_complexity)]
+    fn animate<'a>(
+        &mut self,
+        (scene, nodes): (
+            &crate::viewer::LoadedScene,
+            &dyn Fn(&DoorAnim) -> Option<&'a Vec<Entity>>,
+        ),
+        states: &DoorStates,
+        now: f64,
+        (transforms, looks): (
+            &mut Query<&mut Transform>,
+            &mut dyn crate::model_fx::FxLooks,
+        ),
+    ) {
+        let Some((state, broken)) = states.get(self.object) else {
+            return;
         };
         // Broken where it stood open: its `busted` from now.
-        if broken != door.broken || state != door.state {
-            door.since = Some(current.time_ms as f64);
+        if broken != self.broken || state != self.state {
+            self.since = Some(states.snapshot.time_ms as f64);
         }
-        door.broken = broken;
-        if state != door.state {
-            door.from = door.state;
-            door.state = state;
+        self.broken = broken;
+        if state != self.state {
+            self.from = self.state;
+            self.state = state;
         }
-        let seconds = door
+        let seconds = self
             .since
             .map_or(f32::MAX, |since| ((now - since) / 1000.0) as f32);
-        let clip = match door.state {
-            0 if door.from > 0 => door.since.and(way(&door.closing, door.from)),
+        let clip = match self.state {
+            0 if self.from > 0 => self.since.and(way(&self.closing, self.from)),
             0 => None,
-            _ if door.broken && door.busted.is_some() => door.busted.as_ref(),
-            state => way(&door.opening, state),
+            _ if self.broken && self.busted.is_some() => self.busted.as_ref(),
+            state => way(&self.opening, state),
         };
         let shown = clip.map(|animator| {
             let at = seconds.clamp(0.0, animator.length());
             (animator.clip_name(), at)
         });
         match clip {
-            Some(animator) => animator.pose(seconds.clamp(0.0, animator.length()), &mut transforms),
-            None if door.state == 0 => {
-                for animator in door.opening.iter().flatten() {
-                    animator.rest(&mut transforms);
+            Some(animator) => animator.pose(seconds.clamp(0.0, animator.length()), transforms),
+            None if self.state == 0 => {
+                for animator in self.opening.iter().flatten() {
+                    animator.rest(transforms);
                 }
             }
             None => {}
         }
         // Its meshes' alpha as the clip keys it, once it has moved or stands
         // open; a door never moved draws as its model is.
-        let Some(fx) = door.fx.clone().filter(|fx| !fx.surfaces.is_empty()) else {
-            continue;
+        let Some(fx) = self.fx.clone().filter(|fx| !fx.surfaces.is_empty()) else {
+            return;
         };
-        let placed = &scene.models[door.model];
-        if door.lit.is_none() && shown.is_some() {
-            let nodes = models.iter().find(|model| model.index == door.model);
-            door.lit = nodes.and_then(|model| {
+        let placed = &scene.models[self.model];
+        if self.lit.is_none() && shown.is_some() {
+            self.lit = nodes(self).and_then(|nodes| {
                 looks.own_materials(
-                    (&fx, &placed.ir, &model.nodes),
+                    (&fx, &placed.ir, nodes),
                     &crate::model_fx::glows(&placed.ir, &scene.textures),
                 )
             });
         }
-        for lit in door.lit.iter_mut().flatten() {
+        for lit in self.lit.iter_mut().flatten() {
             match &shown {
                 Some((name, at)) => lit.key(&fx, name, *at),
                 None => lit.reset(&placed.ir),
@@ -1095,6 +1207,76 @@ fn doors_with(
             looks.show(lit);
         }
     }
+}
+
+/// No door of a check keys its look.
+#[cfg(feature = "probes")]
+struct NoLooks;
+
+#[cfg(feature = "probes")]
+impl crate::model_fx::FxLooks for NoLooks {
+    fn own_materials(
+        &mut self,
+        _: (
+            &crate::model_fx::ModelFx,
+            &asset_odyssey::model::ModelIr,
+            &[Entity],
+        ),
+        _: &[usize],
+    ) -> Option<Vec<crate::model_fx::Lit>> {
+        None
+    }
+
+    fn show(&mut self, _: &crate::model_fx::Lit) {}
+
+    fn fade(&mut self, _: &[Entity], _: f32) -> bool {
+        false
+    }
+
+    fn sides(
+        &mut self,
+        _: &[Entity],
+        _: &[crate::model_fx::Lit],
+        _: bool,
+        _: (f32, f32),
+    ) -> crate::fx_model::SidesSet {
+        crate::fx_model::SidesSet::Waiting
+    }
+
+    fn change_spray(
+        &mut self,
+        _: &crate::model_fx::EffectMaterial,
+        _: crate::model_fx::SprayChange,
+    ) {
+    }
+}
+
+/// The system that moves the doors, for the checks of the doorways.
+#[cfg(feature = "probes")]
+pub(crate) fn doors_of_a_check(world: &mut World) -> bevy::ecs::system::SystemId {
+    world.init_resource::<Doors>();
+    world.register_system(
+        |primary: PrimaryScene,
+         swap: Option<Res<crate::sim_host::SceneSwap>>,
+         presented: Res<PresentedSnapshot>,
+         models: DoorModels,
+         transforms: Query<&mut Transform>,
+         doors: ResMut<Doors>,
+         last_rev: Local<u64>,
+         behind: Option<Res<WallsBehind>>| {
+            doors_with(
+                primary,
+                swap,
+                presented,
+                models,
+                transforms,
+                &mut NoLooks,
+                doors,
+                last_rev,
+                behind,
+            );
+        },
+    )
 }
 
 #[cfg(feature = "probes")]

@@ -582,7 +582,7 @@ pub(super) fn log(tag: &str, option: &Option_, scene: &Scene) {
 }
 
 #[cfg(feature = "probes")]
-pub(in crate::world) fn probe_choice(sheet: &Sheet, fighter: &Fighter, now: u64) -> Option<Choice> {
+pub fn probe_choice(sheet: &Sheet, fighter: &Fighter, now: u64) -> Option<Choice> {
     let book = &rules::DEFAULTS;
     let chooser = Chooser {
         book,

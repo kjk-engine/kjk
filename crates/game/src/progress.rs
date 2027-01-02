@@ -281,16 +281,17 @@ impl Seen {
 }
 
 /// The status summary across a co-op party's fall and the host's Load in
-/// place (`sim::coop_talk::fall_and_reload`). The host's character takes a
+/// place. `snapshots` are the four of `sim_probes::coop_talk::
+/// fall_and_reload`, which the game must not depend on. The host's character takes a
 /// story reply that moves its alignment to the dark side, the party falls,
 /// and the host loads its save in place. The reloaded world's ticks go on,
 /// but its clock goes back to the save's. The same reply taken again must
 /// tell "Dark Side Points Gained" again (`kjk sim probes --only "status
 /// summary after a load"`).
 #[cfg(feature = "probes")]
-pub fn reload_probes() -> sim::probe::Checks {
+pub fn reload_probes(snapshots: Result<[sim::Snapshot; 4], String>) -> sim::probe::Checks {
     use sim::probe::check;
-    let gathered = sim::coop_talk::fall_and_reload().map(|snapshots| {
+    let gathered = snapshots.map(|snapshots| {
         let mut seen = Seen::default();
         snapshots.map(|snapshot| {
             seen.look(&snapshot);
@@ -512,12 +513,14 @@ pub(crate) fn marks(
     (cues, mut told): (Option<ResMut<crate::sound::Cues>>, ResMut<Told>),
     prompts: crate::pad::Prompts,
 ) {
-    let (Some(_), Some(mut ui)) = (own, ui) else {
+    let (Some(own), Some(mut ui)) = (own, ui) else {
         return;
     };
     let (ui, seen) = (&mut *ui, &mut *seen);
     let now = time.elapsed_secs_f64();
     let snapshot = presented.0.current();
+    let me = snapshot.body(own.0).map_or(0, |me| me.id.0);
+    let pack = snapshot.goods.pack_of(me);
     let progress = &snapshot.progress;
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
     // The statuses not seen yet: on a first look at a new world, every one
@@ -526,7 +529,7 @@ pub(crate) fn marks(
         seen.seen_datapads = snapshot.goods.seen_templates.clone();
         // On the very first tick of a legacy save before `seed_seen_datapads`
         // runs, also record any datapad currently carried by the party.
-        for (_, item) in snapshot.goods.carried(sim::inventory::PARTY) {
+        for (_, item) in snapshot.goods.carried(pack) {
             let template = item.template.to_ascii_lowercase();
             if !seen.seen_datapads.contains(&template)
                 && ui
@@ -661,7 +664,7 @@ pub(crate) fn marks(
         .map(|template| {
             let item_id = snapshot
                 .goods
-                .carried(sim::inventory::PARTY)
+                .carried(pack)
                 .find(|(_, item)| item.template.eq_ignore_ascii_case(template))
                 .map_or(u32::MAX, |(id, _)| id);
             (item_id, template.clone())

@@ -1,0 +1,145 @@
+# The ships. Each of them has a room inside. The couriers have a jump drive and places for other
+# parts.
+schema = 1
+
+# The first ship of every player: a courier with less power and with a better shield.
+[[records]]
+record = "wayfarers:loadout/first_ship"
+[records.fields]
+name = "Lamplighter"
+vehicle = "kjk.vehicles:vehicle/courier"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "wayfarers:part/boarding_gun"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+utility_1 = "kjk.vehicles:part/chaff_launcher"
+pod_left = "kjk.vehicles:part/one_person_pod"
+pod_right = "kjk.vehicles:part/one_person_pod"
+
+# A gun for people who want to go aboard. Its shots break parts and shields and spare the hull.
+[[records]]
+record = "wayfarers:part/boarding_gun"
+[records.fields]
+name = "Boarding gun"
+kind = "weapon"
+size = 1
+mass_kg = 240
+points = 90
+price = 3_200
+power_draw = 3
+[records.fields.gun]
+shot = "kjk.vehicles:shot/light_ion"
+interval_ms = 260
+
+[[records]]
+record = "wayfarers:loadout/raider"
+[records.fields]
+name = "Raider"
+vehicle = "kjk.vehicles:vehicle/courier"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+
+# The ship that drifts at the place Silent Freighter. Its port is at the end of a long tube at the
+# nose. A courier has its port on the left side and wings behind it, and the tube keeps the hull of
+# the barge away from these wings.
+[[records]]
+record = "wayfarers:vehicle/barge"
+[records.fields]
+name = "Barge"
+mass_kg = 38000
+max_mass_kg = 52000
+hull = [
+    { at = [-3.0, 0.0, 0.0], half = [8.0, 3.0, 2.2] },
+    { at = [8.0, 0.0, 0.25], half = [3.0, 1.1, 1.6] },
+]
+tuning = { air = "kjk.vehicles:handling/freighter_air", vacuum = "kjk.vehicles:handling/freighter_space" }
+hull_points = 2400
+sensors_m = 6000.0
+
+[records.fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [3.4, 1.8, -0.4]
+channels = ["flight"]
+camera = "chase"
+exits = [[2.2, 1.8, -1.0], [2.2, 0.0, -1.0]]
+
+[records.fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 1
+at = [11.0, 0.0, 0.25]
+half = [0.5, 0.8, 1.25]
+
+[records.fields.hardpoints.reactor]
+order = 1
+kinds = ["reactor"]
+size = 2
+at = [-7.0, 0.0, 0.0]
+half = [0.8, 0.8, 0.7]
+required = true
+
+[records.fields.hardpoints.engine_left]
+name = "Left engine"
+order = 2
+kinds = ["engine"]
+size = 2
+at = [-10.2, 1.7, 0.0]
+half = [1.0, 0.8, 0.8]
+required = true
+
+[records.fields.hardpoints.engine_right]
+name = "Right engine"
+order = 3
+kinds = ["engine"]
+size = 2
+at = [-10.2, -1.7, 0.0]
+half = [1.0, 0.8, 0.8]
+required = true
+
+[records.fields.loadout]
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+
+# The hold with the seat of the pilot, the way through the tube, and the airlock behind the port.
+[records.fields.inside.rooms.hold]
+from = [-8.7, -2.7, -1.0]
+to = [4.7, 2.7, 1.5]
+floor = [0.3, 0.3, 0.32]
+
+[records.fields.inside.rooms.tube]
+from = [5.0, -0.8, -1.0]
+to = [10.6, 0.8, 1.5]
+floor = [0.26, 0.27, 0.3]
+
+[records.fields.inside.rooms.airlock]
+from = [11.0, -0.8, -1.0]
+to = [12.3, 0.8, 1.5]
+wall_m = 0.25
+floor = [0.26, 0.27, 0.3]
+
+[records.fields.inside]
+doorways = [
+    { from = [4.7, -0.7, -1.0], to = [5.0, 0.7, 1.2] },
+    { from = [10.6, -0.8, -1.0], to = [11.0, 0.8, 1.5] },
+]
+windows = [{ from = [4.75, 1.2, -0.1], to = [4.8, 2.4, 1.0] }]
+furniture = [
+    { kind = "kjk.vehicles:furniture/chair", at = [3.4, 1.8, -1.0] },
+    { kind = "kjk.vehicles:furniture/console", at = [4.3, 1.8, -1.0], facing_deg = 180, size = [0.7, 1.4, 0.8] },
+    { kind = "kjk.vehicles:furniture/reactor", at = [-7.0, 0.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-2.0, 2.5, -1.0], facing_deg = 270, size = [0.4, 1.8, 1.9] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-2.0, -2.5, -1.0], facing_deg = 90, size = [0.4, 1.8, 1.9] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [0.0, 0.0, 1.5] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [7.8, 0.0, 1.5] },
+]

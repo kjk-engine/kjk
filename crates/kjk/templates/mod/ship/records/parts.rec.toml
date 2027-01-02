@@ -1,0 +1,59 @@
+# The parts that this mod adds, and a second set of parts for the ship.
+schema = 1
+
+# The reactor makes the power for all other parts. Each gun of the ship needs 3, the
+# shield needs 6 and the chaff launcher needs 1. `kjk mod check` warns when the power
+# is not enough for all of them.
+[[records]]
+record = "{{ID}}:part/my_reactor"
+[records.fields]
+name = "Fighter reactor"
+kind = "reactor"
+size = 1
+mass_kg = 300
+points = 150
+power_output = 24
+
+# The booster makes the ship faster all the time. The key for special parts also
+# starts a short burst.
+[[records]]
+record = "{{ID}}:part/my_booster"
+[records.fields]
+name = "Racing booster"
+kind = "booster"
+size = 1
+mass_kg = 150
+points = 100
+# The engine of a swoop bike, drawn four times as large.
+model = "plc_swpengin"
+model_at = [0.0, 0.0, -0.6]
+model_scale = 4.0
+# The booster gets hot while it burns. At 100% it stops until it has cooled down.
+heat_per_s = 6
+
+[records.fields.tuning_deltas]
+top_speed_add_m_s = 25.0
+accel_mul = 1.15
+
+[records.fields.active]
+effect = "afterburner_burst"
+slot = "special"
+duration_ms = 2500
+cooldown_ms = 8000
+heat_cost = 25
+power_draw = 2
+
+# Other parts for the same ship. The console command `refit my_ship_hunter` puts them
+# into the ship while the player sits in it.
+[[records]]
+record = "{{ID}}:loadout/my_ship_hunter"
+[records.fields]
+name = "Hunter"
+vehicle = "{{ID}}:vehicle/my_ship"
+
+[records.fields.parts]
+reactor = "{{ID}}:part/my_reactor"
+gun_left = "kjk.vehicles:part/light_ion_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+utility = "kjk.vehicles:part/sensor_cloak"

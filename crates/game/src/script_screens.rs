@@ -30,15 +30,19 @@
 //!
 //! Level-up waits a frame for the character's view (`character`).
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
+use sim::InternId;
 use sim::notice::{NPCS, Roster, Screen};
+use space_api::{ShownText, UniverseCatalog};
 use ui::assets::GuiAssets;
 use ui::draw::Textures;
 use ui::screens::action_bar::ActionBar;
 use ui::screens::tab::Page;
 use ui::skin::Source;
 use ui::vm::{
-    CharacterView, CompanionView, GalaxyView, LevelUpView, PartySelectionView, PicksView,
+    CharacterView, CompanionView, GalaxyView, LevelUpView, MapSite, PartySelectionView, PicksView,
     PlanetView,
 };
 
@@ -48,6 +52,10 @@ use crate::ui_view::{Ui, UiIntents};
 /// Screens the host opened for this player, not yet open.
 #[derive(Resource, Default)]
 pub struct Shown(pub Vec<Screen>);
+
+/// Runs once the screens that the host asked for are open.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Opened;
 
 pub struct ScriptScreensPlugin;
 
@@ -59,7 +67,8 @@ impl Plugin for ScriptScreensPlugin {
                 Update,
                 (
                     crate::ui_view::fall.before(crate::character::Viewed),
-                    open.after(crate::character::Viewed)
+                    open.in_set(Opened)
+                        .after(crate::character::Viewed)
                         .before(crate::ui_view::Stepped),
                 ),
             );
@@ -70,8 +79,9 @@ impl Plugin for ScriptScreensPlugin {
 /// it): `upgrade`, `levelup`, `debugterminal`, `party` (no companions: `ui open party` in
 /// play shows the host's table), `death`, `credits`, `end`, `box <strref>`,
 /// `movie <name>`, `tutorial <row>`, `datapad <item template>`,
-/// `galaxy <planet> [<available> <selectable>]` (rows by
-/// commas: `galaxy 3 1,3,4 3,4`; else the planet alone, selectable).
+/// `galaxy <planet> [<available> <selectable> [<site>...]]` (rows by
+/// commas: `galaxy 3 1,3,4 3,4`; else the planet alone, selectable; the
+/// sites by the ids of their records).
 pub fn parse(words: &[&str]) -> Option<Screen> {
     let rows = |listed: &str| -> Option<u32> {
         listed.split(',').try_fold(0u32, |bits, row| {
@@ -98,18 +108,19 @@ pub fn parse(words: &[&str]) -> Option<Screen> {
         },
         ["galaxy", planet, offered @ ..] => {
             let planet: u8 = planet.parse().ok()?;
-            let (available, selectable) = match offered {
+            let (available, selectable, sites) = match offered {
                 [] => {
                     let alone = 1u32.checked_shl(u32::from(planet))?;
-                    (alone, alone)
+                    (alone, alone, &[][..])
                 }
-                [available, selectable] => (rows(available)?, rows(selectable)?),
+                [available, selectable, sites @ ..] => (rows(available)?, rows(selectable)?, sites),
                 _ => return None,
             };
             Screen::GalaxyMap {
                 planet: Some(planet),
                 available,
                 selectable,
+                sites: sites.iter().map(|site| InternId::of(site)).collect(),
             }
         }
         _ => return None,
@@ -140,6 +151,8 @@ fn name(screen: Screen) -> String {
         // No screen of its own yet: `open` warns of it.
         Screen::SwoopUpgrade => "swoopupgrade".into(),
         Screen::DebugTerminal => crate::debug_terminal::SCREEN.into(),
+        // `crate::mod_screens` shows it.
+        Screen::OfMod(_) => ui::screens::mod_screen::ModScreen::NAME.into(),
     }
 }
 
@@ -205,33 +218,90 @@ pub(crate) fn level_up(me: &CharacterView, made: &Made) -> LevelUpView {
 
 const PLANETARY: &str = "planetary";
 
+/// The words that a record gives, in the code page of the game.
+fn words(assets: &mut GuiAssets, shown: &ShownText) -> Vec<u8> {
+    words_or(shown, |line| assets.text(Source::Campaign, line))
+}
+
+/// The same, where `line` finds a line of the talk table.
+pub(crate) fn words_or(shown: &ShownText, line: impl FnOnce(u32) -> Option<Vec<u8>>) -> Vec<u8> {
+    match shown {
+        ShownText::Text(text) => fmt_odyssey::written_bytes(text),
+        ShownText::Line(number) => line(*number).unwrap_or(Vec::new()),
+    }
+}
+
+/// The site `id` of the star systems as the galaxy map shows it, beside the
+/// planets. Its model and its picture are those of its planet's look. A planet
+/// without a picture has the one that the game itself gives to a place without.
+fn site(assets: &mut GuiAssets, universe: &UniverseCatalog, id: InternId) -> Option<PlanetView> {
+    let site = universe.site(id)?;
+    let entry = site.record.galaxy_map.as_ref()?;
+    let look = universe.look_of_site(site).map(|look| &look.record);
+    let plain = match assets.game {
+        vfs::Game::Kotor2 => "gal_m478_2",
+        _ => "whitetarget",
+    };
+    let icon = look.and_then(|look| look.icon.as_deref()).unwrap_or(plain);
+    Some(PlanetView {
+        row: 0,
+        site: Some(MapSite {
+            id: site.name.clone(),
+            at: entry.at,
+        }),
+        tag: format!("LBL_Planet_{}", site.name),
+        name: match universe.site_name(site) {
+            Some(name) => words(assets, name),
+            None => Vec::new(),
+        },
+        description: words(assets, &entry.description),
+        model: look.and_then(|look| look.model.clone()),
+        icon: Some(icon.to_ascii_lowercase()),
+        selectable: true,
+    })
+}
+
 /// The galaxy map's planets (`planetary.2da` rows): those `available`, each
-/// `selectable` or not (bit n: row n), opened on `current`.
+/// `selectable` or not (bit n: row n), opened on `current`. The name, the model
+/// and the picture that a mod writes into the records of the star systems come
+/// before those of the table. The `sites` of the star systems come after the
+/// planets.
 fn galaxy(
     assets: &mut GuiAssets,
     current: Option<u8>,
     (available, selectable): (u32, u32),
+    (universe, sites): (&UniverseCatalog, &[InternId]),
     host: bool,
 ) -> GalaxyView {
-    let planets = (0..assets.rows(PLANETARY))
+    let mut planets: Vec<PlanetView> = (0..assets.rows(PLANETARY))
         .filter(|row| Screen::has_planet(available, *row))
         .filter_map(|row| {
+            let number = u8::try_from(row).ok()?;
+            let own = universe.map_row(number);
+            // A mod's planet has its words in the cells themselves.
+            let name = match own.and_then(|own| own.name.as_ref()) {
+                Some(name) => words(assets, name),
+                None => (assets.cell_text_or_written(PLANETARY, row, "name")).unwrap_or(Vec::new()),
+            };
             Some(PlanetView {
-                row: u8::try_from(row).ok()?,
+                row: number,
+                site: None,
                 tag: assets.cell_as_written(PLANETARY, row, "guitag")?,
-                // A mod's planet has its words in the cells themselves.
-                name: assets
-                    .cell_text_or_written(PLANETARY, row, "name")
-                    .unwrap_or(Vec::new()),
+                name,
                 description: assets
                     .cell_text_or_written(PLANETARY, row, "description")
                     .unwrap_or(Vec::new()),
-                model: assets.cell(PLANETARY, row, "model"),
-                icon: assets.cell(PLANETARY, row, "icon"),
+                model: (own.and_then(|own| own.model.clone()))
+                    .or_else(|| assets.cell(PLANETARY, row, "model")),
+                icon: (own.and_then(|own| own.icon.as_ref()))
+                    .map(|icon| icon.to_ascii_lowercase())
+                    .or_else(|| assets.cell(PLANETARY, row, "icon")),
                 selectable: Screen::has_planet(selectable, row),
             })
         })
         .collect();
+    let sites = sites.iter().filter_map(|id| site(assets, universe, *id));
+    planets.extend(sites);
     let buttons = (0..assets.rows(PLANETARY))
         .filter_map(|row| assets.cell_as_written(PLANETARY, row, "guitag"))
         .collect();
@@ -379,7 +449,7 @@ struct OpenState {
 fn open(
     (mut commands, mut shown): (Commands, ResMut<Shown>),
     made: Res<Made>,
-    mut ui: ResMut<Ui>,
+    (mut ui, mut of_mods): (ResMut<Ui>, ResMut<crate::mod_screens::ModScreens>),
     mut movies: ResMut<crate::movie_view::Movies>,
     (showing, own, mut intents): (
         Option<Res<crate::movie_view::Showing>>,
@@ -488,6 +558,7 @@ fn open(
                 planet,
                 available,
                 selectable,
+                ref sites,
             } => {
                 let Some(assets) = ui.assets.as_mut() else {
                     waiting.push(screen);
@@ -495,7 +566,15 @@ fn open(
                 };
                 // The host is seat 0 (I30 P4); alone, the player is.
                 let host = own.as_ref().is_none_or(|own| own.0 == sim::Seat(0));
-                ui.vm.galaxy = Some(galaxy(assets, planet, (available, selectable), host));
+                let universe = swap.as_ref().map(|swap| Arc::clone(swap.level.universe()));
+                let universe = universe.unwrap_or_else(Default::default);
+                ui.vm.galaxy = Some(galaxy(
+                    assets,
+                    planet,
+                    (available, selectable),
+                    (&universe, sites),
+                    host,
+                ));
                 // A map shown again opens anew.
                 ui.stack.close("galaxymap");
             }
@@ -519,6 +598,10 @@ fn open(
                 ui.stack.close("party");
             }
             Screen::Store { .. } | Screen::Pazaak => continue,
+            Screen::OfMod(news) => {
+                of_mods.wishes.push(crate::mod_screens::Wish::Host(news));
+                continue;
+            }
             // Told again after a breakdown or an item made: the bench open
             // moves its stock.
             Screen::Workbench(ref told) => {

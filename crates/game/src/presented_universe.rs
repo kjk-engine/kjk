@@ -145,6 +145,16 @@ impl ActiveLevels {
     }
 }
 
+/// Moves the snapshots that a view keeps along `way`, because the origin of their cell moved.
+pub(crate) fn follow_origin<'a>(
+    kept: impl IntoIterator<Item = &'a mut Arc<Snapshot>>,
+    way: RigidXform,
+) {
+    for snapshot in kept {
+        Arc::make_mut(snapshot).rebase(way);
+    }
+}
+
 /// Per-cell bounded snapshot history owned by [`PresentedUniverse`].
 #[derive(Clone)]
 pub struct PresentedCellHistory {
@@ -167,9 +177,7 @@ impl PresentedCellHistory {
     pub fn push(&mut self, snapshot: Arc<Snapshot>, frame: CellFrame) {
         let way = frame.since(self.frame.moved_steps);
         if way != RigidXform::IDENTITY {
-            for older in &mut self.snapshots {
-                Arc::make_mut(older).rebase(way);
-            }
+            follow_origin(&mut self.snapshots, way);
         }
         self.frame = frame;
         self.snapshots.push_back(snapshot);

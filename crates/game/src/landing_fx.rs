@@ -105,10 +105,19 @@ fn sound(
 ) {
     let falls = &mut *falls;
     if swap.generation != falls.generation {
-        *falls = Falls {
-            generation: swap.generation,
-            ..Falls::default()
-        };
+        match swap.step_since(falls.generation) {
+            Some(step) => {
+                for (_, takeoff) in falls
+                    .seen
+                    .values_mut()
+                    .filter(|(_, takeoff)| *takeoff != 0.0)
+                {
+                    *takeoff = step.way.apply_units([0.0, 0.0, *takeoff])[2];
+                }
+            }
+            None => *falls = Falls::default(),
+        }
+        falls.generation = swap.generation;
     }
     let area_ground = primary.get().and_then(|s| s.ground.as_deref());
     for snapshot in &presented.1 {

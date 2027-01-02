@@ -20,7 +20,7 @@ use kira::backend::cpal::cpal::{
 
 use crate::device;
 use crate::output::{Host, Lease, Meaning, Opening, Refused, Reports, Timing};
-use crate::{Channel, Clip, Emitter, Falloff, Mixer, Output, Sound};
+use crate::{Channel, Clip, Emitter, Falloff, Holder, HullWay, Mixer, Output, Sound};
 
 /// The rate of the test signal's clip.
 const CLIP_RATE: u32 = 22_050;
@@ -201,6 +201,10 @@ fn signal() -> Result<Sound, String> {
         follows: false,
         gain: 1.0,
         rate: 1.0,
+        wall: 0.0,
+        heard_at: None,
+        core: Vec3::ZERO,
+        hull: HullWay::Direct,
     })
 }
 
@@ -213,7 +217,7 @@ pub fn range_falloff_probes() -> Vec<(&'static str, Result<String, String>)> {
     let listener = Listener {
         origin: Vec3::ZERO,
         right: Vec3::Y,
-        entity: None,
+        ..Listener::default()
     };
     let at_distance = |d: f32| {
         let emitter = Emitter {
@@ -375,6 +379,8 @@ struct FakeDevice {
     channels: u16,
     /// Whether it takes a stream written ahead (a fixed buffer).
     ahead: bool,
+    /// Whether it says that it is worn on the ears.
+    headphones: bool,
 }
 
 impl FakeDevice {
@@ -384,6 +390,7 @@ impl FakeDevice {
             rate,
             channels,
             ahead: true,
+            headphones: false,
         }
     }
 }
@@ -511,6 +518,7 @@ impl Host for Fake {
                 format,
                 described: format!("device {} with {format}", device.name),
                 follows: !system.named,
+                headphones: device.headphones,
             })
             .collect();
         (openings, refusals)
@@ -631,7 +639,16 @@ impl Rig {
         self.mixer.hold(
             "signal",
             &self.clip,
-            (Vec3::ZERO, Falloff::Unplaced, 1.0, 1.0),
+            Holder {
+                id: 0,
+                at: Vec3::ZERO,
+                falloff: Falloff::Unplaced,
+                gain: 1.0,
+                rate: 1.0,
+                wall: 0.0,
+                heard_at: None,
+                hull: HullWay::Direct,
+            },
         );
         self.mixer
             .advance(self.begun.elapsed().as_secs_f64() * 1000.0);
@@ -1131,4 +1148,32 @@ fn dropped() -> Result<String, String> {
     drop(mixer);
     ended(&fake)?;
     Ok("both threads ended".into())
+}
+
+/// The mix on devices of which some say that they are headphones, and what
+/// `Mixer::on_headphones` says of each. The stream plays on through the change
+/// to a device like the last, and is opened again for another.
+pub fn worn_device() -> Result<String, String> {
+    let mut rig = Rig::on_a(false)?;
+    rig.listen_to(1)?;
+    let mut said = vec![rig.mixer.on_headphones()];
+    for (name, rate, headphones) in [
+        ("B", 48_000, true),
+        ("C", 44_100, false),
+        ("D", 48_000, true),
+        ("E", 48_000, false),
+    ] {
+        rig.fake.lock().device = Some(FakeDevice {
+            headphones,
+            ..FakeDevice::new(name, rate, 2)
+        });
+        rig.until_said(&format!("device {name}"))?;
+        said.push(rig.mixer.on_headphones());
+    }
+    let streams = rig.streams().len();
+    if said == [false, true, false, true, false] && streams == 3 {
+        Ok("only while the device says so".to_string())
+    } else {
+        Err(format!("{said:?} with {streams} streams"))
+    }
 }

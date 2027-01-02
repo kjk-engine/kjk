@@ -1134,7 +1134,7 @@ MDA (`SaberRules::DuelAdvanced`). MD, the spec's mode 1 (blocks paid from the Fo
 spec says "both" or gives MD and MDA numbers, kjk plays MDA's. A snapshot, replay or setting that named MD (the
 number 1, the name `md`) plays MDA. Every number is the rulebook's chapter `duel` (`data/rules/duel.toml`); every
 path runs only under MDA, never under JA's rules. The probes are `kjk sim probes --only "duel rules"`
-(`sim::trace::duel_probes`).
+(`sim_probes::trace::duel_probes`).
 
 Terms. **The meter** is `Duel::points`, the block points; the Force, where a rule reads it, is counted in points of
 1% of the pool (KOTOR's pools are not 100). **Player** is a seat's character, anyone else a creature. **Difficulty**: the sim has no

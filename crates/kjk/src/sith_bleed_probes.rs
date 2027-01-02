@@ -2098,6 +2098,7 @@ fn wasm_tactic_hook(data: &Bleed) -> Ran {
         id: 1,
         at: now,
         third: 0,
+        subtype: Default::default(),
     });
 
     let run = |world: sim::SimWorld| -> Result<(sim::SnapshotHash, bool), String> {
@@ -2350,12 +2351,12 @@ const REWIND: u64 = 50;
 /// findings in `docs/wasm-host-findings.md`): with no hooks, with the
 /// native copy of Sith Bleed's damage hook, and with the mod's WASM module
 /// as the profile loaded it. Each case runs `runs` times
-/// (`sim::timing::time`). The damage hook's calls are counted in one more
+/// (`::sim_probes::timing::time`). The damage hook's calls are counted in one more
 /// run of the native hook with a second hook that only counts, so that no
 /// timed case does more than its hook. The result is a Markdown table, or
 /// why the scene cannot be timed here.
 pub fn timing(runs: usize) -> Result<String, String> {
-    use sim::timing::{Case, Input, Scene, WARM_UP_SECONDS};
+    use ::sim_probes::timing::{Case, Input, Scene, WARM_UP_SECONDS};
     use std::sync::atomic::{AtomicU64, Ordering};
     let data = match open() {
         Err(Skip(why)) => return Err(format!("{why}: the lightsaber scene is not timed")),
@@ -2418,8 +2419,8 @@ pub fn timing(runs: usize) -> Result<String, String> {
         ticks,
         rewind: REWIND,
     };
-    let timed = sim::timing::time(&scene, &cases, runs);
-    let check = sim::timing::time(
+    let timed = ::sim_probes::timing::time(&scene, &cases, runs);
+    let check = ::sim_probes::timing::time(
         &scene,
         &[Case {
             name: "counted",
@@ -2447,8 +2448,8 @@ pub fn timing(runs: usize) -> Result<String, String> {
          The damage hook ran {:.3} times in a step of the authority ({made} calls in {steps} steps).\n",
         std::env::consts::OS,
         stage.rate.hz(),
-        sim::timing::header(REWIND),
-        sim::timing::rows(characters, &timed),
+        ::sim_probes::timing::header(REWIND),
+        ::sim_probes::timing::rows(characters, &timed),
         made as f64 / steps as f64,
     ))
 }

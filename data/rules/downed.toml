@@ -91,3 +91,37 @@ summary = "A revive always takes at least {downed.revive.least_ms:s}."
 source = "ours"
 see = "sim::world::falls::revive_ms"
 applies = ["skill:TreatInjury", "skill:Repair"]
+
+[waking]
+title = "Waking at a Safe Place"
+summary = """
+A project can decide that its players do not load a save after a defeat.
+Then the characters of a defeated group lie where they fell for
+{downed.waking.wait_ms:s}. After that they wake at the place where the area
+begins, with {downed.waking.vitality_percent:bare}% of their vitality. A
+character aboard a ship or a vehicle wakes where it lies. KOTOR and
+KOTOR II do not use this rule.
+"""
+applies = ["kind:player", "kind:companion"]
+
+[waking.wait_ms]
+name = "Time until Waking"
+type = "u32"
+value = 5000
+unit = "ms"
+range = [0, 600000]
+summary = "The characters of a defeated group wake at their safe place after {downed.waking.wait_ms:s}."
+source = "ours"
+see = "sim::world::falls::defeat"
+applies = ["kind:player", "kind:companion"]
+
+[waking.vitality_percent]
+name = "Vitality on Waking"
+type = "i32"
+value = 50
+unit = "%"
+range = [1, 100]
+summary = "A character wakes at its safe place with {downed.waking.vitality_percent:bare}% of its vitality."
+source = "ours"
+see = "sim::world::falls::defeat"
+applies = ["kind:player", "kind:companion"]

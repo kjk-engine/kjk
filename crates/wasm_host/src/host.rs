@@ -91,6 +91,14 @@ impl Host {
             .map_err(|error| format!("the WASM mods' imports: {error}"))?;
         crate::sim_v7::register_sim_v7_imports(&mut linker)
             .map_err(|error| format!("the WASM mods' kjk_sim imports: {error}"))?;
+        crate::cold::register(&mut linker)
+            .and_then(|()| crate::campaign::register(&mut linker))
+            .and_then(|()| crate::vehicle::register(&mut linker))
+            .and_then(|()| crate::factions::register(&mut linker))
+            .and_then(|()| crate::interact::register(&mut linker))
+            .and_then(|()| crate::screens::register(&mut linker))
+            .and_then(|()| crate::space::register(&mut linker))
+            .map_err(|error| format!("the WASM mods' store and event imports: {error}"))?;
         let mut hasher = Blake3Hasher(blake3::Hasher::new());
         engine.precompile_compatibility_hash().hash(&mut hasher);
         let compatibility = *hasher.0.finalize().as_bytes();

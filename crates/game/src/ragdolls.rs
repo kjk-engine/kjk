@@ -783,8 +783,9 @@ fn is_dramatic_kill(
         };
         !s.entities.iter().any(|e| {
             e.id != victim
-                && e.fighter
-                    .is_some_and(|f| f.hp > 0 && f.faction == vf && f.in_combat(s.time_ms))
+                && e.fighter.is_some_and(|f| {
+                    f.hp > 0 && f.alive() && f.faction == vf && f.in_combat(s.time_ms)
+                })
         })
     });
     (crit || power_move || last_enemy, last_enemy)
@@ -1137,6 +1138,33 @@ impl Ragdolls {
             self.world.remove(fall.id);
         }
         self.rises.remove(&id);
+    }
+
+    /// The bodies are drawn in another scene from now on, and `by` leads from
+    /// their old places to the new ones. The fallen lie on there. A body that a
+    /// cut split has no cut in that scene, so its fall goes.
+    pub fn move_along(&mut self, by: Frame) {
+        let is_split = |fall: &Fall| self.world.is_sliced(fall.id);
+        let split: Vec<SimId> = (self.falls.iter())
+            .filter_map(|(id, fall)| is_split(fall).then_some(*id))
+            .collect();
+        for id in split {
+            self.rise(id);
+        }
+        self.world.move_along(by);
+        self.floor = false;
+        for fall in self.falls.values_mut() {
+            fall.root = by.then(fall.root);
+            fall.arounds.clear();
+            fall.still = false;
+            fall.pending_slice = None;
+        }
+        for rise in self.rises.values_mut() {
+            for (.., place) in rise.body.iter_mut().chain(&mut rise.riders) {
+                *place = by.then(*place);
+            }
+        }
+        self.severed.clear();
     }
 
     /// Lets the fall of `id`, a living body, go as the body gets up at `ms`

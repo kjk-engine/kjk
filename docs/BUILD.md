@@ -43,6 +43,40 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   `cargo kjk-probes` aliases in `.cargo/config.toml`) turns on
   `game/probes`, the layers' probes, and the remaining checking verbs
   (`kjk sim probes`, `kjk gui probes`, `kjk bench`, etc.).
+- `crates/headless_verbs` (package and library `headless_verbs`): the parts
+  of the command line that need neither the game nor Bevy's renderer, such
+  as `kjk check` and `kjk formats`. `crates/kjk` runs them, so each command
+  keeps its name. `cargo check -p headless_verbs` checks an edit here
+  without compiling the game. The crate must never depend on `game`,
+  `game_render` or `bevy`. A verb moves here when nothing that it uses
+  needs the game.
+- `crates/outln` (package and library `outln`): the macro `outln!`, which
+  prints a line and exits quietly when the reader of the output is gone.
+  It has no dependencies.
+- `crates/sim_probes` (package and library `sim_probes`): the probes of
+  `sim`. Only `kjk`, `game_action_hud` and the approved tests use it, and
+  only with their `probes` feature. The examples of `session` and
+  `vehicle_probes` use it too, as a dev-dependency. An edit of a probe therefore compiles
+  `sim_probes`, `game_action_hud` and `kjk`, and not `sim`, `game` and the
+  crates between them. For the same reason, `game` and the crates below it
+  must not depend on `sim_probes`. When a check of the game needs a scene
+  that a probe of `sim` stages, it takes the scene as an argument
+  (`kjk_game::shot_fx::probes`). What the probes of several crates share is in
+  `sim::probe` and `sim::trace`.
+  A check that needs a game says "skipped" and passes when the game is not
+  installed, as on CI. On a computer that has the games, use the switch
+  `--need-games`. Such a check fails then, for example because of a wrong path
+  in `.env`. `kjk sim probes` and the example `vehicles` of `vehicle_probes`
+  have this switch.
+- `crates/vehicle_probes` (package and library `vehicle_probes`): the checks of
+  vehicles and space. Only `kjk` uses it, and only with the feature `probes`.
+  `game`, `session` and the approved tests must not depend on it. An edit of
+  one of its checks compiles 3 crates again. What these checks share with the
+  checks of other crates is in `crates/vehicle_fixtures`. That crate does not
+  depend on the flight models, the AI pilots or the vehicles of kjk. An edit of
+  one of them therefore compiles 4 or 5 crates again, and not `game`.
+  `cargo run --release -p vehicle_probes --example vehicles` builds and runs
+  the checks without the game.
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
   Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and
@@ -69,7 +103,9 @@ both `game_grass`, holds the grass of the areas and its shader.
 `crates/game_effects` holds the effects drawn over the scene and its
 characters: the glow shells, the holograms, stealth, the target's glow,
 the fights' and the Force's effects, the area's laid-out effects and the
-dismemberment's cuts. Only the two programs depend on these crates.
+dismemberment's cuts. `crates/game_space` holds the suns, planets, moons,
+rings and belts in the sky of open space, and the ships that are too far
+away for their models. Only the two programs depend on these crates.
 Neither the game, the hub nor the programs' libraries do, so an edit in a
 system compiles the system and the two programs, not the game or the hub.
 A new rendering system goes in a crate of its own when it can. It goes in
@@ -113,12 +149,16 @@ so a new file that was never added does not. A change anywhere else, such
 as in another program, the tests or the docs, neither reruns the script nor
 marks the program `-dirty`.
 
-Once per clone, install the pre-commit hook:
+Once per clone, install the git hooks:
 
 ```bash
 cargo xtask hooks            # git config core.hooksPath .githooks
-cargo xtask publish-check    # what the hook runs
+cargo xtask publish-check    # what the pre-commit hook runs
+cargo fmt --all -- --check   # what the pre-push hook runs
 ```
+
+The setting is a relative path, so every worktree uses the hooks of its own
+branch.
 
 The `Makefile` wraps the same commands (`make run`, `make publish-check`,
 `make hooks`, and `make duo` for `cargo xtask duo`, `NET.md`) for machines
@@ -198,7 +238,11 @@ at `8d512500a` after moving the commit stamp into `launcher` and splitting
 rig` build the game with the same features, so the tests reuse the game
 that `cargo kjk-probes` built. For that, the game's `probes` feature also
 turns on the probes of the layers that only the approved tests run
-(`audio`, `bink` through `movie`, `loose` and `vfs`). `xtask` writes the
+(`audio`, `bink` through `movie`, `loose`, `mod_manager` and `vfs`), and
+`combat_builtin/probes` turns on `combat_rtwp/mock-host`. When you add a
+library to `approved_tests`, turn on only the features that the test needs.
+One feature that `cargo kjk-probes` does not have makes the tests compile a
+second game. `xtask` writes the
 Windows icon file itself, so the tests' build does not turn on the `image`
 crate's `ico` and `bmp` formats. `embed-resource`, which builds that icon into
 `kjk.exe`, is a dependency on Windows only. It turns on features of `memchr` and

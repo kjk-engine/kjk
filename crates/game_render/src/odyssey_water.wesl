@@ -13,6 +13,7 @@ import kjk::odyssey_bindings::{
     water_foam_texture, water_sdf_params, water_sdf_sampler, water_sdf_texture,
     water_spectrum_sampler, water_spectrum_texture
 };
+import kjk::odyssey_doorway::{eye_in_cell};
 import kjk::odyssey_helpers::{safe_normalize, view_distance};
 import kjk::odyssey_light_list::{mesh_room};
 import kjk::odyssey_shadows::{no_casters};
@@ -44,7 +45,7 @@ fn water_shine(in: VertexOutput, uv: vec2<f32>) -> vec4<f32> {
     let bitangent = dp2perp * duv1.y + dp1perp * duv2.y;
     let scale = inverseSqrt(max(max(dot(tangent, tangent), dot(bitangent, bitangent)), 1e-20));
     let bumped = normalize(normal - WATER_BUMP * (along_u * tangent + along_v * bitangent) * scale);
-    let incident = normalize(in.world_position.xyz - view.world_position);
+    let incident = normalize(in.world_position.xyz - eye_in_cell());
     let mirrored = reflect(incident, bumped);
     // Bevy's world (y up) back to the game's (z up), as the env map below.
     let lookup = vec3<f32>(mirrored.x, -mirrored.z, mirrored.y);
@@ -385,7 +386,7 @@ fn water_modern_core(
         bump_offset = WATER_BUMP * 0.85 * (along_u * tangent + along_v * bitangent) * scale;
     }
 
-    let view_vec = view.world_position - in.world_position.xyz;
+    let view_vec = eye_in_cell() - in.world_position.xyz;
     let cam_dist = length(view_vec);
     let v_dir = view_vec / max(cam_dist, 1e-4);
     let ws = sample_water_spectrum(in.world_position.xz, globals.time, cam_dist, is_opaque_water);

@@ -78,10 +78,34 @@ fn sheet_of(save: &sim::Save, who: crate::Who) -> Result<sim::combat::sheet::She
         .ok_or(format!("{who:?} is not listed"))
 }
 
-/// The first seat's player takes up a saber the party carries, its sheet
-/// holding it, and puts it down again, its sheet as it was.
+/// `check` on the kitchen sink twice: as it is, where each player has their
+/// own items, and with items that the party shares, as in the games.
+fn with_both_packs(
+    check: impl Fn(&sim::Level, sim::Save) -> Result<String, String>,
+) -> Result<String, String> {
+    let (level, own) = sim::fixtures::kitchen_sink();
+    let mut shared = own.clone();
+    // They belong to the group then, and the whole party is one group.
+    shared.script.mods.own.items = Default::default();
+    let mut told = String::new();
+    for (name, save, is_shared) in [("own items", own, false), ("shared items", shared, true)] {
+        let player = crate::holder_of(&save, &crate::Who::Player(sim::Seat(0)));
+        let pack = save.script.pack_of(player.ok_or("no player")?);
+        if (pack == sim::inventory::PARTY) != is_shared {
+            return Err(format!("{name}: the player uses the items of {pack:#x}"));
+        }
+        told = check(&level, save).map_err(|why| format!("{name}: {why}"))?;
+    }
+    Ok(format!("{told}, with own and with shared items"))
+}
+
+/// The first seat's player takes up a saber from the items it uses, its
+/// sheet holding it, and puts it down again, its sheet as it was.
 fn equip_and_unequip() -> Result<String, String> {
-    let (level, mut save) = sim::fixtures::kitchen_sink();
+    with_both_packs(equip_and_unequip_in)
+}
+
+fn equip_and_unequip_in(level: &sim::Level, mut save: sim::Save) -> Result<String, String> {
     let catalog = armory();
     let player = crate::Who::Player(sim::Seat(0));
     // The sink's player holds weapons no item of its gives (made by hand):
@@ -94,11 +118,12 @@ fn equip_and_unequip() -> Result<String, String> {
         }
     }
     let before = sheet_of(&save, player)?;
-    let saber = {
+    let (pack, saber) = {
         let mut edit = crate::Editor::new(&mut save, &catalog);
-        let saber = edit.add_item(sim::inventory::PARTY, SABER, 1)?;
+        let pack = edit.pack_of(&player)?;
+        let saber = edit.add_item(pack, SABER, 1)?;
         edit.equip(&player, saber, RIGHT_WEAPON)?;
-        saber
+        (pack, saber)
     };
     let held = sheet_of(&save, player)?;
     let item = save.script.items.get(&saber).ok_or("the saber is gone")?;
@@ -108,29 +133,33 @@ fn equip_and_unequip() -> Result<String, String> {
             held.weapons[0], item.slot
         ));
     }
-    stepped(&save, &level)?;
+    stepped(&save, level)?;
     crate::Editor::new(&mut save, &catalog).unequip(&player, RIGHT_WEAPON)?;
     let after = sheet_of(&save, player)?;
     let item = save.script.items.get(&saber).ok_or("the saber is gone")?;
-    if after != before || item.holder != sim::inventory::PARTY {
+    if after != before || (item.holder, item.slot) != (pack, None) {
         return Err(format!(
-            "put down, the sheet is not as it was (weapons {:?}), the saber with {:#x}",
-            after.weapons, item.holder
+            "put down, the sheet is not as it was (weapons {:?}), the saber with {:#x} in {:?}",
+            after.weapons, item.holder, item.slot
         ));
     }
-    stepped(&save, &level)?;
+    stepped(&save, level)?;
     Ok("held, loaded, put down, loaded".into())
 }
 
 /// A companion away from the party, as the table keeps it, is dressed
 /// there: its kept sheet holds the saber and its kept slots name it.
 fn equip_away() -> Result<String, String> {
-    let (_, mut save) = sim::fixtures::kitchen_sink();
+    with_both_packs(equip_away_in)
+}
+
+fn equip_away_in(_: &sim::Level, mut save: sim::Save) -> Result<String, String> {
     let catalog = armory();
     let away = kept_away(&mut save)?;
     let saber = {
         let mut edit = crate::Editor::new(&mut save, &catalog);
-        let saber = edit.add_item(sim::inventory::PARTY, SABER, 1)?;
+        let pack = edit.pack_of(&away)?;
+        let saber = edit.add_item(pack, SABER, 1)?;
         edit.equip(&away, saber, RIGHT_WEAPON)?;
         saber
     };

@@ -239,6 +239,19 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
         (
             crate::leader_view::LeaderViewPlugin,
             crate::holster_view::HolsterViewPlugin,
+            (
+                crate::crafts_around::CraftsAroundPlugin,
+                crate::vehicle_use::VehicleUsePlugin,
+            ),
+            crate::space_view::SpaceViewPlugin,
+            crate::port_sky::PortSkyPlugin,
+            crate::landing_view::LandingViewPlugin,
+            (
+                crate::ship_inside::ShipInsidePlugin,
+                crate::behind::BehindPlugin,
+                crate::hull_shake::HullShakePlugin,
+            ),
+            crate::exterior_sun::ExteriorSunPlugin,
             crate::weapon_set_view::WeaponSetViewPlugin,
             crate::form_view::FormViewPlugin,
         ),
@@ -246,7 +259,10 @@ pub fn screens<H: RenderHub, O>(app: &mut App, screens: Screens, menu_offers: im
         crate::pazaak_view::PazaakViewPlugin,
         crate::terminal::TerminalPlugin,
         crate::character::CharacterPlugin,
-        crate::script_screens::ScriptScreensPlugin,
+        (
+            crate::script_screens::ScriptScreensPlugin,
+            crate::mod_screens::ModScreensPlugin,
+        ),
         (
             crate::save_view::SaveViewPlugin,
             crate::save_shot::SaveShotPlugin,

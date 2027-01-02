@@ -21,6 +21,10 @@
 //! token for `REJOIN` (the host keeps the seat a minute): the player is
 //! told, the host names its level again (the one played: handed over at
 //! once; another: planned as an install is) and sends a keyframe.
+//!
+//! A host can also send the player on to another server that has the player's
+//! character now, for example after a jump to another star system. The client
+//! joins there in the same way, and the player can get another seat.
 
 use std::io::Write as _;
 use std::net::{SocketAddr, ToSocketAddrs};
@@ -36,8 +40,13 @@ use net::session::{Cause, Client, ClientConfig, ClientEvent, InstallRequest, Lev
 use net::{NetTime, Peer, Transport};
 use sim::{CellId, Level, Presented, Seat, Snapshot, TickRate};
 
+use crate::doorways::{self, SeenDoorways, ShutDoorways};
+use crate::hatches::Hatch;
+use crate::loaded_look::LoadedLook;
 use crate::net_cells::NetCells;
 use crate::net_thread::{NetThread, Shared, lock};
+use crate::own_character::Turn;
+use crate::own_host::{Order, RECORDINGS};
 use crate::scene::set_primary_scene_commands;
 use crate::sim_host::{
     Controls, Driver, Job, Lifecycle, Loading, Look, OwnSeat, OwnView, PlayerInput,
@@ -64,8 +73,9 @@ pub enum Begins {
     Stage(String),
     /// The host's module.
     Module(InstallRequest),
-    /// The cell with the player's character, in a session with several cells.
-    Cell(CellId, InstallRequest),
+    /// The cell with the player's character, in a session with several cells. The place has
+    /// files (`CellPlace::files`).
+    Cell(CellId, CellPlace),
 }
 
 impl Begins {
@@ -80,11 +90,9 @@ impl Begins {
                 cell,
                 place,
                 urgent: true,
-            } => match place {
-                CellPlace::Module(install) => Ok(Begins::Cell(*cell, install.clone())),
-                CellPlace::Record(_) | CellPlace::Space { .. } => {
-                    Err(crate::net_cells::CANNOT_LOAD.to_string())
-                }
+            } => match place.files() {
+                Some(_) => Ok(Begins::Cell(*cell, place.clone())),
+                None => Err(crate::net_cells::CANNOT_LOAD.to_string()),
             },
             _ => return None,
         })
@@ -120,13 +128,24 @@ pub struct Joining {
     pub rules: Arc<rules::RuleBook>,
     /// How much longer each module's plan takes here (`--plan-delay`).
     pub plan_delay: Duration,
+    /// The character that the player brings along, until the host made it.
+    pub brought: Option<crate::own_character::Brought>,
+    /// Whether the seat's token is kept for the next start of the game (`seat_tokens`).
+    remembers: bool,
     /// The socket's receive buffer, as the OS gave it.
     recv_buffer: Option<usize>,
+    /// The host, when it runs inside of this program. It ends with the session.
+    pub own_host: Option<crate::own_host::OwnHost>,
 }
 
 impl Joining {
     pub(crate) fn now(&self) -> NetTime {
         crate::solo::now()
+    }
+
+    /// Whether a host in this program plays the campaign (`campaign_host`).
+    fn has_campaign(&self) -> bool {
+        (self.own_host.as_ref()).is_some_and(|host| host.about().is_some())
     }
 
     /// The client, locked from the net thread.
@@ -150,18 +169,7 @@ impl Joining {
     }
 }
 
-/// What a joined player plans of a module its host installs, or was in
-/// when it joined: the same module for as many players (I30 P21), or the
-/// digests differ and the host's world is refused.
-pub fn planned(install: &InstallRequest) -> session::Request {
-    session::Request::new(
-        &install.game,
-        &install.module,
-        install.arrival(),
-        install.seats,
-    )
-    .with_players(install.players)
-}
+pub use server_port::files::planned;
 
 /// Logs the digests of the level this machine built for the host's world,
 /// as the host logs its own when it installs. When the host refuses the
@@ -401,7 +409,8 @@ fn connect_once(
         },
         None => attempt(host, credentials, key, conditions, offer),
     };
-    let joining = joined?;
+    let mut joining = joined?;
+    joining.remembers = remember_host;
     if remember_host && let Some(token) = joining.client().token() {
         crate::seat_tokens::keep(&host, token);
     }
@@ -805,6 +814,8 @@ fn attempt_through_lobby(
             if let Some(begins) = Begins::of(&event) {
                 let begins = begins?;
                 let recv_buffer = socket.inner().recv_buffer();
+                // Another server than the one asked can have the player's character.
+                let host = client.server();
                 let client = Arc::new(Mutex::new(client));
                 let net = NetThread::spawn(socket, client.clone(), clock)
                     .map_err(|error| format!("the net thread: {error}"))?;
@@ -820,9 +831,12 @@ fn attempt_through_lobby(
                     epoch,
                     allow_client_mods,
                     ja_assets,
+                    brought: None,
                     rules: Arc::clone(&way.rules),
                     plan_delay: Duration::ZERO,
+                    remembers: false,
                     recv_buffer,
+                    own_host: None,
                 });
             }
             match event {
@@ -970,6 +984,8 @@ pub(crate) struct Joined {
     pub(crate) level: Level,
     driver: Driver,
     look: Look,
+    /// What the look of a world that comes into play still waits for.
+    pub(crate) loaded_look: LoadedLook,
     controls: Controls,
     pub(crate) lifecycle: Option<Lifecycle>,
     job: Option<Job>,
@@ -985,6 +1001,8 @@ pub(crate) struct Joined {
     ended: Option<String>,
     /// True after `ClientEvent::Rejoining` until `Welcome` or `Ended`.
     pub(crate) rejoining: bool,
+    /// The host sent this player to another server, whose welcome has not come yet.
+    moving: bool,
     left: bool,
     frames: u64,
     /// The last frame's report, written to `net.json` at the end with the
@@ -1016,6 +1034,13 @@ pub fn install(
         .then(|| std::fs::File::create(folder.join("rebuilt.txt")).ok())
         .flatten()
         .map(std::io::BufWriter::new);
+    if let Some(host) = joining
+        .own_host
+        .as_ref()
+        .filter(|own| own.about().is_none())
+    {
+        host.order(Order::Record(folder.join(RECORDINGS)));
+    }
     app.insert_resource(crate::sim_host::LiveRules(joining.client().rules()));
     // Until the host's snapshots come, the stage's own start is shown.
     let first = Presented::new(start);
@@ -1050,8 +1075,19 @@ pub fn install(
         fresh: Vec::new(),
         correction: [0.0; 3],
         followed: None,
+        contacts: None,
+        place: None,
+        has_flights: has_flights(&level, lifecycle.as_ref()),
+        ports: Arc::default(),
+        others: Vec::new(),
+        moved: None,
+        walkers: None,
     });
     app.insert_resource(OwnSeat(seat));
+    if joining.has_campaign() {
+        // This player can save and load, because the campaign runs in this program.
+        app.insert_resource(crate::sim_host::WorldHere { alone: true });
+    }
     app.init_resource::<SelectedPower>();
     app.insert_resource(SceneSwap {
         generation: 0,
@@ -1060,7 +1096,8 @@ pub fn install(
         body: None,
         level: level.clone(),
         scene: false,
-        resolver: None,
+        resolver: (lifecycle.as_ref()).and_then(|own| own.files_of(&level)),
+        step: None,
     });
     app.get_resource_or_insert_with(States::default)
         .0
@@ -1072,8 +1109,19 @@ pub fn install(
         cells.hear(&event);
     }
     let begins_in_cell = match &joining.begins {
-        Begins::Cell(cell, install) => {
-            cells.begin_in(*cell, CellPlace::Module(install.clone()), level.clone());
+        // The run has loaded the area that this space or this ship is like. The cell itself
+        // comes next.
+        Begins::Cell(cell, place @ (CellPlace::Space { .. } | CellPlace::Inside { .. })) => {
+            cells.remember(&level);
+            cells.hear(&ClientEvent::NeedCell {
+                cell: *cell,
+                place: place.clone(),
+                urgent: true,
+            });
+            true
+        }
+        Begins::Cell(cell, place) => {
+            cells.begin_in(*cell, place.clone(), level.clone());
             true
         }
         Begins::Stage(_) | Begins::Module(_) => false,
@@ -1086,6 +1134,7 @@ pub fn install(
             pitch: 0.0,
             yaw: 0.0,
         },
+        loaded_look: LoadedLook::joined(),
         controls: Controls::default(),
         lifecycle,
         job: None,
@@ -1098,6 +1147,7 @@ pub fn install(
         folder,
         ended: None,
         rejoining: false,
+        moving: false,
         left: false,
         frames: 0,
         facts: serde_json::Value::Null,
@@ -1106,6 +1156,13 @@ pub fn install(
         #[cfg(feature = "steam")]
         steam_info: None,
     });
+}
+
+/// Whether ships can fly from the areas of the game into space. They can in the space stage, and
+/// in a world whose areas were planned for flights.
+fn has_flights(level: &Level, lifecycle: Option<&Lifecycle>) -> bool {
+    crate::own_host::has_travel(level.name())
+        || lifecycle.is_some_and(|lifecycle| lifecycle.installer.is_in_space())
 }
 
 /// The loading screen a player sees from joining until the host's world
@@ -1133,6 +1190,35 @@ fn waiting_screen(level: &Level, lifecycle: Option<&Lifecycle>) -> Loading {
 }
 
 impl Joined {
+    /// Whether a host in this program plays the campaign (`campaign_host`).
+    pub(crate) fn has_campaign(&self) -> bool {
+        self.joining.has_campaign()
+    }
+
+    /// Whether nobody else plays with the host in this program. There is no answer when the player
+    /// is in the session of another program, also after a jump to its server.
+    pub(crate) fn hosts_alone(&self) -> Option<bool> {
+        (self.joining.own_host.as_ref())
+            .filter(|own| self.joining.host == Peer::Addr(own.address()))
+            .map(crate::own_host::OwnHost::is_alone)
+    }
+
+    /// The host in this program, when it plays a campaign.
+    pub(crate) fn campaign(&mut self) -> Option<&mut crate::own_host::OwnHost> {
+        let host = self.joining.own_host.as_mut();
+        host.filter(|host| host.about().is_some())
+    }
+
+    /// Whether the player has a character in an area that is there.
+    pub(crate) fn is_playing(&self) -> bool {
+        self.generation > 0 && self.job.is_none() && self.ended.is_none() && !self.rejoining
+    }
+
+    /// Whether a player drives the character, and no script.
+    pub(crate) fn has_player(&self) -> bool {
+        matches!(self.driver, Driver::Player(None))
+    }
+
     /// Live network facts, the frames around the crossings and the `feel`
     /// samples, for bug reports (`report::make`) and for the run's `net.json`.
     pub fn live_net_json(&mut self) -> serde_json::Value {
@@ -1193,11 +1279,18 @@ const WAITING_FOR_HOST: &str = "Waiting for the host";
 pub(crate) fn advance(
     input: PlayerInput,
     mut joined: ResMut<Joined>,
-    (mut presented, mut authority): (
+    (mut presented, mut authority, mut crew, cockpit): (
         ResMut<PresentedSnapshot>,
         ResMut<crate::sim_host::AuthoritySnapshot>,
+        ResMut<crate::ship_inside::Crew>,
+        Option<Res<crate::vehicle_use::Cockpit>>,
     ),
-    mut own: ResMut<OwnView>,
+    (mut own, mut doorways, mut hatch, mut shut): (
+        ResMut<OwnView>,
+        ResMut<SeenDoorways>,
+        ResMut<Hatch>,
+        ResMut<ShutDoorways>,
+    ),
     mut facts: ResMut<DumpFacts>,
     (mut loading, mut states, mut swap, mut commands, mut selected, mut replies): (
         ResMut<Loading>,
@@ -1244,7 +1337,16 @@ pub(crate) fn advance(
         ),
         Option<ResMut<crate::save_view::Received>>,
     ),
-    (time, waited, frozen, mut talk_again, mut mod_logs, mut mod_floaties, mut stealth_latch): (
+    (
+        time,
+        waited,
+        frozen,
+        mut talk_again,
+        mut mod_logs,
+        mut mod_floaties,
+        mut stealth_latch,
+        mut ui,
+    ): (
         Res<Time<Real>>,
         Option<ResMut<crate::sim_host::Waited>>,
         Option<ResMut<crate::sim_host::Frozen>>,
@@ -1252,6 +1354,7 @@ pub(crate) fn advance(
         Option<ResMut<crate::message_log::IncomingModCombatLogs>>,
         Option<ResMut<crate::floaty_view::IncomingModFloatingFeedback>>,
         Option<ResMut<crate::combat_modes::StealthToggleLatch>>,
+        Option<ResMut<crate::ui_view::Ui>>,
     ),
 ) {
     let joined = &mut *joined;
@@ -1264,9 +1367,27 @@ pub(crate) fn advance(
         .as_deref()
         .is_some_and(|picture| picture.holds(loading.committed));
     let mut woke = false;
+    // The player's own character, once the host's world is here.
+    let seat = joined.joining.seat;
+    let turn = (joined.joining.brought.as_mut())
+        .filter(|_| joined.generation > 0)
+        .map_or(Turn::Wait, |own| {
+            own.turn(&authority.0, seat, Instant::now())
+        });
+    if matches!(turn, Turn::Made | Turn::Refused) {
+        joined.joining.brought = None;
+        info!(target: "net", made = turn == Turn::Made, "the player's own character");
+    }
+    if let (Turn::Refused, Some(told)) = (&turn, told.as_deref_mut()) {
+        told.0.push(crate::own_character::REFUSED.into());
+    }
     let events: Vec<ClientEvent> = {
         let mut client = joined.joining.client();
         client.hold_loaded(unseen);
+        if let Turn::Ask(action) = turn {
+            client.act(action);
+            woke = true;
+        }
         if let Some(outgoing) = outgoing.as_deref_mut() {
             for action in outgoing.0.drain(..) {
                 client.act(action);
@@ -1314,6 +1435,12 @@ pub(crate) fn advance(
             ClientEvent::Notice(text) => {
                 if let Some(told) = told.as_deref_mut() {
                     told.0.push(text);
+                }
+            }
+            // A server without the game has no words, so this game finds them.
+            ClientEvent::Told(notice) => {
+                if let Some(told) = told.as_deref_mut() {
+                    told.0.push(crate::loot::words(&notice, ui.as_deref_mut()));
                 }
             }
             ClientEvent::Screen(screen) => {
@@ -1372,6 +1499,7 @@ pub(crate) fn advance(
                     });
                 }
             }
+            ClientEvent::Contacts(contacts) => own.contacts = Some(contacts),
             // The host saved (I30 P17): its copy kept among this player's
             // saves.
             ClientEvent::SaveCopy(copy) => {
@@ -1390,6 +1518,7 @@ pub(crate) fn advance(
             }
             ClientEvent::Installed { epoch, agreed } => {
                 info!(target: "net", epoch, agreed, "installed");
+                own.forget_contacts(epoch);
                 if let Some(mod_notices) = mod_notices.as_deref_mut() {
                     mod_notices.set_epoch(epoch);
                 }
@@ -1405,6 +1534,8 @@ pub(crate) fn advance(
                 if joined.job.is_none() {
                     loading.committed = Some(Instant::now());
                 }
+                // The scene stays, so the game's files stay too. Without them the parts of ships
+                // would have no models, and engines no sounds.
                 *swap = SceneSwap {
                     generation: 1,
                     session_generation: joined.session_generation,
@@ -1412,7 +1543,8 @@ pub(crate) fn advance(
                     body: None,
                     level: joined.level.clone(),
                     scene: false,
-                    resolver: None,
+                    resolver: swap.resolver.take(),
+                    step: None,
                 };
             }
             ClientEvent::Rejoining { .. } => {
@@ -1423,12 +1555,23 @@ pub(crate) fn advance(
                         .push("Connection to the host lost. Joining again...".into());
                 }
             }
+            ClientEvent::Moved { to, .. } => {
+                joined.rejoining = true;
+                joined.moving = true;
+                joined.joining.host = Peer::Addr(to);
+                info!(target: "net", %to, "the player's character is on another server: joining there");
+                if let Some(told) = told.as_deref_mut() {
+                    told.0.push("Connecting to the next server...".into());
+                }
+            }
             // Joined again. The token keeps the seat, so another one means
             // the host no longer knew it (it restarted, or the seat's wait
             // ran out): this side's predictions, open screens and every
             // view follow the old seat's body, so the session ends rather
             // than drive someone else's.
-            ClientEvent::Welcome(welcome) if welcome.seat != joined.joining.seat => {
+            ClientEvent::Welcome(welcome)
+                if welcome.seat != joined.joining.seat && !joined.moving =>
+            {
                 joined.rejoining = false;
                 let why = format!(
                     "the host gave this player seat {} on joining again, not its seat {}: join again",
@@ -1438,7 +1581,19 @@ pub(crate) fn advance(
             }
             ClientEvent::Welcome(welcome) => {
                 joined.rejoining = false;
+                let moved = std::mem::take(&mut joined.moving);
+                // The character is on this server now. A game that starts again joins here too.
+                if moved && joined.joining.remembers {
+                    crate::seat_tokens::keep(&joined.joining.host, welcome.token);
+                }
+                if welcome.seat != joined.joining.seat {
+                    joined.joining.seat = welcome.seat;
+                    commands.insert_resource(OwnSeat(welcome.seat));
+                }
                 own.followed = None;
+                joined.loaded_look = LoadedLook::joined();
+                // The host tells them again.
+                (own.contacts, own.place) = (None, None);
                 info!(target: "net", seat = welcome.seat.0, "joined again");
                 if welcome.epoch != joined.welcome_epoch {
                     joined.welcome_epoch = welcome.epoch;
@@ -1452,7 +1607,10 @@ pub(crate) fn advance(
                     again.0 = true;
                 }
                 if let Some(told) = told.as_deref_mut() {
-                    told.0.push("Joined the host again.".into());
+                    told.0.push(match moved {
+                        true => "Connected to the next server.".into(),
+                        false => "Joined the host again.".into(),
+                    });
                 }
             }
             // Joined again: the host names its level. The one played here
@@ -1509,6 +1667,7 @@ pub(crate) fn advance(
             }
             ClientEvent::Ended(why) => {
                 joined.rejoining = false;
+                joined.moving = false;
                 crate::stream_loader::StreamLoader::global().cancel_all();
                 error!(target: "net", "the session ended: {why}");
                 joined.ended.get_or_insert_with(|| why.to_string());
@@ -1559,6 +1718,7 @@ pub(crate) fn advance(
                     level: joined.level.clone(),
                     scene,
                     resolver: prepared.resolver,
+                    step: None,
                 };
                 loading.progress = 1.0;
                 loading.committed = Some(Instant::now());
@@ -1598,10 +1758,14 @@ pub(crate) fn advance(
     if is_steer_protected && let Some(steer) = mod_look_steer.as_deref_mut() {
         steer.0 = None;
     }
-    let rig_yaw =
-        (!autopilot_active && !is_steer_protected && matches!(joined.driver, Driver::Player(None)))
-            .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
-            .flatten();
+    // The camera of a combat mode still has its place on the frame in which the player sits down.
+    // The view belongs to the vehicle from then on.
+    let rig_yaw = (!autopilot_active
+        && !is_steer_protected
+        && !crate::vehicle_use::sits(input.vehicle())
+        && matches!(joined.driver, Driver::Player(None)))
+    .then(|| host_rig.as_deref().and_then(|rig| rig.yaw_deg()))
+    .flatten();
     let mod_steer = mod_look_steer.as_deref().and_then(|s| s.0);
     let suppress_look = rig_yaw.is_some()
         || (matches!(joined.driver, Driver::Player(None))
@@ -1611,6 +1775,7 @@ pub(crate) fn advance(
                 .is_some_and(|s| (s.flags & mod_abi::view::look_steer_flags::SUPPRESS_LOOK) != 0));
     if let (Some(degrees), Driver::Player(None)) = (turn, &joined.driver)
         && !suppress_look
+        && joined.loaded_look.turns()
     {
         let held = crate::sim_host::held_pitch(own.presented.current(), joined.joining.seat);
         joined.look.turn(degrees, held);
@@ -1683,7 +1848,9 @@ pub(crate) fn advance(
                 let paused = own.presented.current().paused_by.is_some();
                 latch.apply_to_command(&mut cmd.buttons, paused);
             }
-            cmd
+            let offset =
+                crate::sim_host::view_offset_deg(own.presented.current(), joined.joining.seat);
+            crate::vehicle_use::steer(input.vehicle(), actions, (joined.look, offset), cmd)
         }
         _ => sim::Command::default(),
     };
@@ -1707,6 +1874,13 @@ pub(crate) fn advance(
     // waits); the client steps no world in it (issue 229).
     let perf_lock = crate::perf::enabled().then(Instant::now);
     let mut client = lock(&joined.joining.client);
+    // The first command for the world of a save looks where the save does.
+    let is_guest = joined.joining.own_host.is_none();
+    joined.loaded_look.begin_frame(client.epoch(), is_guest);
+    let host_has = (client.authority(), joined.joining.seat);
+    let looked = (joined.loaded_look).command(&mut joined.look, host_has, command);
+    let has_own_look = matches!(joined.driver, Driver::Player(None)) && !autopilot_active;
+    let command = if has_own_look { looked } else { command };
     let dialog_woke = dialog_action.is_some();
     if let Some(action) = dialog_action {
         client.act(action);
@@ -1736,6 +1910,17 @@ pub(crate) fn advance(
         }
         own.presented.set_alpha(frame.predicted.alpha());
         own.correction = frame.correction;
+        own.others.clear();
+        own.others.extend_from_slice(frame.cells);
+        doorways::show(
+            (&mut *doorways, frame.doorways),
+            (&mut *shut, frame.shut_doorways),
+        );
+        let seated = input.vehicle().and_then(|used| used.seated.as_ref());
+        let catalog: &vehicle_api::VehicleCatalog = swap.level.vehicles();
+        let doorways = &mut *doorways;
+        hatch.show((&*own, &*presented), seated, (catalog, doorways));
+        joined.loaded_look.shown();
     }
     if let Some(snap) = client.authority_arc().filter(|_| shows) {
         authority.0 = snap;
@@ -1756,6 +1941,16 @@ pub(crate) fn advance(
     }
     presented.1 = kept.rebuilt;
     own.fresh = kept.predicted;
+    // The views begin anew in another cell.
+    let is_same_cell = shows && joined.cells.shown() == home;
+    own.moved = (kept.drop_earlier && is_same_cell).then_some(kept.moved);
+    own.walkers = None;
+    if shows {
+        let level_of = |cell| joined.cells.level(cell);
+        let in_ship = cockpit.and_then(|cockpit| cockpit.0);
+        let walkers = crew.seat(&mut presented, (&*own, in_ship), &swap.level, level_of);
+        own.walkers = walkers;
+    }
     let (audit, cell_audit) = if joined.rebuilt.is_some() {
         (client.take_audit(), client.take_cell_audit())
     } else {
@@ -1890,6 +2085,20 @@ pub(crate) fn advance(
             "rtt_ms": link.map(|l| l.rtt_us as f64 / 1000.0),
             "loss_percent": link.map(|l| l.loss_ppm as f64 / 10_000.0),
             "cells": joined.cells.counts(),
+            // The area that the player's character is in.
+            "area": joined.level.module().map(|module| module.name.as_str()),
+            "cells_here": joined.cells.facts(),
+            "players": presented.0.current().personas.iter()
+                .map(|player| serde_json::json!({
+                    "seat": player.seat.0,
+                    "name": player.name,
+                    "portrait": player.portrait,
+                    // Only for a character in the cell that the player is in.
+                    "soles_m": presented.0.current().body(player.seat)
+                        .and_then(|body| body.player.as_ref())
+                        .map(|moves| crate::cast::soles(moves.origin).to_array()),
+                }))
+                .collect::<Vec<_>>(),
             "bytes_up": link.map(|l| l.bytes_sent),
             "bytes_down": link.map(|l| l.bytes_received),
     });

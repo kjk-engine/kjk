@@ -29,7 +29,7 @@ const MOD_INDEX: u16 = combat_rtwp::MOD_INDEX;
 
 fn crowd(count: u32, fight: bool, row: u16) -> (Level, Snapshot) {
     approved_tests::init_stage_plugins();
-    sim::timing::crowd(count, fight, row)
+    sim_probes::timing::crowd(count, fight, row)
 }
 
 fn classic_registry() -> sim::CombatModeRegistry {
@@ -68,7 +68,7 @@ struct Run {
 }
 
 impl Run {
-    /// The crowd fight of `sim::timing::crowd`: 4 players who cannot die
+    /// The crowd fight of `sim_probes::timing::crowd`: 4 players who cannot die
     /// and 2 hostile Jedi, with the built-in Classic mode registered when
     /// `with_classic` is true.
     fn crowd(level: &Level, start: &Snapshot, with_classic: bool) -> Run {

@@ -3,10 +3,11 @@
 //! Fighters reach each other only in the same cell. Whoever is near an enemy at
 //! a portal, or attacks near anybody there, is therefore taken into one of the
 //! portal's two cells, its owner (`PortalSpec::band_owner`), if the owner has a
-//! floor at that place. An enemy counts only when neither a wall nor a closed
-//! door of the owner's level is between the two. Who is an enemy is decided as in
-//! every other fight (`object::relation`), with the factions of the owner's
-//! module.
+//! floor at that place. Behind an opening in an area the character also needs room,
+//! because a wall or a closed hatch is close behind such an opening. An enemy
+//! counts only when neither a wall nor a closed door of the owner's level is
+//! between the two. Who is an enemy is decided as in every other fight
+//! (`object::relation`), with the factions of the owner's module.
 //!
 //! The same rule keeps a character in the owner cell, although it stands in the
 //! doorway. Otherwise it would go through and be taken back again and again. The
@@ -24,10 +25,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use bevy_ecs::prelude::Without;
 use collision::UNIT;
-use sim_core::math::{dot, sub};
-use sim_core::universe::{CellFrame, Portal, RigidXform, frame_xform};
+use sim_core::math::{add, dot, sub};
+use sim_core::universe::{CellFrame, FrameMotion, Joint, Portal, RigidXform};
 use sim_core::{CellId, CrossingEntry, SimId};
+use sim_world::craft::Attached;
 use sim_world::object::{Adjustments, Side, party_faction, relation};
 use sim_world::world::{faction_of, sheet_of, side_of};
 use sim_world::{Avatar, Fighter, Fighting, Id, Object, Player, PlayerSheet};
@@ -35,9 +38,11 @@ use sim_world::{Avatar, Fighter, Fighting, Id, Object, Player, PlayerSheet};
 use crate::cell_world::CellWorld;
 use crate::combat::damage::Relation;
 use crate::combat::sheet::{Sheet, factions};
+use crate::kept::KeepsQueries as _;
 use crate::motion::EYE_HEIGHT;
 use crate::snapshot::{EntityState, Snapshot};
 use crate::universe::{Universe, seam_engagement};
+use crate::universe_ports::has_room;
 use crate::world::scripts::Scripts;
 use crate::{Instances, Level};
 
@@ -45,6 +50,13 @@ use crate::{Instances, Level};
 /// many times as far away as when it was taken. Without a difference it would go
 /// to and fro at that distance.
 const LETS_GO: f32 = 1.25;
+
+/// How far a character needs room behind an opening in an area for a fight there, in metres. A wall
+/// or a closed hatch is close behind the opening. The first number is for a character that the owner
+/// cell takes, and the second one is for a character that it keeps. So a character that walks away
+/// from an enemy goes through the doorway just before it reaches the hatch. Without a difference
+/// between the numbers it would go to and fro there.
+const ROOM_M: [f32; 2] = [0.3, 0.05];
 
 /// The components of a character that can fight.
 pub(crate) type Body<'a> = (
@@ -132,7 +144,7 @@ impl<'a> Band<'a> {
         portal.spec.open.then_some(())?;
         let owner = portal.spec.band_owner();
         let other = portal.other_side(owner)?;
-        let way = frame_xform(frames, other, owner)?;
+        let way = portal.way(frames, other)?;
         let near = fighters
             .filter(|one| one.fighter.alive() && portal.in_seam_band(owner, one.at))
             .map(|one| (one.at, one.side))
@@ -157,9 +169,9 @@ impl<'a> Band<'a> {
     ) -> Option<Self> {
         let level = cell.sim().level().clone();
         let world = cell.peek();
-        let mut objects = world.query::<&Object>();
+        let mut objects = world.kept::<&Object>();
         let doors = level.states(objects.iter(world).map(|one| (one.index, &one.state)));
-        let mut bodies = world.query::<Body<'static>>();
+        let mut bodies = world.kept_filtered::<Body<'static>, Without<Attached>>();
         let fighters = bodies.iter(world).map(Combatant::of_body);
         let place = Place {
             level,
@@ -177,6 +189,7 @@ impl<'a> Band<'a> {
             && (self.is_near(there, 1.0, |other| self.are_enemies(who.side, other))
                 || seam_engagement(who.fighter, self.now_ms) && self.is_near(there, 1.0, |_| true))
             && has_floor(&self.place.level, there)
+            && self.has_room(there, ROOM_M[0])
     }
 
     /// Whether the owner cell keeps `who`, who is in it.
@@ -198,16 +211,32 @@ impl<'a> Band<'a> {
             && self.portal.in_seam_band(self.owner, who.at)
             && self.is_near(who.at, LETS_GO, |other| self.are_enemies(who.side, other))
             && has_floor(&self.place.level, who.at)
+            && self.has_room(who.at, ROOM_M[1])
     }
 
-    /// Whether one of the two is hostile to the other. In an area without a
-    /// module, that is so for the party and the first hostile faction.
+    /// Whether a character at `at` in the owner cell has room there and `further` metres behind it,
+    /// away from the opening. This is asked only for an opening in an area.
+    fn has_room(&self, at: [f32; 3], further: f32) -> bool {
+        if self.portal.joint != Joint::Opening {
+            return true;
+        }
+        let Some(axes) = self.portal.axes(self.owner) else {
+            return false;
+        };
+        let (at, behind) = (metres(at), axes.turn([further, 0.0, 0.0]));
+        let doors = self.place.doors.as_deref();
+        [[0.0; 3], behind]
+            .iter()
+            .all(|step| has_room(&self.place.level, doors, add(at, *step)))
+    }
+
+    /// Whether one of the two is hostile to the other. In an area that does not
+    /// know the factions, that is so for the party and the first hostile faction.
     fn are_enemies(&self, one: Side, other: Side) -> bool {
-        let Some(module) = self.place.level.module() else {
+        let Some(standing) = self.place.level.standing(&self.place.reputation) else {
             let both = [one, other].map(party_faction);
             return both.contains(&factions::PLAYER) && both.contains(&factions::HOSTILE_1);
         };
-        let standing = module.repute.with(&self.place.reputation);
         [(one, other), (other, one)]
             .iter()
             .any(|(from, to)| relation(Some(standing), *from, *to) == Relation::Hostile)
@@ -278,9 +307,16 @@ pub(crate) fn leads_on(
     at: [f32; 3],
 ) -> Option<CellId> {
     let sees = |door| level.sees(None, door, at);
-    let passed = || portal.passed(frames, cell, at);
+    let passed = || (portal.passed(frames, cell, at)).filter(|_| !is_shallow(portal, level));
     (portal.crossing_target(cell, at))
         .or_else(|| passed().filter(|_| portal.nearest(cell, at).is_some_and(sees)))
+}
+
+/// Whether `portal` is an opening in an area of the game with the level `level`. A wall of the
+/// area is close behind it. Whoever is behind this wall is in another room, and did not go
+/// through the opening.
+fn is_shallow(portal: &Portal, level: &Level) -> bool {
+    portal.joint == Joint::Opening && level.module().is_some()
 }
 
 fn metres(at: [f32; 3]) -> [f32; 3] {
@@ -295,7 +331,7 @@ fn has_floor(level: &Level, at: [f32; 3]) -> bool {
 }
 
 /// A body or a bolt that is in a doorway or behind it after a tick.
-pub(crate) struct Candidate {
+pub struct Candidate {
     pub entry: CrossingEntry,
     /// The place in the cell it comes from.
     pub at: [f32; 3],
@@ -317,11 +353,36 @@ impl Candidate {
     }
 }
 
+/// The transform of `portal`'s box in `cell`, from the box's local axes to
+/// `cell`'s current axes (matching `Portal::ride`).
+fn side_moved(
+    portal: &Portal,
+    frames: &BTreeMap<CellId, CellFrame>,
+    cell: CellId,
+) -> Option<RigidXform> {
+    let (rest, other) = if cell == portal.spec.cell_a {
+        (portal.rest[0], portal.spec.cell_b)
+    } else if cell == portal.spec.cell_b {
+        (portal.rest[1], portal.spec.cell_a)
+    } else {
+        return None;
+    };
+    let aboard = frames.get(&other).filter(|frame| {
+        frame.parent == Some(cell) && matches!(frame.motion, FrameMotion::Anchored { .. })
+    });
+    let ride = match (aboard, frames.get(&cell)) {
+        (Some(ship), _) => ship.way_to_parent(),
+        (None, Some(frame)) => frame.since([0; 3]),
+        (None, None) => RigidXform::IDENTITY,
+    };
+    rest.then(ride)
+}
+
 impl Universe {
     /// Which of the `candidates` go through. The others wait, are kept by a
     /// fight at the portal, or are not behind the doorway but behind a wall. A
     /// bolt stays when it flies back or to somebody who stays.
-    pub(crate) fn who_goes(&mut self, candidates: Vec<Candidate>) -> Vec<CrossingEntry> {
+    pub fn who_goes(&mut self, candidates: Vec<Candidate>) -> Vec<CrossingEntry> {
         let mut by_portal: BTreeMap<u32, Vec<Candidate>> = BTreeMap::new();
         for one in candidates {
             by_portal.entry(one.entry.portal_id).or_default().push(one);
@@ -335,10 +396,12 @@ impl Universe {
             candidates.retain(|one| {
                 let way = portal.way_through(self.frames(), one.entry.source_cell);
                 let back = way.zip(one.flies).is_some_and(|((axis, grows), flies)| {
+                    let local = side_moved(&portal, self.frames(), one.entry.source_cell)
+                        .map_or(flies, |moved| moved.inverse().turn(flies));
                     if grows {
-                        flies[axis] < 0.0
+                        local[axis] < 0.0
                     } else {
-                        flies[axis] > 0.0
+                        local[axis] > 0.0
                     }
                 });
                 !back && (!one.is_past || self.is_behind(&portal, one))
@@ -374,7 +437,7 @@ impl Universe {
             return BTreeSet::new();
         };
         let world = cell.peek();
-        let mut all = world.query::<Body<'static>>();
+        let mut all = world.kept_filtered::<Body<'static>, Without<Attached>>();
         (all.iter(world))
             .filter(|(id, ..)| asked.contains(&id.0))
             .filter(|body| band.keeps(Combatant::of_body(*body)))
@@ -383,7 +446,8 @@ impl Universe {
     }
 
     /// Whether nothing is between the doorway and `one`, who has left its box on
-    /// the far side, in either of the two cells.
+    /// the far side, in either of the two cells. Nobody is behind an opening in an
+    /// area ([`is_shallow`]).
     fn is_behind(&self, portal: &Portal, one: &Candidate) -> bool {
         let CrossingEntry {
             source_cell,
@@ -393,7 +457,7 @@ impl Universe {
         let Some(door) = portal.nearest(source_cell, one.at) else {
             return false;
         };
-        let Some(way) = frame_xform(self.frames(), source_cell, target_cell) else {
+        let Some(way) = portal.way(self.frames(), source_cell) else {
             return false;
         };
         let sees = |cell: CellId, from: [f32; 3], to: [f32; 3]| {

@@ -14,6 +14,7 @@ use mod_manager::access::{self, Access, Caller, Change, Mode};
 use mod_manager::checker::SharedChecks;
 use mod_manager::issues::{self, InstallCheck, Issue, Replaced};
 use mod_manager::live::{self, ClientFlag};
+#[cfg(feature = "rig")]
 use mod_manager::making::Maker;
 use mod_manager::pending::{self, Reason, Status};
 use mod_manager::scan::Checks;
@@ -563,7 +564,7 @@ fn an_ai_names_only_files_in_the_allowed_folders() {
     // A missing file outside the folders is refused like any other file
     // there, so an AI cannot learn whether it exists.
     let denied = Some(ErrorCode::PathDenied);
-    let mut cases: Vec<(PathBuf, Option<ErrorCode>)> = vec![
+    let cases: Vec<(PathBuf, Option<ErrorCode>)> = vec![
         (kjk.download("alpha"), None),
         (my_mod, None),
         (elsewhere.clone(), denied),
@@ -574,7 +575,8 @@ fn an_ai_names_only_files_in_the_allowed_folders() {
         (kjk.download("missing.zip"), Some(ErrorCode::ArchiveInvalid)),
     ];
     #[cfg(unix)]
-    {
+    let cases = {
+        let mut cases = cases;
         let link = kjk.download("link");
         std::os::unix::fs::symlink(&elsewhere, &link).expect("makes a link");
         cases.push((link, denied));
@@ -582,7 +584,8 @@ fn an_ai_names_only_files_in_the_allowed_folders() {
         let inner = kjk.download("inner");
         std::os::unix::fs::symlink(kjk.download("beta"), &inner).expect("makes a link");
         cases.push((inner, None));
-    }
+        cases
+    };
     for (path, expected) in cases {
         let inspected = kjk.service.inspect(&path, Caller::Ai, &mut |_| {}).err();
         let added = by_ai(&kjk, vec![add(&path)]).err();
@@ -966,6 +969,7 @@ impl<'a> Mcp<'a> {
     }
 
     /// The server with the tools that make mods, which `maker` does.
+    #[cfg(feature = "rig")]
     pub(crate) fn with_maker(self, maker: &'a dyn Maker) -> Mcp<'a> {
         Mcp {
             server: self.server.with_maker(Some(maker)),

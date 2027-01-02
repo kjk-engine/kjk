@@ -362,6 +362,8 @@ pub(crate) struct FirstPerson {
     /// How far the eye lags behind a crouch or a stand this frame
     /// (`duck_lag`), and behind the steps (`step_lag`), in metres.
     lags: (f32, f32),
+    /// Whether the camera stands at the eyes of somebody in the seat of a vehicle (`sit`).
+    sits: bool,
     /// What of the head is hidden.
     hidden: Vec<Entity>,
     /// Nodes whose split head sub-meshes are hidden (`HideSplitHead`).
@@ -767,6 +769,12 @@ fn box_eyes(ir: &ModelIr, head: impl Fn(&MeshIr) -> bool) -> Option<HungEyes> {
     })
 }
 
+/// A body whose head is kept from the camera (`FirstPerson::behead`).
+struct Beheaded {
+    /// Where the eyes of the head are (game space, metres).
+    eyes: Option<Vec3>,
+}
+
 impl FirstPerson {
     /// Plans where the eye will be this frame, before the body is posed:
     /// its offset from the eye height over the origin (game space,
@@ -812,11 +820,37 @@ impl FirstPerson {
         drawn: &Drawn,
         commands: &mut Commands,
     ) -> Option<(Vec3, bool)> {
-        let &Looking {
-            body: (model, nodes),
-            planning,
-            ..
-        } = looking;
+        let head = self.behead(looking.body, looking.weapons.clone(), drawn, commands)?;
+        let (shown, planned) = self.seen(looking.planning, head.eyes, looking.under);
+        Some((looking.planning.eye_height + shown, planned))
+    }
+
+    /// Keeps the head of `body` from the camera, which stands at the eyes of somebody in the
+    /// seat of a vehicle (`vehicle_use::Chase`). It stays so until `show`.
+    pub(crate) fn sit(
+        &mut self,
+        body: (usize, &[Entity]),
+        weapons: Vec<Entity>,
+        drawn: &Drawn,
+        commands: &mut Commands,
+    ) {
+        self.sits = self.behead(body, weapons, drawn, commands).is_some();
+    }
+
+    /// Whether `sit` keeps a head from the camera.
+    pub(crate) fn sits(&self) -> bool {
+        self.sits
+    }
+
+    /// Keeps the head of `body` and what of the body is near the eye from the camera, but for
+    /// the models `weapons`. None for a body with no head.
+    fn behead(
+        &mut self,
+        (model, nodes): (usize, &[Entity]),
+        weapons: Vec<Entity>,
+        drawn: &Drawn,
+        commands: &mut Commands,
+    ) -> Option<Beheaded> {
         let head = self
             .heads
             .entry(model)
@@ -855,9 +889,8 @@ impl FirstPerson {
             .collect();
         self.hide(parts, splits, commands);
         let root = nodes.first().copied();
-        self.cut(root.map(|root| (root, looking.weapons.clone())), commands);
-        let (shown, planned) = self.seen(planning, eyes, looking.under);
-        Some((planning.eye_height + shown, planned))
+        self.cut(root.map(|root| (root, weapons)), commands);
+        Some(Beheaded { eyes })
     }
 
     /// The eye's offset from the eye height this frame once the body is
@@ -1072,6 +1105,15 @@ impl FirstPerson {
         self.cut = cut;
     }
 
+    /// The eye goes on in another cell, whose places are turned by `yaw`
+    /// (degrees).
+    pub fn turn(&mut self, yaw: f32) {
+        let turn = Quat::from_rotation_z(yaw.to_radians());
+        for offset in [&mut self.offset, &mut self.head, &mut self.planned] {
+            *offset = offset.map(|offset| turn * offset);
+        }
+    }
+
     /// Starts over in a new world, what it hid still known (a body kept
     /// from the last is shown again when another camera takes the view).
     pub fn restart(&mut self) {
@@ -1086,6 +1128,7 @@ impl FirstPerson {
     /// The head shown again and the eye let go: another camera has the
     /// view.
     pub fn show(&mut self, commands: &mut Commands) {
+        self.sits = false;
         for part in self.hidden.drain(..) {
             commands.entity(part).try_remove::<Unseen>();
         }

@@ -42,6 +42,8 @@ combat_rtwp_types.workspace = true
 console = { workspace = true, optional = true }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
+faction_api.workspace = true
+faction_builtin.workspace = true
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 odyssey_mdl.workspace = true
@@ -60,8 +62,10 @@ mod_assets.workspace = true
 mod_manager.workspace = true
 # `mod_manager_m1` builds a 7z archive that unpacks to far more than its size.
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress"] }
-# `mod_manager_m6_look` looks for signs in the fonts of kjk Studio.
-skrifa = "0.44"
+# `mod_manager_m6_look` looks for signs in the fonts of kjk Studio. Skrifa's
+# default features would compile a second copy of Bevy's text crates and of the
+# game (`game/probes`).
+skrifa = { version = "0.44", default-features = false, features = ["std"] }
 net = { workspace = true, features = ["probes", "relay"] }
 # `relay_e2e`: the signaling mock's WebSocket end.
 tungstenite.workspace = true
@@ -70,6 +74,7 @@ patcher.workspace = true
 # `perf_job_areas`: the perf server's area files.
 perf_job.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
+kjk_anim.workspace = true
 record.workspace = true
 # `replay_corpus_*`: the replay corpus's tool, without kjk or game data.
 replay_corpus.workspace = true
@@ -85,14 +90,19 @@ syn = { workspace = true, features = ["visit"] }
 session.workspace = true
 store.workspace = true
 sim = { workspace = true, features = ["probes"] }
+sim_probes.workspace = true
 sim_core.workspace = true
+space_api.workspace = true
 studio_core.workspace = true
 tracing.workspace = true
 ui.workspace = true
 ui_probes.workspace = true
 universe_host = { workspace = true, features = ["probes"] }
+kjk_server = { workspace = true, features = ["probes"] }
+# The crate of a project that a server runs (`m4_regressions`).
+vehicle_fixtures.workspace = true
 vfs = { workspace = true, features = ["probes"] }
-xtask = { path = "../../xtask" }
+xtask = { path = "../../xtask", default-features = false }
 # The WASM mod host and the adversarial modules its test builds
 # (`phase2a3_wasm_host`), a profile's WASM mods (`phase2a3_wasm_mods`,
 # `session/wasm-mods`) and the step time with WASM hooks

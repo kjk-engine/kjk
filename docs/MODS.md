@@ -94,6 +94,9 @@ A mod made for kjk can have its scripts as source code. kjk compiles every
 the mod, so the mod needs no compiled `.ncs` files. When a script does not
 compile, kjk does not load the mod and names the file and the line.
 
+A script can use the vehicles and ships of kjk. The guide
+`docs/modding-sdk/vehicle-scripts.md` explains the functions for them.
+
 A script can name a row that a mod adds to a table by the row's label. For
 example, `ROW_POISON_SITH_BLEED` is the number of the row `SITH_BLEED` in
 `poison.2da`. kjk writes in the number the row has after every mod's rows
@@ -128,13 +131,38 @@ The sample mod Sith Bleed in `samples/mods/sith-bleed` uses all three.
 
 ## Code in a mod made for kjk
 
-A mod made for kjk can bring code that runs inside the game's rules. The
+A mod made for kjk can bring two kinds of code.
+
+A script reacts to the story. The game calls it when a creature dies, when
+somebody walks into a trigger, when a quest changes, when an item is used or
+when a line of a conversation runs a script. It can keep values in the save,
+answer the condition of a line in a conversation, and work together with other
+mods. It can also read what the party and the merchants have, trade items and
+money, bring creatures into an area, and move the campaign's clock forward. It
+can create vehicles and ships, give orders to their AI pilots and send them on
+journeys. It can add factions with ranks and bounties, let two characters do a
+move together, and make a character unconscious. A script is a text file, so it needs no compiler.
+`docs/modding-sdk/tier2-spec.md` describes it. The sample mods Bounty Board and
+Salvage show it. Salvage has cargo, mines and rocks that drift in space.
+
+The other kind runs inside the game's rules. The
 code is a WebAssembly module, built from Rust or another language that
 compiles to WebAssembly. It can change the damage of a hit, deal damage
 over time from a lasting effect, add to what a Force power does, bid for
-the power an enemy casts, and change the numbers of a lightsaber move.
-`docs/WASM.md` describes what a module may do, and
-`docs/modding-sdk/tier3-spec.md` describes how a mod declares it.
+the power an enemy casts, and change the numbers of a lightsaber move. It can
+also do everything that a script can, run at a fixed rate, and change the
+prices of merchants. For vehicles it can bring a new way to drive or to fly, change
+what hits do, do the work of a new kind of part, and decide what AI pilots, AI gunners and
+missiles do. The sample mods
+`samples/mods/podracer`, `samples/mods/cloak` and `samples/mods/customs` show this.
+Vehicles that need no code of their own are records. `samples/mods/desert-machines` has a droid that
+walks and a tram that follows a track. For
+characters, `samples/mods/stealth-takedown` lets a player in stealth surprise an enemy.
+`docs/modding-sdk/factions.md` and `docs/modding-sdk/interactions.md` are the guides for them.
+A mod can also have screens of its own, such as the market of `samples/mods/dynamic-economy` and
+the garage of `samples/mods/garage` (`docs/modding-sdk/screens.md`).
+`docs/WASM.md` describes what a module may do, and `docs/modding-sdk/tier3-spec.md` describes
+how a mod declares it.
 
 The mod names its module and the hook functions it offers in a `[wasm]`
 section of its `mod.toml`:
@@ -167,6 +195,19 @@ made without the cargo feature `wasm-mods` refuses a profile with such a
 mod and says so.
 
 The sample mod Sith Bleed adds its lightsaber bonus with such a module.
+The sample mod Bounty Prices answers the questions of another mod with one. The
+sample mod Dynamic Economy runs a market in 20 places with one, and the prices
+of all merchants follow it.
+
+`docs/modding-sdk/campaign.md` describes the tables that a mod keeps in the
+save, trades, creatures, the clock, and the section `[session]`. With that
+section a project decides, for example, that each player has credits of their
+own.
+
+The console command `mods costs` lists what the code of each mod costs. It
+shows the time and the fuel per tick, the events that the mod got and lost,
+the calls that failed, and the bytes that go to the other players. The log
+names a mod that lost events or whose code failed.
 
 ## Mod keys and mod actions
 
@@ -185,7 +226,7 @@ power = "SITH_BLEED"
 ```
 
 Each key has a player-facing `name`, an optional `default_key` (such as
-`"KeyO"` or `"Shift+KeyB"`), and one of three kinds:
+`"KeyO"` or `"Shift+KeyB"`), and one of four kinds:
 
 - `held`: allocates a bit in `Command::extra` (bits 16 to 63, up to 48 held
   inputs across all mods in a profile). The mod's lightsaber-move and
@@ -194,6 +235,8 @@ Each key has a player-facing `name`, an optional `default_key` (such as
   using the same path as an action bar slot.
 - `action`: sends `Action::Mod` with an integer `tag`. A WASM mod handles
   it in `kjk_on_action`.
+- `view`: goes only to the drawing module of the mod (`[view_wasm]`) on the
+  player's own computer.
 
 An `action` key can say what happens when the player presses it while the
 game is paused. A mod with `engine_api = "0.3"` sets `pause_policy` to one
@@ -208,6 +251,42 @@ of three values:
 
 Older mods write `during_pause = true` instead, which means the same as
 `pause_policy = "run_zero_dt"`. A key cannot set both.
+
+### Keys for a seat in a vehicle
+
+A key of the kind `action` or `view` can belong to a channel of a seat. It then
+works only while the player sits in a seat of a vehicle that has this channel.
+
+```toml
+[inputs.scan]
+name = "Scan the ship ahead"
+default_key = "KeyB"
+kind = "action"
+tag = 1
+channel = "sensors"
+```
+
+- The names `flight`, `helm`, `turret`, `weapon`, `power`, `systems` and
+  `repair` are the channels of the engine. A key with `channel = "flight"` works
+  in every seat that steers.
+- Any other name is a channel of the mod itself. The channel of the example is
+  `my_mod:sensors` when the ID of the mod is `my_mod`. A seat gets it with
+  `channels = ["my_mod:sensors"]` in the record of the vehicle
+  (`docs/VEHICLES.md`, section "Fields of a seat").
+- A key can also belong to a channel of another mod. It then names the channel
+  with the ID of that mod, for example `other_mod:sensors`.
+- Keys of the kinds `held` and `cast` cannot have a channel.
+- Two keys of a mod with the same `tag` need the same channel.
+
+The host checks the seat again when the action arrives. An action from a player
+who does not sit in such a seat is dropped. The function `kjk_on_action` gets the
+vehicle and the seat together with the action
+([the guide for WebAssembly](modding-sdk/tier3-spec.md), section "Keys for a
+seat").
+
+`kjk mod check` warns when a key belongs to a channel of the mod that no seat has.
+It also warns when a seat has a channel of the mod to which no key belongs. It looks
+at the seats of vehicles and of mounts.
 
 Bindings are stored in `settings.json` as `modkey.<mod>.<input>` and appear
 in the Controls screen under each mod's name.
@@ -354,6 +433,29 @@ Each component sets either `size = N` (fixed width, 1 to 64 bytes) or `max = N`
   lacks or resized a component logs a warning naming the mod and clears that
   section so play continues.
 
+### Entities that a component is for
+
+`on` says which kinds of entities can have a component:
+
+```toml
+[components.field]
+on = ["craft"]
+size = 8
+sync = "authority_only"
+```
+
+| Kind | Entities |
+|---|---|
+| `character` | players' characters, companions and creatures |
+| `craft` | vehicles, ships and stations |
+| `object` | everything else, such as doors, placeables and cargo capsules in space |
+
+A component without `on` can belong to all of them. The limits below count for each kind
+separately, so a component that is only for ships takes nothing from the limit of the
+characters. The game refuses a row for an entity of another kind. A mod can create a ship and
+write to it in the same step. The game then checks the row when the step ends, and it removes a
+wrong one and names the mod in the log.
+
 ### Places in component rows
 
 Each area that is loaded at the same time as others measures from its own
@@ -380,11 +482,27 @@ places = [8]
 
 ### Component bandwidth limits and design advice
 
-Profile mount and `kjk mod check` enforce per-character byte limits:
+Profile mount and `kjk mod check` enforce these limits for one character, one craft and one
+object:
 
-- At most 32 bytes per character of `all_peers` components for one mod.
-- At most 96 bytes per character of `all_peers` components across all mods in a profile.
-- At most 512 bytes per character of `authority_only` components across a profile.
+- One mod can declare at most 32 bytes of `all_peers` components.
+- All mods in a profile together can declare at most 96 bytes of `all_peers` components.
+- All mods in a profile together can declare at most 4,096 bytes of `authority_only` components.
+  Each mod can count on 512 bytes of them. When a profile needs more than 4,096 bytes, the error
+  names the mods that declare more than 512 bytes. `kjk mod check` warns about such a mod.
+
+A third limit covers changes. One mod should change at most 8,192 bytes of its `all_peers`
+components in one second, for all entities together. A component with 32 bytes on 160 characters
+can change once a second and stays below it. The game drops nothing when a mod is above the limit,
+because every player has to know the same state. It says so in these places:
+
+- The log names the mod, and it names each `all_peers` component of which one row changed in
+  every tick of a whole second.
+- The console command `mods costs` shows the most bytes that changed in one second, from half of
+  the limit on. It lists the components that change in every tick.
+- `kjk mod check` gives a character in an empty area one row of each `all_peers` component and runs
+  the mod for two seconds. It warns about a component that changes in every tick. It does not try
+  components that are only for vehicles or objects.
 
 Store **end timestamps** (`start_ms`, `end_ms`), not per-tick countdowns or
 counters, in `all_peers` components. Unchanged component bytes compress to a
@@ -394,6 +512,33 @@ characters adds only **0.03 KB/s** per client (100% single-datagram frames).
 A 32-byte component on 160 characters changing once per second adds **11.2 KB/s**,
 whereas mutating all 32 bytes every tick adds **366.8 KB/s** (7.10 fragments per
 frame) and triggers the host's per-frame component budget warning (1,024 bytes).
+
+## Mods in a game with several active areas
+
+A server and a flight in space can have several active areas at once. Code that was written for
+one area can go wrong there, so a mod with a script or a WASM module has to say that it works:
+
+```toml
+[streaming]
+multi_cell = true
+```
+
+A game with several active areas refuses a profile with a mod that does not say so, and it names
+the mod. A game with one active area takes every mod. `kjk mod check` warns about a mod with code
+that has no such line. A mod without code does not need it.
+
+Check these points before you write the line:
+
+- A function runs for one area at a time, and it sees only the characters and things of that area.
+- `kjk_system_tick` runs once in a tick for all areas together. It can read and change the
+  components of the characters in all of them.
+- The game can do a tick again. A mod therefore keeps what it knows in its tables, its stored
+  values and its components, and not in the memory of its module.
+- A character can walk into another area. Its components go with it. A component that stores a
+  place needs `places` (see "Places in component rows").
+
+A crate of a project outside kjk says the same in its description (`several_cells`, see "The parts
+of an engine" in `docs/SIM.md`).
 
 ## KOTOR II's powers and feats in a modded KOTOR
 
@@ -556,6 +701,8 @@ audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
   refuses any guest that has active client-only mods (`Refusal::ClientMods`),
   the refused guest lists its own client-only mods in the error message, and
   the host does not mount its own `[view_wasm]` mods.
+  A player who is alone in the game always has `allow_client_mods = true`, also
+  on the space stage.
 - `kjk mod check` prints whether each mod is `sim-affecting` or `client-only`
   and validates `[view_wasm]` modules (including `[view_wasm].notices`
   subscriptions), `ui/tokens.json`, and `ui/*.toml`. For TSLPatcher mods that
@@ -563,6 +710,8 @@ audio, pure-LIP `lips/*.mod` archives, UI layouts, UI token overrides, and
   `sim-affecting` if parsing or walking fails. When no game install is found,
   `kjk mod check` stays conservative on `.txi` and `.tpc` files and prints a
   warning.
+- `kjk mod audit <file>` lists every event of a recorded game, also those that
+  mods sent (`docs/modding-sdk/event-log.md`).
 - A replay of a recording needs the same sim-affecting profile digest
   (`PRF2` tag) that the recording was made with. `kjk sim replay --profile <file>`
   replays a recording with a profile and stops before tick 1 if the sim digest
@@ -604,6 +753,9 @@ files in its mod folder or packed `.kjkmod` archive:
 - **`lighting/kinds.toml`** (requires `capabilities.lighting = true`):
   overrides how glowing textures on rooms and placeables emit light, merged by
   texture and fixture.
+- **`collision/<name>.kjkcol`**: the baked shape of a large ship or a station, for
+  shots and for other ships. `kjk bake collision` writes it, and the record of the
+  vehicle names it in `collision` (`docs/VEHICLES.md`).
 - **`bakes/<module>/`** (requires `capabilities.lighting = true`): has baked
   lightmaps (`.klm`, `.png`, `.dir.png`) and the files that belong to them
   (`fill.txt`, `floor.txt`, `unlit.txt`, `indirect.txt`, `sky.txt`,
@@ -648,7 +800,12 @@ files in its mod folder or packed `.kjkmod` archive:
   `join`, `module`, `detail-bake`, `collision audit`, `try-script`,
   `try-conversation`, `sim replay` and `sim view`. Use
   `kjk mod new <id-or-dir> --template studio --game <k1|tsl>` to scaffold a Studio
-  mod, and `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
+  mod. The templates `vehicle`, `rover` and `mount` make a mod with something to
+  ride. `ship` makes a mod with a small ship whose parts can be changed and a
+  shuttle with a room inside (`docs/VEHICLES.md`). `planet` makes a mod with a planet for the galaxy
+  map (`docs/STAR-SYSTEMS.md`). Use `kjk mod schemas <mod folder>` to write a file that
+  lets a text editor show the fields of every record, and
+  `cargo xtask publish-lights <mod folder>` to copy a mod's lighting
   work into `data/lights/`.
 
 ## Client-only UI and view mods
@@ -667,7 +824,9 @@ that `kjk mod new --template ui` makes names these pictures in its README.
 A mod can override UI tokens (`ui/tokens.json`), layer or replace UI layouts
 (`ui/<layout>.toml`), bind controls to the runtime `UiDataBus` (`core.*` and
 `mod:<mod_id>:<key>`), trigger declared sim mod action inputs (`on_press`), replace
-the stock HUD (`replaces = ["ui.hud"]` with `ui/hud.toml`), and run a
+the stock HUD (`replaces = ["ui.hud"]` with `ui/hud.toml`) or the lines about the vehicle
+(`replaces = ["ui.vehicle_hud"]` with `ui/vehicle_hud.toml`, `docs/VEHICLES.md`), change single
+lines about the vehicle (`ui/vehicle_lines.toml`, `docs/VEHICLES.md`), and run a
 client-side presentation WASM module (`capabilities.view_wasm = true`,
 `[view_wasm]`). View mods subscribe to discrete sim notices by listing sim mod
 IDs in `[view_wasm].notices` and receive them numbered from 0 in that list's

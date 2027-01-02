@@ -430,6 +430,7 @@ pub fn run(discovery: &Discovery, game: &str, only: Option<&str>) -> ExitCode {
                 install_modules: Default::default(),
                 power_shapes: Default::default(),
                 saber_styles: Default::default(),
+                mod_names: Default::default(),
                 provider: None,
                 mounted_providers: Vec::new(),
             };
@@ -883,7 +884,7 @@ pub fn coverage(discovery: &Discovery, game: &str, module: &str, options: &Cover
             "aborted": report.aborted,
             "missing": report.missing,
             "instructions": report.instructions,
-            "globals": { "numbers": state.numbers, "booleans": state.booleans, "strings": state.strings },
+            "globals": { "numbers": *state.numbers, "booleans": *state.booleans, "strings": *state.strings },
             "trace": lines,
         }))
     };

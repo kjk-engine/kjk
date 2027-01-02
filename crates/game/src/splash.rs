@@ -22,8 +22,14 @@ use bevy::window::PrimaryWindow;
 use crate::lifecycle_view::OverlayCamera;
 use crate::sound::{Added, Now};
 
-const FONT_MEDIUM: &[u8] = include_bytes!("../fonts/GeistMono-Medium.ttf");
-const FONT_REGULAR: &[u8] = include_bytes!("../fonts/GeistMono-Regular.ttf");
+/// The two fonts of the screen, medium and regular. They are in a function and
+/// not in a `const`, so that the crate's metadata has no copy of them.
+fn font_files() -> [&'static [u8]; 2] {
+    [
+        include_bytes!("../fonts/GeistMono-Medium.ttf"),
+        include_bytes!("../fonts/GeistMono-Regular.ttf"),
+    ]
+}
 
 /// Exact `kjk` design system tokens.
 const GROUND_RGB: [f32; 3] = [
@@ -508,8 +514,7 @@ fn setup(
     image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
     let image = images.add(image);
 
-    let medium = fonts.add(Font::from_bytes(FONT_MEDIUM.to_vec()));
-    let regular = fonts.add(Font::from_bytes(FONT_REGULAR.to_vec()));
+    let [medium, regular] = font_files().map(|file| fonts.add(Font::from_bytes(file.to_vec())));
 
     let camera = commands
         .spawn((

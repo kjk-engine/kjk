@@ -462,6 +462,61 @@ fn press(stack: &mut Stack, assets: &mut Fake, vm: &ViewModel, tag: &str) -> Vec
     stack.step(assets, vm, &keys(&[])).intents
 }
 
+/// A guest chooses the character for a running game. The first row makes a new one, and a save
+/// brings its main character. The saves cannot be deleted here.
+pub(super) fn bring() -> Vec<Check> {
+    use crate::intent::GuestCharacter;
+    let mut assets = Fake::new();
+    assets.layouts.insert("saveload", saveload());
+    super::chargen::layouts(&mut assets);
+    let vm = ViewModel {
+        saves: saves_vm().saves,
+        ..super::chargen::chargen_vm()
+    };
+    let mut stack = opened("bring", &mut assets, &vm);
+    let rows = games(&stack, &vm);
+    let no_delete = stack.hidden("BTN_DELETE", &vm);
+    press(&mut stack, &mut assets, &vm, "BTN_SAVELOAD");
+    let making = stack.top().map(|screen| screen.0);
+    let made = super::chargen::quick(&mut stack, &mut assets, &vm);
+    let closed = stack.top().is_none();
+    let mut stack = opened("bring", &mut assets, &vm);
+    stack.click_row("LB_GAMES", 1);
+    stack.step(&mut assets, &vm, &keys(&[]));
+    let saved = press(&mut stack, &mut assets, &vm, "BTN_SAVELOAD");
+    let brings = |character| vec![Intent::Character(character)];
+    vec![check("guest_character", {
+        expect(
+            &format!("a new character, then the saves: {rows:?}"),
+            rows.first().map(String::as_str) == Some("New Character") && rows.len() > 1,
+        )
+        .and_then(|()| expect("no button deletes a save", no_delete))
+        .and_then(|()| {
+            expect(
+                &format!("the first row opens the making of a character: {making:?}"),
+                making == Some("chargen"),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!(
+                    "the screens close ({closed}) and the character goes to the game: {made:?}"
+                ),
+                closed
+                    && super::chargen::made()
+                        .is_some_and(|desc| made == brings(GuestCharacter::Made(desc))),
+            )
+        })
+        .and_then(|()| {
+            expect(
+                &format!("a save brings its character: {saved:?}"),
+                saved == brings(GuestCharacter::Saved("quick".into())),
+            )
+        })
+        .map(|()| "a new character or a save's, for the running game".into())
+    })]
+}
+
 pub(super) fn new_or_load() -> Vec<Check> {
     let mut assets = Fake::new();
     assets.layouts.insert("saveload", saveload());

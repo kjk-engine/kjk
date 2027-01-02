@@ -828,6 +828,90 @@ pub fn exec_verify(
     (ExitCode::SUCCESS, out)
 }
 
+/// The mod at `path`, mounted as the only one of a profile, and the rule book with its rules.
+fn mounted(
+    path: &Path,
+    source: &ModSource,
+    id: &str,
+) -> Result<(Arc<session::mod_hooks::ProfileMods>, Arc<rules::RuleBook>), String> {
+    let mut book = rules::RuleBook::defaults();
+    kjk_game::profile::apply_rule_files(source, path, Some(id), &mut book)?;
+    let mods = session::mod_hooks::opened(&[path.to_path_buf()], &book)?;
+    Ok((Arc::new(mods), Arc::new(book)))
+}
+
+/// The entry of the report for a moment that was played twice. `is_replay` says that the second
+/// time began in the middle of the first one. An error is the entry of a test that failed.
+fn played(
+    check: &str,
+    is_replay: bool,
+    compared: Result<session::mod_trials::Compared, String>,
+) -> Result<Value, Value> {
+    let failed = |message: String, hint: &str| {
+        json!({
+            "code": "KJK-W001",
+            "check": check,
+            "message": message,
+            "hint": hint,
+        })
+    };
+    let compared = compared.map_err(|why| {
+        let message = format!("the mod could not be played, so it was not tested: {why}");
+        failed(
+            message,
+            "Run `kjk mod check <path>`. This test plays the mod alone, so it cannot test a mod that needs other mods.",
+        )
+    })?;
+    if let Some(tick) = compared.differs_at {
+        let message = match is_replay {
+            true => format!(
+                "the game went back {} ticks and played them again, and after tick {tick} the state was not the same as the first time",
+                compared.ticks
+            ),
+            false => format!(
+                "two games with the same inputs were not equal any more after tick {tick} of {}",
+                compared.ticks
+            ),
+        };
+        return Err(failed(
+            message,
+            "Keep everything that the mod remembers in its values, tables and components. A variable outside of the functions is not a part of the game's state.",
+        ));
+    }
+    if compared.has_failed() {
+        let why = (compared.last_fault.as_deref()).unwrap_or("the game has no reason for it");
+        let message = format!(
+            "{} of {} calls of the mod's functions failed: {why}",
+            compared.faults, compared.calls
+        );
+        return Err(failed(
+            message,
+            "The game undoes what a failed call did, so two failed calls are always equal. The events of this test have no facts, so a function for events has to check that a fact is there before it uses it.",
+        ));
+    }
+    let mut done = json!({
+        "check": check,
+        "ok": true,
+        "status": "ok",
+        "calls": compared.calls,
+        "failed_calls": compared.faults,
+        "last_fault": compared.last_fault,
+    });
+    let own = match is_replay {
+        true => json!({ "rewind_ticks": compared.ticks }),
+        false => json!({
+            "ticks": compared.ticks,
+            "hash": compared.hash.to_string(),
+            "authority_hash": compared.authority_hash.to_string(),
+            "campaign_hash": compared.campaign_hash.to_string(),
+        }),
+    };
+    if let (Some(done), Value::Object(own)) = (done.as_object_mut(), own) {
+        done.extend(own);
+    }
+    Ok(done)
+}
+
 /// Automated mod verification harness (`kjk mod test`).
 pub fn exec_test(
     path: &Path,
@@ -869,7 +953,14 @@ pub fn exec_test(
     {
         match source
             .read_file(&wasm.module, record::MOST_WASM_BYTES)
-            .and_then(|bytes| session::mod_hooks::checked_module(&manifest.id, &bytes, wasm))
+            .and_then(|bytes| {
+                session::mod_hooks::checked_module(
+                    &manifest.id,
+                    &bytes,
+                    wasm,
+                    &manifest.requires_interfaces,
+                )
+            })
         {
             Ok(exports) => checks.push(json!({
                 "check": "wasm_stateless_sandbox",
@@ -891,7 +982,13 @@ pub fn exec_test(
     {
         match source
             .read_file(&view.module, record::MOST_WASM_BYTES)
-            .and_then(|bytes| session::mod_hooks::checked_view_module(&manifest.id, &bytes))
+            .and_then(|bytes| {
+                session::mod_hooks::checked_view_module(
+                    &manifest.id,
+                    &bytes,
+                    &manifest.requires_interfaces,
+                )
+            })
         {
             Ok(()) => checks.push(json!({
                 "check": "view_wasm_sandbox",
@@ -907,84 +1004,23 @@ pub fn exec_test(
         }
     }
 
-    if run_all || verify_determinism {
-        let level = sim::Level::arena();
-        let step_world = || -> Result<(sim::SnapshotHash, sim::SnapshotHash), String> {
-            let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone())
-                .map_err(|e| e.to_string())?;
-            let input = sim::TickInput::default();
-            for tick in 1..=60u64 {
-                let _ = sim::step(&mut world, tick, &input, 8, sim::StepReason::Authority);
+    let wanted = [
+        ("determinism", run_all || verify_determinism),
+        ("rollback_rewind", run_all || verify_rollback),
+    ];
+    if wanted.iter().any(|(_, is_wanted)| *is_wanted) {
+        let mounted = mounted(path, &source, &manifest.id);
+        for (check, _) in wanted.into_iter().filter(|(_, is_wanted)| *is_wanted) {
+            let is_replay = check == "rollback_rewind";
+            let compared = mounted.as_ref().map_err(String::clone);
+            let compared = compared.and_then(|(mods, rules)| match is_replay {
+                true => session::mod_trials::played_again(mods, rules),
+                false => session::mod_trials::played_twice(mods, rules),
+            });
+            match played(check, is_replay, compared) {
+                Ok(done) => checks.push(done),
+                Err(failed) => failures.push(failed),
             }
-            let snap = world.snapshot();
-            Ok((snap.hash(), snap.authority_hash()))
-        };
-        match (step_world(), step_world()) {
-            (Ok(a), Ok(b)) if a == b => checks.push(json!({
-                "check": "determinism",
-                "ok": true,
-            "status": "ok",
-                "ticks": 60,
-                "hash": a.0.to_string(),
-                "authority_hash": a.1.to_string(),
-            })),
-            (Ok(a), Ok(b)) => failures.push(json!({
-                "code": "KJK-W001",
-                "check": "determinism",
-                "message": format!("determinism divergence: run1={:?} vs run2={:?}", a, b),
-                "hint": "Remove non-deterministic state or unseeded RNG from hooks.",
-            })),
-            (Err(err), _) | (_, Err(err)) => failures.push(json!({
-                "code": "KJK-W001",
-                "check": "determinism",
-                "message": err,
-                "hint": "Inspect mod hooks and component descriptors.",
-            })),
-        }
-    }
-
-    if run_all || verify_rollback {
-        let level = sim::Level::arena();
-        let run_rollback = || -> Result<bool, String> {
-            let mut world = sim::SimWorld::new(sim::WorldConfig::one_seat(), level.clone())
-                .map_err(|e| e.to_string())?;
-            let input = sim::TickInput::default();
-            let mut snap_mid = None;
-            for tick in 1..=40u64 {
-                let snap = sim::step(&mut world, tick, &input, 8, sim::StepReason::Authority);
-                if tick == 20 {
-                    snap_mid = Some(snap);
-                }
-            }
-            let end_first = world.snapshot().authority_hash();
-            world
-                .restore_from(snap_mid.as_ref().expect("tick 20"), &level)
-                .map_err(|e| e.to_string())?;
-            for tick in 21..=40u64 {
-                let _ = sim::step(&mut world, tick, &input, 8, sim::StepReason::Authority);
-            }
-            let end_second = world.snapshot().authority_hash();
-            Ok(end_first == end_second)
-        };
-        match run_rollback() {
-            Ok(true) => checks.push(json!({
-                "check": "rollback_rewind",
-                "ok": true,
-            "status": "ok",
-                "rewind_ticks": 20,
-            })),
-            Ok(false) => failures.push(json!({
-                "code": "KJK-W001",
-                "check": "rollback_rewind",
-                "message": "authority_hash diverged after 20-tick rewind and replay",
-                "hint": "Ensure all hook state lives in Snapshot components/KV rather than WASM globals.",
-            })),
-            Err(err) => failures.push(json!({
-                "code": "KJK-W001",
-                "check": "rollback_rewind",
-                "message": err,
-                "hint": "Check restore_from state restoration.",
-            })),
         }
     }
 
@@ -1005,7 +1041,19 @@ pub fn exec_test(
         .to_string(),
         OutputFormat::Text => {
             if ok {
-                format!("PASS {} ({} checks passed)", manifest.id, checks.len())
+                let is_faulty = |check: &&Value| check["failed_calls"].as_u64() > Some(0);
+                let faulty = checks.iter().find(is_faulty).map(|check| {
+                    format!(
+                        "\n{} of {} calls for events failed. The events of this test have no facts. The last reason: {}",
+                        check["failed_calls"], check["calls"], check["last_fault"]
+                    )
+                });
+                format!(
+                    "PASS {} ({} checks passed){}",
+                    manifest.id,
+                    checks.len(),
+                    faulty.unwrap_or_else(String::new)
+                )
             } else {
                 format!(
                     "FAIL {} ({} passed, {} failed): {}",

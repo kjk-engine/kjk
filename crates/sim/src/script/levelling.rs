@@ -13,7 +13,6 @@ use script_ncs::vm::ObjectId;
 use super::state::State;
 use super::{Change, Step, View};
 use crate::combat::Sheet;
-use crate::inventory::PARTY;
 use crate::levels::{Career, Choices};
 
 /// `who`'s career: the levels it took here, else its template's classes
@@ -59,7 +58,11 @@ impl super::engine::Engine<'_> {
             let holder = super::xp::holder(self.view, self.state, who);
             let needed = classes.next(sheet.level).unwrap_or(0) - self.state.xp(holder);
             if needed > 0 {
-                self.out.reward(self.state, needed);
+                if self.state.has_several_learners() {
+                    self.state.give_xp(holder, needed);
+                } else {
+                    self.out.reward(self.view, self.state, None, needed);
+                }
                 super::xp::tell_pc_level(self.library, self.view, self.state);
             }
             return;
@@ -97,8 +100,8 @@ impl Step<'_> {
         if classes.classes.is_empty() {
             return;
         }
-        let xp = self.state.xp(PARTY);
         for (who, choices) in asked {
+            let xp = self.state.xp(self.state.learner(who));
             let who = ObjectId(who);
             let Some((sheet, career)) = self.now(who, choices.class) else {
                 continue;

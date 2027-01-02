@@ -12,9 +12,10 @@ use crate::motion::Anim;
 
 /// Why a step runs. All three run the same systems on the same state; only
 /// what the authority alone may do differs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StepReason {
     /// The host's step: its result is the truth clients receive.
+    #[default]
     Authority,
     /// A client running ahead of the host with its own inputs. Skips what
     /// only the authority runs (scripts from I16, the placeholder spawner,
@@ -27,7 +28,7 @@ pub enum StepReason {
 }
 
 /// The step's tick, elapsed time, step length, and execution reason.
-#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Clock {
     pub tick: u64,
     pub time_ms: u64,
@@ -86,6 +87,38 @@ pub struct Benched(pub Seat);
 /// Disabling component for a benched character currently out of the area.
 #[derive(Component)]
 pub struct Away;
+
+/// The own character of a player whose seat gives no commands since this time of the simulation,
+/// in milliseconds. Only a project that wants something for absent players has it.
+#[derive(Component)]
+pub struct Silent(pub u64);
+
+/// The own character of a player who is away, and what became of it. It has [`Benched`] and no
+/// [`Avatar`].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Absent {
+    pub seat: Seat,
+    /// When the player's last command came.
+    pub since_ms: u64,
+    pub is: Absence,
+}
+
+/// What became of the character of a player who is away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Absence {
+    /// Nothing yet, because the player can come back at once ([`Silent`]).
+    Waits,
+    /// It is out of the area.
+    Gone,
+    /// It sits in a craft and does nothing.
+    Asleep,
+    /// It follows its group, and its mind plays it.
+    Follows,
+}
+
+impl Absence {
+    pub const ALL: [Self; 4] = [Self::Waits, Self::Gone, Self::Asleep, Self::Follows];
+}
 
 /// Where a module object stands (metres).
 #[derive(Component)]
@@ -163,10 +196,25 @@ impl NextId {
 #[derive(Resource, Default, Clone)]
 pub struct TorsoSent(pub BTreeMap<SimId, Anim>);
 
-/// Pending squad-stim heals queued during `combat.fire` and applied in
-/// `hit.hurt`: `(target_id, hp_hundredths)`.
+/// Vitality that one character gives another one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Heal {
+    pub by: SimId,
+    pub to: SimId,
+    /// In hundredths of a point.
+    pub amount: i32,
+}
+
+/// Pending heals, such as those of a squad stim, queued during `combat.fire` and applied in
+/// `hit.hurt`.
 #[derive(Resource, Default, Clone)]
-pub struct Heals(pub Vec<(SimId, i32)>);
+pub struct Heals(pub Vec<Heal>);
+
+/// Who healed or revived whom in this tick: the helper, and the one who got help. A project can
+/// say that a helper joins a duel or a war (`HelperRule::Joins`). It is only noted while somebody
+/// here has more than a faction of the game, and the stage of the mods' events takes it.
+#[derive(Resource, Default, Clone)]
+pub struct Helped(pub Vec<(SimId, SimId)>);
 
 /// Item rows spent during combat this step: `(actor_id, spells.2da row)`.
 #[derive(Resource, Default, Clone)]

@@ -8,14 +8,18 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 use std::time::Instant;
 
 use fmt_odyssey::tlk::Tlk;
+use session::mod_plugins::Plugins;
 use vfs::fingerprint::Fingerprint;
 use vfs::profile::{CleanManifest, InstallPurity, LayerKind, ProfileMount};
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
+
+/// The owner of what the crates of the program put into an area, beside the ids of the mods.
+const OF_PROGRAM: &str = "kjk";
 
 /// One install, opened.
 pub struct Install {
@@ -45,6 +49,11 @@ pub struct Install {
     /// Client-only mod IDs active in this profile (display metadata / duel policy).
     client_only_mods: Vec<String>,
     record_db: Option<Arc<record::RecordDB>>,
+    /// The vehicles and the star systems of kjk with what the profile's mods
+    /// change and add. `reload_vehicles` replaces them.
+    content: RwLock<Content>,
+    /// What `content` was made with. `reload_vehicles` makes it again.
+    plugins: Plugins,
     /// The power shapes the profile's mods declare (`powers/*.toml`), in
     /// load order.
     power_shapes: Arc<[record::PowerShape]>,
@@ -55,9 +64,13 @@ pub struct Install {
     loaded: Option<crate::profile::LoadedProfile>,
     /// The profile's WASM mods, in load order (`mod_hooks::wasm_mods`).
     wasm_mods: Vec<crate::mod_hooks::WasmMod>,
+    /// The scripts, the events and the services of the profile's mods.
+    interop: session::mod_scripts::Interop,
     /// Merged Studio level data (`areas/`, `lighting/`, `bakes/`) built once
     /// from the profile's layers through `ModSource` (plan section 5.6).
     level_data: Arc<crate::level_data::LevelData>,
+    /// The same with the airlocks of the stations (`level_data_in_space`).
+    level_data_in_space: OnceLock<Arc<crate::level_data::LevelData>>,
     /// The profile's mods as its levels carry them, loaded by the first plan
     /// that succeeds (`mods`). A load that fails is not kept, so the next
     /// plan tries again.
@@ -66,13 +79,56 @@ pub struct Install {
     fingerprint: OnceLock<Fingerprint>,
     pre_base: Mutex<Option<Resolver>>,
     base: OnceLock<(Result<Resolver, String>, f64)>,
+    /// The game that lends this install data, for KOTOR 1.
+    lender: Option<Arc<Lender>>,
 }
 
 type Opening = Arc<Mutex<Option<Arc<Install>>>>;
 /// An opened install's key: its data folder, and with a profile the
 /// profile's digest (`Profile::digest`, its text), the stamp of what the
-/// profile's folders hold (`content_stamp`) and the store's folder.
-type OpenKey = (PathBuf, Option<([u8; 32], [u8; 32], PathBuf)>);
+/// profile's folders hold (`content_stamp`) and the store's folder. The
+/// last part is the key of the game that lends it data (`Lender::key`).
+type OpenKey = (
+    PathBuf,
+    Option<([u8; 32], [u8; 32], PathBuf)>,
+    Option<LenderKey>,
+);
+/// The lender's data folder, whether its Workshop items are read, and its
+/// profile's digest.
+type LenderKey = (PathBuf, bool, Option<[u8; 32]>);
+
+/// KOTOR 2 as it lends its Force powers and feats to KOTOR 1
+/// (`lend_kotor2_powers`): the installs that the KOTOR 1 install was opened
+/// from, and the profile that decides which mods of KOTOR 2 count
+/// ([`run_profile`]).
+struct Lender {
+    discovery: Discovery,
+    profile: Option<Arc<crate::profile::LoadedProfile>>,
+}
+
+impl Lender {
+    /// The game that lends data to `game`. Only KOTOR 1 borrows, and only
+    /// KOTOR 2 lends.
+    fn of(discovery: &Discovery, game: Game) -> Option<Lender> {
+        (game == Game::Kotor1).then(|| Lender {
+            discovery: discovery.clone(),
+            profile: run_profile(Game::Kotor2),
+        })
+    }
+
+    fn key(&self) -> Option<LenderKey> {
+        let install = self.discovery.get(Game::Kotor2)?;
+        let profile = self.profile.as_ref().map(|loaded| loaded.profile.digest());
+        Some((install.data_root.clone(), install.workshop, profile))
+    }
+
+    fn open(&self) -> Result<Arc<Install>, String> {
+        open_or_leave_out(&self.discovery, Game::Kotor2, self.profile.as_deref())
+    }
+}
+
+/// How many conflicts between the records of mods the log names one by one.
+const MOST_NAMED_CONFLICTS: usize = 20;
 
 /// Every install opened (or being opened), by its key (`OpenKey`).
 static OPENED: Mutex<BTreeMap<OpenKey, Opening>> = Mutex::new(BTreeMap::new());
@@ -220,7 +276,8 @@ pub fn check_replay_mods(
 /// A game not found says why its folder was refused, when one was.
 pub fn open(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
     let found = find_install(discovery, game)?;
-    opened(found, None, discovery.get(Game::JediAcademy))
+    let lender = Lender::of(discovery, game);
+    opened(found, None, discovery.get(Game::JediAcademy), lender)
 }
 
 /// Opens `game`'s install with a validated staging profile without mutating
@@ -277,51 +334,122 @@ pub fn open_with_profile_in_store_with_ja(
         found,
         Some((loaded.profile.digest(), mount, loaded, store)),
         ja,
+        Lender::of(discovery, game),
     )
 }
 
-/// The profiles that the games play now, at most one for each game.
-static PLAYED: Mutex<Vec<Arc<crate::profile::LoadedProfile>>> = Mutex::new(Vec::new());
-
-/// Tells the readers that no session hands a profile to which profiles the
-/// games play now ([`open_played`]). A run starts with the profile of
-/// `--profile`, or with the active profile of each game. A session then
-/// plays its own profile alone. Back on the main menu, the games play the
-/// profiles of the start again (`session_flow::play_menu_profiles`).
-pub fn play_profiles(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
-    *PLAYED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = profiles;
+/// Which profile decides the mods of each game now. [`played`] and
+/// [`run_profile`] are the only readers.
+struct Playing {
+    /// The profiles that the run started with, at most one for each game.
+    run: Vec<Arc<crate::profile::LoadedProfile>>,
+    /// The active profiles of the games that the `--profile` file is not
+    /// for. They only decide which mods of a game count while the other
+    /// game borrows from it.
+    beside: Vec<Arc<crate::profile::LoadedProfile>>,
+    /// The game of the session that runs, and the profile it plays. The game
+    /// is `None` on a stage that belongs to no game.
+    session: Option<(Option<Game>, Option<Arc<crate::profile::LoadedProfile>>)>,
 }
 
-/// The profile that `game` plays now ([`play_profiles`]).
-pub fn played(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
-    let profiles = PLAYED
+static PLAYING: Mutex<Playing> = Mutex::new(Playing {
+    run: Vec::new(),
+    beside: Vec::new(),
+    session: None,
+});
+
+fn playing() -> std::sync::MutexGuard<'static, Playing> {
+    PLAYING
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let loaded = profiles.iter().find(|loaded| loaded.profile.game == game);
-    loaded.cloned()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn profile_for(
+    profiles: &[Arc<crate::profile::LoadedProfile>],
+    game: Game,
+) -> Option<Arc<crate::profile::LoadedProfile>> {
+    (profiles.iter())
+        .find(|loaded| loaded.profile.game == game)
+        .cloned()
+}
+
+/// Sets the profiles that the games play outside a session. A run starts
+/// with the profile of `--profile`, or with the active profile of each game.
+/// Back on the main menu, the games play the profiles of the start again
+/// (`session_flow::play_menu_profiles`). This ends the session's own choice
+/// ([`play_session`]).
+pub fn play_profiles(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
+    let mut playing = playing();
+    playing.run = profiles;
+    playing.session = None;
+}
+
+/// Sets the active profiles of the games that the `--profile` file is not
+/// for ([`run_profile`]).
+pub fn keep_beside(profiles: Vec<Arc<crate::profile::LoadedProfile>>) {
+    playing().beside = profiles;
+}
+
+/// Tells the readers that no session hands a profile to that a session of
+/// `game` runs with `profile`, or without one. The other game keeps the
+/// profile that the run started with.
+pub fn play_session(game: Option<Game>, profile: Option<Arc<crate::profile::LoadedProfile>>) {
+    playing().session = Some((game, profile));
+}
+
+/// The profile that `game` plays now. It is the session's own profile when
+/// the session plays `game`, and the profile of the run otherwise.
+pub fn played(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
+    let playing = playing();
+    if let Some((of, profile)) = &playing.session {
+        let own = (profile.as_ref()).filter(|loaded| loaded.profile.game == game);
+        if own.is_some() || *of == Some(game) {
+            return own.cloned();
+        }
+    }
+    profile_for(&playing.run, game)
+}
+
+/// The profile that decides which mods of `game` count while another game
+/// borrows from it. It is the same in every session of the run. A co-op host
+/// and its guests compare what KOTOR 2 lends, so it cannot depend on what
+/// was played before.
+fn run_profile(game: Game) -> Option<Arc<crate::profile::LoadedProfile>> {
+    let playing = playing();
+    profile_for(&playing.run, game).or_else(|| profile_for(&playing.beside, game))
 }
 
 /// `game`'s install with the profile that it plays now, for the readers that
 /// no session hands a profile to: the main menu, the character creation, the
-/// music and the movies. A profile that does not open leaves the game alone,
-/// so that the main menu still opens.
+/// music, the movies, and a session of the other game. A profile that does
+/// not open leaves the game alone, so that the main menu still opens.
 pub fn open_played(discovery: &Discovery, game: Game) -> Result<Arc<Install>, String> {
-    let Some(loaded) = played(game) else {
+    open_or_leave_out(discovery, game, played(game).as_deref())
+}
+
+/// `game`'s install with `profile`, or without it when it does not open.
+fn open_or_leave_out(
+    discovery: &Discovery,
+    game: Game,
+    profile: Option<&crate::profile::LoadedProfile>,
+) -> Result<Arc<Install>, String> {
+    let Some(loaded) = profile else {
         return open(discovery, game);
     };
-    open_with_profile(discovery, game, &loaded, None).or_else(|why| {
+    open_with_profile(discovery, game, loaded, None).or_else(|why| {
         bevy::log::warn!(target: "installs", game = game.key(), %why, "the profile does not open, so its mods are left out");
         open(discovery, game)
     })
 }
 
 /// Opens the profile of each game that plays one, each on a thread of its
-/// own, so that the main menu changes between the games at once.
+/// own, so that the main menu changes between the games at once. KOTOR 1
+/// also opens again when only KOTOR 2 plays one, because that profile
+/// decides what KOTOR 2 lends (`Lender`).
 pub fn warm_played() {
     for game in [Game::Kotor1, Game::Kotor2] {
-        if played(game).is_some() {
+        let borrows = game == Game::Kotor1 && run_profile(Game::Kotor2).is_some();
+        if played(game).is_some() || borrows {
             std::thread::spawn(move || {
                 if let Ok(install) = open_played(&crate::discover(), game) {
                     let _ = install.base();
@@ -364,7 +492,7 @@ pub fn game_of_module(discovery: &Discovery, module: &str) -> Game {
 /// `None` when neither install has it, as for a module that a mod adds.
 pub fn base_game_of_module(discovery: &Discovery, module: &str) -> Option<Game> {
     let has = |game| {
-        open(discovery, game).is_ok_and(|install| {
+        open_played(discovery, game).is_ok_and(|install| {
             Resolver::modules_of_install(&install.index)
                 .iter()
                 .any(|name| name.eq_ignore_ascii_case(module))
@@ -397,7 +525,9 @@ fn opened(
         &store::Store,
     )>,
     ja: Option<&vfs::Install>,
+    lender: Option<Lender>,
 ) -> Result<Arc<Install>, String> {
+    let lender_key = lender.as_ref().and_then(Lender::key);
     let key_part = profile.as_ref().map(|(digest, mount, loaded, store)| {
         (
             *digest,
@@ -412,7 +542,7 @@ fn opened(
         // An install of the same profile whose folders held other files is
         // stale, and a later open never asks for it again.
         if let Some((digest, stamp, store)) = &key_part {
-            opened.retain(|(root, key), _| {
+            opened.retain(|(root, key, _), _| {
                 !(root == &found.data_root
                     && key
                         .as_ref()
@@ -420,7 +550,7 @@ fn opened(
             });
         }
         opened
-            .entry((found.data_root.clone(), key_part))
+            .entry((found.data_root.clone(), key_part, lender_key))
             .or_default()
             .clone()
     };
@@ -446,6 +576,7 @@ fn opened(
         power_shapes,
         saber_styles,
         wasm_mods,
+        interop,
         level_data,
         client_only_mods,
         loaded,
@@ -528,6 +659,12 @@ fn opened(
             }
             let wasm_mods =
                 crate::mod_hooks::wasm_mods_with_indices(solved_mods, &refined.sim_mod_indices)?;
+            let interop = session::mod_scripts::Interop::of(
+                solved_mods,
+                &refined.sim_mod_indices,
+                &refined.components,
+            )?;
+            let interop_digest = interop.digest(&with_modules(&wasm_mods));
             let (record_db, pre_base) = materialize_profile_records(
                 found.game,
                 &index,
@@ -563,6 +700,7 @@ fn opened(
                 || has_powers
                 || has_styles
                 || has_wasm
+                || interop_digest.is_some()
                 || has_sim_mods
                 || settings_digest.is_some()
                 || has_mod_rules
@@ -595,9 +733,28 @@ fn opened(
                     hasher.update(b"wasm_meta\n");
                     hasher.update(&crate::mod_hooks::wasm_meta_digest(&wasm_mods));
                 }
+                if let Some(digest) = interop_digest {
+                    hasher.update(b"interop\n");
+                    hasher.update(&digest);
+                }
                 if let Some(rec_digest) = rec_sim_digest {
                     hasher.update(b"record_db\n");
                     hasher.update(&rec_digest);
+                }
+                // The records of vehicles name handling models, and those are
+                // a part of this program. A profile without such records keeps
+                // the digest that it had before.
+                if record_db
+                    .as_deref()
+                    .is_some_and(record::RecordDB::has_content)
+                {
+                    hasher.update(b"vehicles\n");
+                    for plugin in engine().plugins() {
+                        for text in [plugin.id, plugin.version] {
+                            hasher.update(&(text.len() as u64).to_le_bytes());
+                            hasher.update(text.as_bytes());
+                        }
+                    }
                 }
                 if has_sim_inputs {
                     hasher.update(b"inputs\n");
@@ -636,6 +793,7 @@ fn opened(
                 shapes,
                 styles,
                 wasm_mods,
+                interop,
                 level_data,
                 client_only_mods,
                 Some(refined.without_failed_patches(&materialization.errors)),
@@ -654,6 +812,7 @@ fn opened(
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            session::mod_scripts::Interop::default(),
             Arc::new(crate::level_data::LevelData::default()),
             Vec::new(),
             None,
@@ -664,6 +823,17 @@ fn opened(
             None,
         ),
     };
+    let own = Plugins::of(engine());
+    let has_plugins = !interop.vehicles.is_empty() || !interop.space.is_empty();
+    let plugins = match loaded.as_ref().filter(|_| has_plugins) {
+        Some(loaded) => own.with(
+            (&interop.vehicles, &interop.space),
+            &wasm_mods,
+            &loaded.rules,
+        )?,
+        None => own,
+    };
+    let content = content_of(found.game, record_db.as_deref(), (&plugins, has_plugins))?;
     let mut notes: Vec<String> = [found.workshop_note(own_files.as_ref()), found.ja_mod_note()]
         .into_iter()
         .flatten()
@@ -687,19 +857,138 @@ fn opened(
         mod_txi_impact,
         client_only_mods,
         record_db,
+        content: RwLock::new(content),
+        plugins,
         power_shapes: power_shapes.into(),
         saber_styles: saber_styles.into(),
         loaded,
         wasm_mods,
+        interop,
         level_data,
+        level_data_in_space: OnceLock::new(),
         mods: OnceLock::new(),
         purity,
         fingerprint: OnceLock::new(),
         pre_base: Mutex::new(pre_base),
         base: OnceLock::new(),
+        lender: lender.map(Arc::new),
     });
     *opening = Some(install.clone());
     Ok(install)
+}
+
+/// The `sim_mod_index` of each mod that has a WASM module.
+fn with_modules(mods: &[crate::mod_hooks::WasmMod]) -> Vec<u32> {
+    mods.iter().map(|wasm| wasm.load_index).collect()
+}
+
+static ENGINE: OnceLock<sim::Engine> = OnceLock::new();
+
+/// Says what the program is built from. The program does this before it opens an
+/// install. Calls after the first have no effect.
+pub fn set_engine(engine: sim::Engine) {
+    let _ = ENGINE.set(engine);
+}
+
+/// What the program is built from. A program that does not say it has only the factions of
+/// the games, and no vehicles and no star systems of its own. The game works without them, and
+/// a mod can still bring some.
+pub(crate) fn engine() -> &'static sim::Engine {
+    ENGINE.get_or_init(|| {
+        let mut engine = sim::EngineBuilder::new();
+        // An empty engine has nothing of the same name yet.
+        let _ = faction_builtin::register(&mut engine);
+        engine.build()
+    })
+}
+
+/// The records of new content that the program itself brings.
+fn own_records(game: Game) -> Result<record::ContentRecords, String> {
+    content_catalog::records_of(engine(), game)
+}
+
+/// The checked records of new content.
+#[derive(Clone)]
+struct Content {
+    vehicles: Arc<vehicle_api::VehicleCatalog>,
+    universe: Arc<space_api::UniverseCatalog>,
+    factions: Arc<faction_api::FactionCatalog>,
+    animations: Arc<kjk_anim::AnimCatalog>,
+}
+
+fn catalogue(records: &record::ContentRecords, plugins: &Plugins) -> Result<Content, String> {
+    let says = |problems: Vec<record::RecordProblem>| record::list_problems(&problems);
+    let vehicles = content_catalog::vehicles(records, &plugins.vehicles).map_err(says)?;
+    // A new game knows no sector of a generated galaxy. The catalogue grows when a ship flies
+    // there (`charts`).
+    let kept = space_api::GeneratedGalaxies::default();
+    let universe = content_catalog::universe(records, &vehicles, &plugins.space, &kept);
+    let universe = universe.map_err(says)?;
+    let factions = faction_builtin::catalog(records).map_err(says)?;
+    let animations = record::animations(records).map_err(says)?;
+    Ok(Content {
+        vehicles: Arc::new(vehicles),
+        universe: Arc::new(universe),
+        factions: Arc::new(factions),
+        animations: Arc::new(animations),
+    })
+}
+
+/// The ports of [`Install::stage_ports`] with the records of `engine` alone, for the checks.
+#[cfg(feature = "probes")]
+pub fn stage_ports_of(engine: &sim::Engine) -> Result<server_port::Ports, String> {
+    let game = Game::Kotor1;
+    stage_ports_with(engine, game, content_catalog::records_of(engine, game)?)
+}
+
+/// The same with other `records` for `game`, such as those of a project.
+#[cfg(feature = "probes")]
+pub fn stage_ports_with(
+    engine: &sim::Engine,
+    game: Game,
+    records: record::ContentRecords,
+) -> Result<server_port::Ports, String> {
+    let plugins = Plugins::of(engine);
+    let home = crate::space_arena::Home::in_stars(&catalogue(&records, &plugins)?.universe);
+    let content = server_port::Content {
+        game,
+        records,
+        vehicles: &plugins.vehicles,
+        space: &plugins.space,
+        area: Some(home.area()),
+    };
+    server_port::Ports::new(content, Arc::new(sim::motion::AnimTable::stand_in()))
+}
+
+/// The vehicles and the star systems of the program with what the mods of
+/// `record_db` change and add. Every wrong record is named in the error, with its
+/// mod and its file. `plugins` has what the modules of the mods work out too, and it comes with
+/// whether there is anything of that kind.
+fn content_of(
+    game: Game,
+    record_db: Option<&record::RecordDB>,
+    (plugins, has_plugins): (&Plugins, bool),
+) -> Result<Content, String> {
+    static KOTOR: OnceLock<Result<Content, String>> = OnceLock::new();
+    static TSL: OnceLock<Result<Content, String>> = OnceLock::new();
+    static JA: OnceLock<Result<Content, String>> = OnceLock::new();
+    let own = match game {
+        Game::Kotor1 => &KOTOR,
+        Game::Kotor2 => &TSL,
+        Game::JediAcademy => &JA,
+    };
+    match record_db.filter(|db| db.has_content()) {
+        Some(db) => {
+            let records = db.content_over(own_records(game)?);
+            catalogue(&records.map_err(|error| error.to_string())?, plugins)
+        }
+        None if has_plugins => catalogue(&own_records(game)?, plugins),
+        None => {
+            let own_plugins = || Plugins::of(engine());
+            let made = || own_records(game).and_then(|own| catalogue(&own, &own_plugins()));
+            own.get_or_init(made).clone()
+        }
+    }
 }
 
 /// The digest of a rule book for `sim_profile_digest`: the book's edition,
@@ -1018,6 +1307,7 @@ fn materialize_profile_records(
     for solved in solved_mods {
         let source = loaded.sources.get(&solved.root)?;
         has_content |= !source.list_subdir("records", "")?.is_empty()
+            || !source.list_subdir("collision", "")?.is_empty()
             || !source.list_subdir("text", "")?.is_empty()
             || !record::mod_scripts_in(&source, game)?.is_empty();
     }
@@ -1044,12 +1334,16 @@ fn materialize_profile_records(
     if db.is_empty() {
         return Ok((None, Some(pre_rec)));
     }
-    if !db.conflicts().is_empty() {
+    let conflicts = db.conflicts();
+    for conflict in conflicts.iter().take(MOST_NAMED_CONFLICTS) {
+        bevy::log::warn!(target: "installs", game = game.key(), "{conflict}");
+    }
+    if conflicts.len() > MOST_NAMED_CONFLICTS {
         bevy::log::warn!(
             target: "installs",
             game = game.key(),
-            "record db merged with {} field override conflict(s)",
-            db.conflicts().len()
+            "{} more fields of records are changed by two mods. `kjk mod check` names all of them.",
+            conflicts.len() - MOST_NAMED_CONFLICTS
         );
     }
     Ok((Some(Arc::new(db)), Some(pre_rec)))
@@ -1062,8 +1356,9 @@ pub fn warm(discovery: &Discovery) {
     for found in &discovery.installs {
         let found = found.clone();
         let ja = discovery.get(Game::JediAcademy).cloned();
+        let lender = Lender::of(discovery, found.game);
         std::thread::spawn(move || {
-            if let Ok(install) = opened(&found, None, ja.as_ref()) {
+            if let Ok(install) = opened(&found, None, ja.as_ref(), lender) {
                 if matches!(install.game, Game::Kotor1 | Game::Kotor2) {
                     let _ = install.base();
                 }
@@ -1318,10 +1613,11 @@ fn warn_wrong_game_appearance(
 }
 
 /// KOTOR 2's Force powers and feats lent to KOTOR 1's `base`
-/// (`Resolver::lend`), from KOTOR 2's install, which kjk requires. It logs
+/// (`Resolver::lend`), from KOTOR 2's install, which kjk requires. The
+/// profile of KOTOR 2 decides which of its mods count (`Lender`). It logs
 /// which rows were added, and why a table got none.
-fn lend_kotor2_powers(base: &mut Resolver) {
-    let tsl = open(&crate::discover(), Game::Kotor2).and_then(|install| install.resolver(None));
+fn lend_kotor2_powers(base: &mut Resolver, lender: &Lender) {
+    let tsl = lender.open().and_then(|install| install.resolver(None));
     let lent = tsl.and_then(|tsl| base.lend(&tsl));
     match lent {
         Ok(lent) => {
@@ -1472,6 +1768,7 @@ impl Install {
         let has_powers = !self.power_shapes.is_empty();
         let has_styles = !self.saber_styles.is_empty();
         let has_wasm = !self.wasm_mods.is_empty();
+        let interop_digest = self.interop.digest(&with_modules(&self.wasm_mods));
         let has_inputs = self
             .loaded
             .as_ref()
@@ -1491,6 +1788,7 @@ impl Install {
             && !has_powers
             && !has_styles
             && !has_wasm
+            && interop_digest.is_none()
             && !has_inputs
             && !has_components
             && !has_rules
@@ -1537,6 +1835,10 @@ impl Install {
         if has_wasm {
             hasher.update(b"wasm_meta\n");
             hasher.update(&crate::mod_hooks::wasm_meta_digest(&self.wasm_mods));
+        }
+        if let Some(digest) = interop_digest {
+            hasher.update(b"interop\n");
+            hasher.update(&digest);
         }
         if let Some(rec_digest) = rec_digest {
             hasher.update(b"record_db\n");
@@ -1588,7 +1890,8 @@ impl Install {
                     &loaded.mirrors,
                 )?
                 .with_state_metadata(loaded.kv_specs.clone(), loaded.mod_records.clone())
-                .with_mod_settings(loaded.mod_settings.clone());
+                .with_mod_settings(loaded.mod_settings.clone())
+                .with_interop(self.interop.clone())?;
                 Some(Arc::new(mods) as Arc<dyn sim::hooks::ModHooks>)
             }
             _ => None,
@@ -1596,6 +1899,16 @@ impl Install {
         // Two threads that load at once both succeed, and both keep the
         // first one's mods.
         Ok(self.mods.get_or_init(|| loaded_mods).clone())
+    }
+
+    /// The mods of the profile that change the simulation, as `kjk-server` compares them. `None`
+    /// without such mods.
+    pub fn same_mods(&self) -> Result<Option<record::SameMods>, String> {
+        let Some(loaded) = &self.loaded else {
+            return Ok(None);
+        };
+        let (solved, indices) = (&loaded.solved_mods, &loaded.sim_mod_indices);
+        record::SameMods::of(solved, indices, &loaded.sources)
     }
 
     /// The profile's WASM mods, in load order.
@@ -1607,6 +1920,22 @@ impl Install {
     /// `ja/cuts/`) loaded for this install.
     pub fn level_data(&self) -> &Arc<crate::level_data::LevelData> {
         &self.level_data
+    }
+
+    /// The same for a world with flights. The crates of the program put more into the areas there,
+    /// such as the airlocks at the ports of the stations (`record::SpaceAreas`).
+    pub fn level_data_in_space(&self) -> &Arc<crate::level_data::LevelData> {
+        self.level_data_in_space.get_or_init(|| {
+            let areas = engine().registry::<record::SpaceAreas>();
+            let mut own = areas.into_iter().flat_map(|areas| areas.of(self.game));
+            match own.next() {
+                Some(first) => {
+                    let own = std::iter::once(first).chain(own);
+                    Arc::new(self.level_data.with_first(OF_PROGRAM, own))
+                }
+                None => Arc::clone(&self.level_data),
+            }
+        })
     }
 
     /// Lazy [`map_build::MapProvider`] serving this install's recipe maps, if
@@ -1777,16 +2106,21 @@ impl Install {
             mod_txi_impact,
             client_only_mods: self.client_only_mods.clone(),
             record_db: self.record_db.clone(),
+            content: RwLock::new(self.content()),
+            plugins: self.plugins.clone(),
             power_shapes: self.power_shapes.clone(),
             saber_styles: self.saber_styles.clone(),
             loaded: self.loaded.clone(),
             wasm_mods: self.wasm_mods.clone(),
+            interop: self.interop.clone(),
             level_data: Arc::clone(&self.level_data),
+            level_data_in_space: self.level_data_in_space.clone(),
             mods: OnceLock::new(),
             purity: self.purity.clone(),
             fingerprint: OnceLock::new(),
             pre_base: Mutex::new(pre_base),
             base: OnceLock::new(),
+            lender: self.lender.clone(),
         })
     }
 
@@ -1835,9 +2169,16 @@ impl Install {
                 }
                 base.power_shapes = self.power_shapes.clone();
                 base.saber_styles = self.saber_styles.clone();
+                base.mod_names = Arc::new(vfs::resolver::ModNames {
+                    creatures: (self.interop.campaign.creatures().into_iter())
+                        .chain(self.vehicles().ridden())
+                        .collect(),
+                    scripts: self.vehicles().scripts(),
+                    animations: self.animations(),
+                });
                 log_streams(self.game, &self.notes, base);
-                if self.game == Game::Kotor1 {
-                    lend_kotor2_powers(base);
+                if let Some(lender) = &self.lender {
+                    lend_kotor2_powers(base, lender);
                 }
             }
             (base, started.elapsed().as_secs_f64() * 1000.0)
@@ -1860,10 +2201,30 @@ impl Install {
                 {
                     res = res.with_layer(layer);
                 }
-                Ok(res)
+                Ok(self.with_animations(res))
             }
-            None => Ok(base.clone()),
+            None => Ok(self.with_animations(base.clone())),
         }
+    }
+
+    /// The files that the place `name` is drawn with. A module has its own files. Open space, the
+    /// room of a ship and a port that a mod made are no modules, so they have the files that all
+    /// modules share.
+    pub fn resolver_of_place(&self, name: &str) -> Result<Resolver, String> {
+        let is_module = self.base()?.has_module(&self.index, name);
+        self.resolver(is_module.then_some(name))
+    }
+
+    /// `resolver` with the animations as they are now (`reload_vehicles`).
+    fn with_animations(&self, mut resolver: Resolver) -> Resolver {
+        let animations = self.animations();
+        if !Arc::ptr_eq(&resolver.mod_names.animations, &animations) {
+            resolver.mod_names = Arc::new(vfs::resolver::ModNames {
+                animations,
+                ..(*resolver.mod_names).clone()
+            });
+        }
+        resolver
     }
 
     /// Purity status captured when staging this install (`Unknown` without a manifest).
@@ -1885,6 +2246,106 @@ impl Install {
     /// convert when it opened this profile.
     pub fn asset_failures(&self) -> &[AssetFailure] {
         &self.asset_failures
+    }
+
+    /// The vehicles of kjk with what the active profile's mods change and add.
+    pub fn vehicles(&self) -> Arc<vehicle_api::VehicleCatalog> {
+        self.content().vehicles
+    }
+
+    /// The star systems of kjk with what the active profile's mods change and add.
+    pub fn universe(&self) -> Arc<space_api::UniverseCatalog> {
+        self.content().universe
+    }
+
+    /// The factions of the games with what the active profile's mods change and add.
+    pub fn factions(&self) -> Arc<faction_api::FactionCatalog> {
+        self.content().factions
+    }
+
+    /// The animations that the active profile's mods add to characters.
+    pub fn animations(&self) -> Arc<kjk_anim::AnimCatalog> {
+        self.content().animations
+    }
+
+    fn content(&self) -> Content {
+        let content = self.content.read();
+        content.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// Reads the records of vehicles, their parts, star systems, factions and animations from the
+    /// files of the profile's mods again. The levels that are made from now on have the new
+    /// ones. It gives the number of vehicles, or every wrong record with its mod
+    /// and its file. In that case the old ones stay.
+    ///
+    /// The digests of the profile stay as they were when the game started. Two
+    /// players could thus have the same digest and different vehicles, so only a
+    /// game played alone may call this.
+    pub fn reload_vehicles(&self) -> Result<usize, String> {
+        let records = self.content_records()?;
+        let fresh = catalogue(&records, &self.plugins)?;
+        let count = fresh.vehicles.vehicles().count();
+        *(self.content.write()).unwrap_or_else(PoisonError::into_inner) = fresh;
+        Ok(count)
+    }
+
+    /// The vehicles of kjk and of the active profile's mods with the changes in `patch`, which is
+    /// the text of a file of records. A stage that shows something special needs it.
+    pub fn vehicles_with(&self, patch: &str) -> Result<Arc<vehicle_api::VehicleCatalog>, String> {
+        let owner = crate::space_arena::OWNER;
+        let patches = record::parse_record_toml(patch, owner)?;
+        let records = self
+            .content_records()?
+            .with(&[(owner.to_string(), patches)])?;
+        let vehicles = content_catalog::vehicles(&records, &self.plugins.vehicles);
+        (vehicles.map(Arc::new)).map_err(|problems| record::list_problems(&problems))
+    }
+
+    /// The records of vehicles, their parts and star systems, with those of the profile's mods.
+    fn content_records(&self) -> Result<record::ContentRecords, String> {
+        let own = own_records(self.game)?;
+        match &self.loaded {
+            Some(loaded) => {
+                let (mods, sources) = (&loaded.solved_mods, &loaded.sources);
+                record::content_again(mods, sources, self.record_db.as_deref(), own)
+            }
+            None => Ok(own),
+        }
+    }
+
+    /// The port `name` of a server without game files, from the records of the game and of the
+    /// profile's mods (`server_port`).
+    pub fn port(
+        &self,
+        name: &str,
+        anims: Arc<sim::motion::AnimTable>,
+    ) -> Result<sim::Level, String> {
+        let home = crate::space_arena::Home::in_stars(&self.universe());
+        let content = self.port_content(&home)?;
+        server_port::port_of(content, name, anims).map_err(|why| why.to_string())
+    }
+
+    /// The ports of the planets in the world of the space stage. Their star systems have the
+    /// stage as an area of its station.
+    pub fn stage_ports(
+        &self,
+        anims: Arc<sim::motion::AnimTable>,
+    ) -> Result<server_port::Ports, String> {
+        let home = crate::space_arena::Home::in_stars(&self.universe());
+        server_port::Ports::new(self.port_content(&home)?, anims)
+    }
+
+    fn port_content<'a>(
+        &'a self,
+        home: &'a crate::space_arena::Home,
+    ) -> Result<server_port::Content<'a>, String> {
+        Ok(server_port::Content {
+            game: self.game,
+            records: self.content_records()?,
+            vehicles: &self.plugins.vehicles,
+            space: &self.plugins.space,
+            area: Some(home.area()),
+        })
     }
 
     /// Merged Tier-1 [`record::RecordDB`] attached via the active profile, if any.

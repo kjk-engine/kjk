@@ -7,19 +7,20 @@
 //! `ComponentSection`s, each carrying its own 8-byte BLAKE3 digest over its row
 //! payload so desync reports can name the exact mod and component.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bevy_ecs::prelude::Resource;
 use sim_core::SimId;
 use sim_core::hooks::{
     CompRowRef, CompWrite, ComponentDescriptor, ComponentLifetime, ComponentRowMut, ComponentSize,
-    ComponentSync,
+    ComponentSync, EntityKind, EntityKinds,
 };
 
 use sim_core::wire::Writer;
 
 use crate::shared_sections::SharedSections;
+use crate::step::NextId;
 
 /// One component's rows in a snapshot or stashed module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -144,12 +145,24 @@ impl Clone for SectionCache {
     }
 }
 
+/// What the entities of the cell are. Only tables that do not take every kind of entity need it.
+#[derive(Clone, Debug, Default)]
+struct KnownEntities {
+    /// Sorted by id.
+    kinds: Vec<(SimId, EntityKind)>,
+    /// The number that the next new entity had when the list was made.
+    next: Option<NextId>,
+}
+
 /// Per-world ECS resource holding every registered mod component's sparse table.
 #[derive(Resource, Default, Clone, Debug)]
 pub struct ModComponentTables {
     descriptors: Vec<ComponentDescriptor>,
     /// Lifetime of each table (aligned 1:1 with `descriptors`; default `Entity`).
     lifetimes: Vec<ComponentLifetime>,
+    /// The entities that each table takes (aligned 1:1 with `descriptors`).
+    kinds: Vec<EntityKinds>,
+    known: KnownEntities,
     /// One sorted `(SimId, Vec<u8>)` table per descriptor.
     tables: Vec<Vec<(SimId, Vec<u8>)>>,
     /// Per-table generation counter incremented only when row bytes actually change.
@@ -160,6 +173,9 @@ pub struct ModComponentTables {
     authority_gen: u64,
     /// Lazily populated per-table `EncodedSection` and combined `SharedSections` cache.
     cache: SectionCache,
+    /// The rows of synced tables that changed since [`Self::take_changed`], each with its table.
+    /// A row that changed twice is in it twice. `None` until somebody asks.
+    changed: Option<Vec<(usize, SimId)>>,
 }
 
 impl ModComponentTables {
@@ -168,6 +184,8 @@ impl ModComponentTables {
         Self {
             descriptors,
             lifetimes: vec![ComponentLifetime::Entity; len],
+            kinds: vec![EntityKinds::ALL; len],
+            known: KnownEntities::default(),
             tables: vec![Vec::new(); len],
             generations: vec![0; len],
             all_peers_gen: 0,
@@ -177,6 +195,25 @@ impl ModComponentTables {
                 all_peers: None,
                 authority: None,
             })),
+            changed: None,
+        }
+    }
+
+    /// Fills `into` with the rows of synced tables that changed since the last call, each with
+    /// its table. The tables note them only after the first call, so a world in which nobody
+    /// asks keeps no list.
+    pub fn take_changed(&mut self, into: &mut Vec<(usize, SimId)>) {
+        into.clear();
+        std::mem::swap(self.changed.get_or_insert_with(Vec::new), into);
+    }
+
+    fn note(&mut self, table_idx: usize, entity: SimId) {
+        let Some(changed) = &mut self.changed else {
+            return;
+        };
+        let of = self.descriptors.get(table_idx);
+        if of.is_some_and(|of| of.sync == ComponentSync::AllPeers) {
+            changed.push((table_idx, entity));
         }
     }
 
@@ -196,6 +233,81 @@ impl ModComponentTables {
                     .unwrap_or(ComponentLifetime::Entity)
             })
             .collect();
+    }
+
+    /// Says which entities each table takes, from `(mod_index, local_index) -> kinds`.
+    pub fn set_kinds(&mut self, map: &BTreeMap<(u32, u16), EntityKinds>) {
+        let kinds_of = |table: &ComponentDescriptor| {
+            let kinds = map.get(&(table.mod_index, table.local_index));
+            kinds.copied().unwrap_or(EntityKinds::ALL)
+        };
+        self.kinds = self.descriptors.iter().map(kinds_of).collect();
+        self.known = KnownEntities::default();
+    }
+
+    /// Whether a table takes only some kinds of entities.
+    pub fn asks_for_kinds(&self) -> bool {
+        self.kinds.iter().any(|kinds| !kinds.is_all())
+    }
+
+    /// Whether entities were made since [`Self::learn_kinds`], so that it has to be called again.
+    pub fn knows_all_before(&self, next: NextId) -> bool {
+        self.known.next == Some(next)
+    }
+
+    /// Takes the kinds of all entities of the cell, sorted by id. `next` is the number that the
+    /// next new entity gets.
+    pub fn learn_kinds(&mut self, next: NextId, kinds: Vec<(SimId, EntityKind)>) {
+        self.known = KnownEntities {
+            kinds,
+            next: Some(next),
+        };
+    }
+
+    fn kind_of(&self, entity: SimId) -> Option<EntityKind> {
+        let known = &self.known.kinds;
+        let at = known.binary_search_by_key(&entity, |(id, _)| *id).ok()?;
+        Some(known[at].1)
+    }
+
+    /// Whether `entity` can have a row in table `table_idx`. An entity that was made in this step
+    /// is not known yet. It can have one until the step ends.
+    pub fn takes(&self, table_idx: usize, entity: SimId) -> bool {
+        let Some(kinds) = self.kinds.get(table_idx) else {
+            return false;
+        };
+        kinds.is_all() || self.kind_of(entity).is_none_or(|kind| kinds.has(kind))
+    }
+
+    /// Whether a table that takes only some kinds of entities has a row of an unknown entity.
+    /// Rows that last the whole game can belong to somebody in another cell, so they do not count.
+    pub fn has_unknown_rows(&self) -> bool {
+        let mut tables = self.kinds.iter().zip(&self.lifetimes).zip(&self.tables);
+        tables.any(|((kinds, lifetime), rows)| {
+            !kinds.is_all()
+                && *lifetime != ComponentLifetime::Game
+                && rows.iter().any(|(id, _)| self.kind_of(*id).is_none())
+        })
+    }
+
+    /// Removes the rows of entities that their tables do not take. It gives the table, the
+    /// entity and its kind for each of them.
+    pub fn drop_misplaced(&mut self) -> Vec<(usize, SimId, EntityKind)> {
+        let mut dropped = Vec::new();
+        for (table, kinds) in self.kinds.iter().enumerate() {
+            if kinds.is_all() {
+                continue;
+            }
+            let rows = self.tables[table].iter();
+            dropped.extend(rows.filter_map(|(id, _)| {
+                let kind = self.kind_of(*id).filter(|kind| !kinds.has(*kind))?;
+                Some((table, *id, kind))
+            }));
+        }
+        for (table, entity, _) in &dropped {
+            self.remove(*table, *entity);
+        }
+        dropped
     }
 
     /// Lifetime of `table_idx` (`Entity` if out of bounds).
@@ -221,6 +333,17 @@ impl ModComponentTables {
             if self.lifetime(idx) == ComponentLifetime::Area && !self.tables[idx].is_empty() {
                 self.tables[idx].clear();
                 self.bump_gen(idx);
+            }
+        }
+    }
+
+    /// Drops the rows of `who` that [`Self::drop_area_rows`] would drop.
+    pub fn drop_area_rows_of(&mut self, who: &BTreeSet<SimId>) {
+        for idx in 0..self.tables.len() {
+            if self.lifetime(idx) == ComponentLifetime::Area {
+                for entity in who {
+                    self.remove(idx, *entity);
+                }
             }
         }
     }
@@ -350,7 +473,9 @@ impl ModComponentTables {
             }
         }
         self.descriptors = descriptors;
+        self.changed = None;
         self.lifetimes = vec![ComponentLifetime::Entity; len];
+        self.kinds = vec![EntityKinds::ALL; len];
         self.tables = new_tables;
         self.generations = new_gens;
         self.all_peers_gen = self.all_peers_gen.wrapping_add(1);
@@ -407,7 +532,7 @@ impl ModComponentTables {
         let Some(desc) = self.descriptors.get(table_idx) else {
             return;
         };
-        if !desc.size.matches_len(bytes.len()) {
+        if !desc.size.matches_len(bytes.len()) || !self.takes(table_idx, entity) {
             return;
         }
         let table = &mut self.tables[table_idx];
@@ -421,6 +546,7 @@ impl ModComponentTables {
             Err(pos) => table.insert(pos, (entity, bytes)),
         }
         self.bump_gen(table_idx);
+        self.note(table_idx, entity);
     }
 
     /// Overwrites an existing row in place (reusing its `Vec<u8>` buffer) or
@@ -430,7 +556,7 @@ impl ModComponentTables {
         let Some(desc) = self.descriptors.get(table_idx) else {
             return;
         };
-        if !desc.size.matches_len(bytes.len()) {
+        if !desc.size.matches_len(bytes.len()) || !self.takes(table_idx, entity) {
             return;
         }
         let table = &mut self.tables[table_idx];
@@ -446,6 +572,7 @@ impl ModComponentTables {
             Err(pos) => table.insert(pos, (entity, bytes.to_vec())),
         }
         self.bump_gen(table_idx);
+        self.note(table_idx, entity);
     }
 
     #[inline]
@@ -543,6 +670,8 @@ impl ModComponentTables {
     /// Merges sections into the matching tables (used when restoring a stashed
     /// module or pulling a companion out of stash).
     pub fn insert_sections(&mut self, sections: &[ComponentSection], sync: ComponentSync) {
+        // No mod changed these rows.
+        let changed = self.changed.take();
         for section in sections {
             let Some(idx) =
                 self.find_by_key(&section.mod_id, &section.component_id, section.size, sync)
@@ -553,6 +682,7 @@ impl ModComponentTables {
                 self.set_slice(idx, *id, bytes);
             }
         }
+        self.changed = changed;
     }
 
     /// Replaces every table from a snapshot's sections. Clears all existing rows
@@ -568,6 +698,7 @@ impl ModComponentTables {
                 self.bump_gen(idx);
             }
         }
+        self.known = KnownEntities::default();
         self.insert_sections(mod_components, ComponentSync::AllPeers);
         self.insert_sections(authority_components, ComponentSync::AuthorityOnly);
         self.all_peers_gen = self.all_peers_gen.wrapping_add(1);
@@ -973,6 +1104,8 @@ impl ModComponentTables {
         let size = desc.size;
         let mod_id = desc.mod_id.clone();
         let component_id = desc.component_id.clone();
+        let is_synced = desc.sync == ComponentSync::AllPeers;
+        let mut noted = self.changed.as_mut().filter(|_| is_synced);
         let table = &mut self.tables[table_idx];
         let mut changed = false;
         let mut write_idx = 0usize;
@@ -993,6 +1126,9 @@ impl ModComponentTables {
                     changed = true;
                     table[i].1.clear();
                     table[i].1.extend_from_slice(&row.bytes);
+                    if let Some(noted) = &mut noted {
+                        noted.push((table_idx, table[i].0));
+                    }
                 }
                 if write_idx != i {
                     table.swap(write_idx, i);

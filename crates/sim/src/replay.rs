@@ -484,6 +484,43 @@ impl Recording {
         check_data: bool,
         rules: &std::sync::Arc<rules::RuleBook>,
     ) -> Result<Snapshot, Divergence> {
+        self.play_all(level, levels, watch, keep, None, check_data, rules)
+    }
+
+    /// As `play_checked`, and calls `hear` after every tick and after every module install. The
+    /// world keeps its events for it (`SimWorld::take_mod_events`).
+    pub(crate) fn play_hearing(
+        &self,
+        level: &Level,
+        levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
+        rules: &std::sync::Arc<rules::RuleBook>,
+        hear: &mut dyn FnMut(&mut SimWorld),
+    ) -> Result<Snapshot, Divergence> {
+        self.play_all(
+            level,
+            levels,
+            &mut |_| {},
+            &mut |_, _| Ok(()),
+            Some(hear),
+            true,
+            rules,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each caller above leaves some of them out"
+    )]
+    fn play_all(
+        &self,
+        level: &Level,
+        levels: &mut dyn FnMut(&Announcement) -> Result<Level, String>,
+        watch: &mut dyn FnMut(&Snapshot),
+        keep: &mut dyn FnMut(CheckpointPoint, &Snapshot) -> Result<(), String>,
+        mut hear: Option<&mut dyn FnMut(&mut SimWorld)>,
+        check_data: bool,
+        rules: &std::sync::Arc<rules::RuleBook>,
+    ) -> Result<Snapshot, Divergence> {
         let failed = |tick: u64, reason: String| Divergence {
             tick,
             recorded: SnapshotHash([0; 32]),
@@ -503,6 +540,7 @@ impl Recording {
         let mut world = SimWorld::from_snapshot_with_rules(&self.start, level, rules.clone())
             .map_err(|error| failed(self.start.tick, error.to_string()))?;
         world.set_script_state(self.script.clone());
+        world.keep_mod_events(hear.is_some());
         let mut checkpoints = self.checkpoints.iter().peekable();
         let mut installs = self.installs.iter().enumerate().peekable();
         let mut last = self.start.clone();
@@ -520,6 +558,9 @@ impl Recording {
                     StepReason::Replay,
                 );
                 watch(&last);
+                if let Some(hear) = &mut hear {
+                    hear(&mut world);
+                }
                 if let Some((_, recorded)) = checkpoints.next_if(|(at, _)| *at == number) {
                     let replayed = last.hash();
                     if replayed != *recorded {

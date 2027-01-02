@@ -18,8 +18,12 @@ use net::session::cells_msg::{
 use net::session::msg::{CommandRun, Message};
 use net::session::server::SEAT_BUFFER;
 use net::wire::frame;
-use sim::action::Action;
-use sim::{CellId, Command, SimId, SimRng};
+use sim::action::{Action, HostOrder};
+use sim::brought::Brought;
+use sim::inventory::{Item, ItemFacts};
+use sim::probe::character::character;
+use sim::wire::DecodeError;
+use sim::{CellId, Command, SimId, SimRng, WorldConfig};
 
 /// It lies in one of so many turns of the session, which are 2 ms apart.
 const LIES_EVERY: u32 = 4;
@@ -27,8 +31,16 @@ const LIES_EVERY: u32 = 4;
 const LATEST_US: u32 = 10_000_000;
 /// How many of its last packets, and of its last messages, it remembers.
 const KEPT: usize = 64;
-/// The first byte of every action (`Action::to_bytes`) is under this.
-const KINDS: u32 = 100;
+/// The first byte of every action (`Action::to_bytes`) is under this. Some of the numbers under it
+/// are no action.
+const KINDS: u32 = 122;
+/// An action that it makes up has at most so many bytes. The long ones ([`long_actions`]) have
+/// more.
+const LONGEST: usize = 1_024;
+/// How many items the character has that it brings along, and how many bytes the row has that it
+/// writes for a mod.
+const ITEMS: usize = 40;
+const ROW_BYTES: usize = 3_000;
 
 /// What the liar may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -53,6 +65,10 @@ pub struct Liar {
     pub did: BTreeMap<&'static str, u32>,
     /// The first byte of each action that it sent, which says what it is.
     pub actions: BTreeSet<u8>,
+    /// How many bytes the longest of them had.
+    pub longest: usize,
+    /// What `long_actions` makes, as bytes.
+    long: Vec<Vec<u8>>,
 }
 
 /// What it has to do with in one turn.
@@ -102,6 +118,8 @@ impl Liar {
             late_messages: Vec::new(),
             did: BTreeMap::new(),
             actions: BTreeSet::new(),
+            longest: 0,
+            long: long_actions().iter().map(Action::to_bytes).collect(),
         }
     }
 
@@ -164,7 +182,9 @@ impl Liar {
 
     fn send_action(&mut self, turn: &mut Turn<'_>, message: &Message<'_>) {
         if let Message::Action(action) | Message::CellAction(CellAction { action, .. }) = message {
-            self.actions.extend(action.to_bytes().first());
+            let bytes = action.to_bytes();
+            self.actions.extend(bytes.first());
+            self.longest = self.longest.max(bytes.len());
         }
         self.send(turn, message);
     }
@@ -380,18 +400,44 @@ impl Liar {
     /// things are.
     fn any_action(&mut self) -> Action {
         loop {
-            let mut bytes = vec![self.rng.below(KINDS) as u8];
-            while bytes.len() < 64 {
-                if let Ok(action) = Action::from_bytes(&bytes) {
-                    return action;
-                }
-                bytes.push(match self.rng.below(8) {
-                    0 => self.rng.next_u32() as u8,
-                    1..=3 => self.rng.below(24) as u8,
-                    _ => 0,
-                });
+            let action = match self.rng.below(16) {
+                0 => self.long_action(),
+                _ => self.short_action(),
+            };
+            if let Some(action) = action {
+                return action;
             }
         }
+    }
+
+    /// An action whose bytes it makes up. None: no program writes such bytes.
+    fn short_action(&mut self) -> Option<Action> {
+        let mut bytes = vec![self.rng.below(KINDS) as u8];
+        loop {
+            match Action::from_bytes(&bytes) {
+                Ok(action) => return Some(action),
+                Err(DecodeError::Truncated { needed, .. }) if needed <= LONGEST => {
+                    while bytes.len() < needed {
+                        bytes.push(match self.rng.below(8) {
+                            0 => self.rng.next_u32() as u8,
+                            1..=3 => self.rng.below(24) as u8,
+                            _ => 0,
+                        });
+                    }
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
+    /// One of the long actions with up to 4 other bytes. None: nobody can read it any more.
+    fn long_action(&mut self) -> Option<Action> {
+        let mut bytes = any_of(&mut self.rng, self.long.iter())?.clone();
+        for _ in 0..self.rng.below(5) {
+            let at = self.rng.below(bytes.len() as u32) as usize;
+            bytes[at] = self.rng.next_u32() as u8;
+        }
+        Action::from_bytes(&bytes).ok()
     }
 
     fn any_command(&mut self) -> Command {
@@ -408,8 +454,71 @@ impl Liar {
             aim: [number() as i8, number() as i8, number() as i8],
             holds: number() as u16,
             extra: number().into(),
+            vehicle_axes: sim::VehicleAxes(number()),
         }
     }
+}
+
+/// Actions that random bytes almost never are: a character that a guest brings along, and what
+/// only the program of a server may order.
+fn long_actions() -> Vec<Action> {
+    let made = character("Mira");
+    let names: Vec<String> = (0..ITEMS).map(|nth| format!("item_{nth:02}")).collect();
+    let item = |template: &String| Item {
+        template: template.clone(),
+        holder: 0,
+        slot: None,
+        stack: 1,
+        charges: 0,
+        droppable: true,
+        plot: false,
+        identified: true,
+        infinite: false,
+        non_equippable: false,
+        upgrades: 0,
+        fitted: Vec::new(),
+    };
+    let known = |template: &String| (template.clone(), ItemFacts::plain(template));
+    let brought = Brought {
+        persona: made.persona.clone(),
+        sheet: WorldConfig::one_seat().sheet,
+        career: vec![(0, 3)],
+        unspent: 2,
+        xp: 3_500,
+        credits: i32::MAX,
+        items: names.iter().map(item).collect(),
+        known: names.iter().map(known).collect(),
+    };
+    let row = HostOrder::Component {
+        of: SimId(1),
+        mod_id: "a.mod".into(),
+        component: "row".into(),
+        bytes: Some(vec![7; ROW_BYTES]),
+    };
+    let craft = HostOrder::Craft {
+        key: 1,
+        state: vec![0; ROW_BYTES],
+    };
+    vec![
+        Action::BringCharacter(Box::new(brought)),
+        Action::MakeCharacter(Box::new(made)),
+        Action::Host(Box::new(row)),
+        Action::Host(Box::new(craft)),
+    ]
+}
+
+/// The first bytes of the actions that a hostile client has to send in every experiment, because
+/// they came after the others: a character that a guest brings along, an order of the server's
+/// program, an answer about a trade between two players, and giving up when beaten.
+pub fn late_kinds() -> BTreeSet<u8> {
+    let answer = Action::AnswerAgreement {
+        accept: true,
+        number: None,
+    };
+    let kinds = long_actions().into_iter().chain([answer, Action::GiveUp]);
+    kinds
+        .filter_map(|action| action.to_bytes().first().copied())
+        .collect()
 }
 
 /// Whether a client may ask for `action` in a cell that it has. Otherwise it is

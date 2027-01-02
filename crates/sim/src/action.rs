@@ -23,6 +23,9 @@
 
 use crate::combat::sheet::SheetSimExt as _;
 use crate::wire::{DecodeError, Reader, Writer};
+use sim_core::screens::MOST_SCREEN_NAME_BYTES;
+pub use sim_world::craft::HelmSide;
+pub use sim_world::travel::Goal;
 
 /// A module object (a container) by its index in `ModuleData::objects`.
 pub type ObjectIndex = u32;
@@ -163,6 +166,10 @@ pub enum Action {
     /// showed (`ShowGalaxyMap`): its travel script runs
     /// (`k_sup_galaxymap`), which asks `GetSelectedPlanet`.
     Travel(u8),
+    /// Travel to a site of the star systems of mods, by the number of its
+    /// record, from the galaxy map a script showed. The site's area is loaded,
+    /// or its script runs (`space_api::records::MapEntryRecord`).
+    TravelTo(sim_core::InternId),
     /// Use an object (KOTOR's click on it) with `verb`, from within the
     /// verb's reach and in sight (`world::uses`).
     Use { object: ObjectIndex, verb: Verb },
@@ -385,6 +392,478 @@ pub enum Action {
     /// the seat can only go into cells that are ready. Only the host orders it,
     /// and it refuses this action from every client.
     CellReady { cell: crate::CellId, ready: bool },
+    /// The seat's character sits down in a vehicle (by its number in the
+    /// world). `seat` is the place of the vehicle's seat in its record. In a
+    /// vehicle already, the character changes to that seat. The use key leaves
+    /// the vehicle (`buttons::USE`).
+    EnterSeat {
+        vehicle: crate::snapshot::SimId,
+        seat: u8,
+    },
+    /// A guest says who its own character is, as its player chose it in
+    /// character creation (`world::scripts::own_character`). It counts once.
+    MakeCharacter(Box<crate::creation::Creation>),
+    /// A guest brings its character from a save of its own (`crate::brought`). It counts once,
+    /// and only where the project allows it.
+    BringCharacter(Box<crate::brought::Brought>),
+    /// What the AI pilots do who fly in the squad of the player's ship.
+    OrderWing(WingOrder),
+    /// What the player's ship does by itself, without anybody who steers it.
+    OrderHelm(HelmOrder),
+    /// What the player wants of one ship of the squad, of a companion, of the workshop that
+    /// the vehicle is at, or of the missiles of the own seat. The screen for the vehicle and the
+    /// keys of a seat send it.
+    OrderCraft(CraftOrder),
+    /// Where the player's ship travels. Only a universe whose cells of open space live
+    /// can carry it out.
+    OrderTravel(TravelOrder),
+    /// The answer of the project's approver to a trade that waits
+    /// (`sim_core::campaign::TradeApprover`). Only the host sends it.
+    AnswerTrade {
+        /// The number that the trade has while it waits.
+        number: u64,
+        /// Why the trade does not happen. Without a reason it happens.
+        refusal: Option<String>,
+    },
+    /// The player rests or waits, and the campaign's clock goes forward by this many seconds.
+    /// The host has to ask for it, and when players are in several areas, somebody in each of them
+    /// too (`ClockRule`).
+    SkipTime { seconds: u32 },
+    /// What the player does on a screen of a mod.
+    UseScreen(Box<ScreenUse>),
+    /// The player accepts or refuses a duel or a war that waits for its answer
+    /// (`module::Allegiances::asked`).
+    AnswerAgreement {
+        /// The number of the question. Without one the oldest question for the player counts.
+        number: Option<u64>,
+        accept: bool,
+    },
+    /// The player gives up every duel and every war of its character.
+    GiveUp,
+    /// The program that steps the world changes something in it (`world::host_orders`). It belongs
+    /// to no player, whatever its seat is, and the network takes none from a player.
+    Host(Box<HostOrder>),
+}
+
+/// What the program that steps the world can change in it (`Action::Host`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostOrder {
+    /// A craft comes into the cell in the state in which another program had it, with its damage,
+    /// its fitted parts and its cargo ([`Self::craft`]). `Action::in_cell` names the cell. It gets
+    /// a new number, and the event `vehicle.created` tells the number together with `key`.
+    Craft {
+        /// The program's own number for it.
+        key: u32,
+        state: Vec<u8>,
+    },
+    /// The row that `of` has in a component of a mod. Without bytes the row goes away.
+    Component {
+        of: crate::snapshot::SimId,
+        mod_id: String,
+        component: String,
+        bytes: Option<Vec<u8>>,
+    },
+    /// A character sits down in a seat of a craft in the same cell. [`sim_core::InternId::NONE`]
+    /// is the first free one.
+    Seat {
+        who: crate::snapshot::SimId,
+        craft: crate::snapshot::SimId,
+        seat: sim_core::InternId,
+    },
+    /// The cell of open space that `craft` is in runs on without players, and a stored one comes
+    /// back for it. The order counts until another one with `keeps` off.
+    KeepActive {
+        craft: crate::snapshot::SimId,
+        keeps: bool,
+    },
+}
+
+impl HostOrder {
+    /// A craft with the state `state`, for example out of a snapshot of another world.
+    pub fn craft(key: u32, state: &sim_world::craft::CraftState) -> Self {
+        let mut out = Writer::default();
+        let list = [(crate::snapshot::SimId(0), state.clone())];
+        sim_world::craft::CraftState::encode_list(&list, &mut out);
+        Self::Craft { key, state: out.0 }
+    }
+
+    /// The entity whose cell carries out the order.
+    pub fn about(&self) -> Option<crate::snapshot::SimId> {
+        match self {
+            // The universe does the second one, and not a cell.
+            Self::Craft { .. } | Self::KeepActive { .. } => None,
+            Self::Component { of, .. } => Some(*of),
+            Self::Seat { craft, .. } => Some(*craft),
+        }
+    }
+
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Craft { key, state } => {
+                out.u8(0);
+                out.u32(*key);
+                out.section(state);
+            }
+            Self::Component {
+                of,
+                mod_id,
+                component,
+                bytes,
+            } => {
+                out.u8(1);
+                out.u32(of.0);
+                out.string(mod_id);
+                out.string(component);
+                out.u8(u8::from(bytes.is_some()));
+                if let Some(bytes) = bytes {
+                    out.section(bytes);
+                }
+            }
+            Self::Seat { who, craft, seat } => {
+                out.u8(2);
+                out.u32(who.0);
+                out.u32(craft.0);
+                seat.encode(out);
+            }
+            Self::KeepActive { craft, keeps } => {
+                out.u8(3);
+                out.u32(craft.0);
+                out.u8(u8::from(*keeps));
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        use crate::snapshot::SimId;
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::Craft {
+                key: input.u32()?,
+                state: input.section()?.to_vec(),
+            },
+            1 => Self::Component {
+                of: SimId(input.u32()?),
+                mod_id: input.string()?,
+                component: input.string()?,
+                bytes: match input.u8()? {
+                    0 => None,
+                    _ => Some(input.section()?.to_vec()),
+                },
+            },
+            2 => Self::Seat {
+                who: SimId(input.u32()?),
+                craft: SimId(input.u32()?),
+                seat: sim_core::InternId::decode(input)?,
+            },
+            3 => Self::KeepActive {
+                craft: SimId(input.u32()?),
+                keeps: input.u8()? != 0,
+            },
+            _ => return Err(input.invalid("order of the host", at)),
+        })
+    }
+}
+
+/// What a player does on a screen of a mod (`Action::UseScreen`). The mod hears of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenUse {
+    /// A screen opened without the host, such as with a key. The name has the mod in front, such
+    /// as `my-mod:market_terminal`.
+    Opened { screen: String },
+    /// The screen that the player had open is closed.
+    Closed,
+    /// The screen shows these rows of a table and does not have them yet.
+    Ask {
+        table: String,
+        first: u32,
+        rows: u16,
+    },
+    /// The player used a button or chose a row.
+    Press {
+        control: String,
+        /// The row of the table `table` that the player chose. It has the key that the mod gave
+        /// it. A screen without a chosen row has none.
+        row: Option<TableRow>,
+        /// The number on the screen, such as how many of something to buy.
+        number: i32,
+    },
+}
+
+/// A row of a table on a screen of a mod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRow {
+    pub table: String,
+    pub key: i64,
+}
+
+impl ScreenUse {
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Opened { screen } => {
+                out.u8(0);
+                out.string(screen);
+            }
+            Self::Closed => out.u8(1),
+            Self::Ask { table, first, rows } => {
+                out.u8(2);
+                out.string(table);
+                out.u32(*first);
+                out.u16(*rows);
+            }
+            Self::Press {
+                control,
+                row,
+                number,
+            } => {
+                out.u8(3);
+                out.string(control);
+                out.u8(u8::from(row.is_some()));
+                if let Some(TableRow { table, key }) = row {
+                    out.string(table);
+                    out.u64(*key as u64);
+                }
+                out.u32(*number as u32);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let name = |input: &mut Reader| {
+            let at = input.at();
+            let name = input.string()?;
+            match name.len() <= MOST_SCREEN_NAME_BYTES {
+                true => Ok(name),
+                false => Err(input.invalid("name on a screen", at)),
+            }
+        };
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::Opened {
+                screen: name(input)?,
+            },
+            1 => Self::Closed,
+            2 => Self::Ask {
+                table: name(input)?,
+                first: input.u32()?,
+                rows: input.u16()?,
+            },
+            3 => Self::Press {
+                control: name(input)?,
+                row: match input.u8()? {
+                    0 => None,
+                    _ => Some(TableRow {
+                        table: name(input)?,
+                        key: input.u64()? as i64,
+                    }),
+                },
+                number: input.u32()? as i32,
+            },
+            _ => return Err(input.invalid("use of a screen", at)),
+        })
+    }
+}
+
+/// Where a ship travels (`Action::OrderTravel`). A player in a seat with the channel `helm`
+/// or `flight` can say it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TravelOrder {
+    /// The ship stops charging, or it returns from a fast flight to its usual speed. A jump
+    /// that has begun goes on.
+    Stop,
+    /// The ship goes there.
+    Go(Goal),
+}
+
+impl TravelOrder {
+    fn encode(self, out: &mut Writer) {
+        out.u8(u8::from(self != Self::Stop));
+        if let Self::Go(goal) = self {
+            goal.encode(out);
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        match input.u8()? {
+            0 => Ok(Self::Stop),
+            1 => Ok(Self::Go(Goal::decode(input)?)),
+            _ => Err(input.invalid("order to travel", at)),
+        }
+    }
+}
+
+/// An order for the helm of a ship (`Action::OrderHelm`). A player in a seat with the
+/// channel `helm` or `flight` can give it. It ends when somebody steers by hand.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HelmOrder {
+    /// The order that the ship has now ends.
+    End,
+    /// The ship turns to where the player looks, and flies on with this share of its
+    /// top speed. 255 is all of it.
+    Course { speed: u8 },
+    /// The ship stays `far_m` metres away from a craft, and `side` points there. With 0
+    /// it stays as far away as it is now.
+    Keep {
+        /// Without a number it is the target of the player's missiles. When they have
+        /// none it is the craft that is closest to where the ship points.
+        to: Option<crate::snapshot::SimId>,
+        side: HelmSide,
+        far_m: u16,
+        speed: u8,
+    },
+}
+
+impl HelmOrder {
+    fn encode(self, out: &mut Writer) {
+        match self {
+            Self::End => out.u8(0),
+            Self::Course { speed } => {
+                out.u8(1);
+                out.u8(speed);
+            }
+            Self::Keep {
+                to,
+                side,
+                far_m,
+                speed,
+            } => {
+                out.u8(2 + u8::from(to.is_some()));
+                if let Some(to) = to {
+                    out.u32(to.0);
+                }
+                side.encode(out);
+                out.u16(far_m);
+                out.u8(speed);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::End,
+            1 => Self::Course { speed: input.u8()? },
+            code @ (2 | 3) => Self::Keep {
+                to: (code == 3)
+                    .then(|| input.u32().map(crate::snapshot::SimId))
+                    .transpose()?,
+                side: HelmSide::decode(input)?,
+                far_m: input.u16()?,
+                speed: input.u8()?,
+            },
+            _ => return Err(input.invalid("order for a helm", at)),
+        })
+    }
+}
+
+/// An order that a player gives to the AI pilots in the own squad
+/// (`Action::OrderWing`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WingOrder {
+    /// They attack the enemies that they find.
+    Free = 0,
+    /// They stay in the formation and attack nobody.
+    Follow = 1,
+    /// They attack the target of the player's missiles. Without one they attack the
+    /// enemy that is closest to where the player's ship points.
+    Attack = 2,
+    /// They stay where they are and attack nobody.
+    Hold = 3,
+}
+
+impl WingOrder {
+    pub const ALL: [Self; 4] = [Self::Free, Self::Follow, Self::Attack, Self::Hold];
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        let at = input.at();
+        let code = usize::from(input.u8()?);
+        let order = Self::ALL.get(code);
+        order
+            .copied()
+            .ok_or_else(|| input.invalid("order for a squad", at))
+    }
+}
+
+/// An order from the screen for the vehicle that the player's character sits in
+/// (`Action::OrderCraft`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CraftOrder {
+    /// One ship of the player's squad gets an order of its own.
+    Ship {
+        ship: crate::snapshot::SimId,
+        order: WingOrder,
+    },
+    /// A companion takes this seat of the player's vehicle, and walks there first when it is
+    /// necessary. Without a seat the companion gets out of the vehicle that it sits in.
+    Crew {
+        who: crate::snapshot::SimId,
+        seat: Option<sim_core::InternId>,
+    },
+    /// The workshop puts this part into this hardpoint of the player's vehicle. Without a part it
+    /// takes out the one that is there.
+    Part {
+        hardpoint: sim_core::InternId,
+        part: Option<sim_core::InternId>,
+    },
+    /// The player's seat aims at the part in this hardpoint of its target, and its missiles fly
+    /// there. Without a hardpoint it aims at the whole craft.
+    Aim {
+        hardpoint: Option<sim_core::InternId>,
+    },
+}
+
+impl CraftOrder {
+    fn encode(self, out: &mut Writer) {
+        let maybe = |out: &mut Writer, id: Option<sim_core::InternId>| {
+            id.unwrap_or(sim_core::InternId::NONE).encode(out);
+        };
+        match self {
+            CraftOrder::Ship { ship, order } => {
+                out.u8(0);
+                out.u32(ship.0);
+                out.u8(order as u8);
+            }
+            CraftOrder::Crew { who, seat } => {
+                out.u8(1);
+                out.u32(who.0);
+                maybe(out, seat);
+            }
+            CraftOrder::Part { hardpoint, part } => {
+                out.u8(2);
+                hardpoint.encode(out);
+                maybe(out, part);
+            }
+            CraftOrder::Aim { hardpoint } => {
+                out.u8(3);
+                maybe(out, hardpoint);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
+        use crate::snapshot::SimId;
+        use sim_core::InternId;
+        let maybe = |id: InternId| (id != InternId::NONE).then_some(id);
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => CraftOrder::Ship {
+                ship: SimId(input.u32()?),
+                order: WingOrder::decode(input)?,
+            },
+            1 => CraftOrder::Crew {
+                who: SimId(input.u32()?),
+                seat: maybe(InternId::decode(input)?),
+            },
+            2 => CraftOrder::Part {
+                hardpoint: InternId::decode(input)?,
+                part: maybe(InternId::decode(input)?),
+            },
+            3 => CraftOrder::Aim {
+                hardpoint: maybe(InternId::decode(input)?),
+            },
+            _ => return Err(input.invalid("order for a vehicle", at)),
+        })
+    }
 }
 
 /// A rebuild's second class byte when it has none (`ArenaOrder::Rebuild`).
@@ -479,10 +958,31 @@ pub enum CheatOrder {
         who: Option<crate::snapshot::SimId>,
         params: ScriptParams,
     },
+    /// Vehicles of this record put next to the character that the player plays now
+    /// (`Call`).
+    Vehicle(Call),
+    /// Other parts for the vehicle that the player's character sits in. The record
+    /// is that of a set of parts, or that of the vehicle for its usual parts.
+    Refit(sim_core::InternId),
     /// Changes nothing but the mark that the game was cheated. The console's
     /// `warp` sends it, because a warp skips parts of the story outside the
     /// simulation.
     Warped,
+}
+
+/// Vehicles that a player asks for (`CheatOrder::Vehicle`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Call {
+    /// The record of the vehicle. The record of a set of parts (`loadout`) stands for
+    /// its vehicle with these parts.
+    pub vehicle: sim_core::InternId,
+    /// The record of the AI pilot who flies each of them.
+    pub pilot: Option<sim_core::InternId>,
+    /// How many there are. Several ones with AI pilots are a squad.
+    pub count: u8,
+    /// The pilots fight for the party, and the ship that the player sits in leads
+    /// them. Otherwise they are enemies.
+    pub is_ally: bool,
 }
 
 /// The parameters a console command gives the script it runs
@@ -758,6 +1258,21 @@ const CROSS_LINK: u8 = 86;
 const PICK_MINE: u8 = 87;
 const IN_CELL: u8 = 88;
 const CELL_READY: u8 = 89;
+const ENTER_SEAT: u8 = 90;
+const TRAVEL_TO: u8 = 91;
+const MAKE_CHARACTER: u8 = 92;
+const ORDER_WING: u8 = 93;
+const ORDER_HELM: u8 = 94;
+const ORDER_TRAVEL: u8 = 95;
+const ANSWER_TRADE: u8 = 96;
+const SKIP_TIME: u8 = 97;
+const USE_SCREEN: u8 = 98;
+const ORDER_CRAFT: u8 = 99;
+const BRING_CHARACTER: u8 = 100;
+/// Only recordings have it, because no player may send it.
+const HOST: u8 = 101;
+const ANSWER_AGREEMENT: u8 = 120;
+const GIVE_UP: u8 = 121;
 
 /// A cheat order's optional object: `u32::MAX` for none.
 const NO_ONE: u32 = u32::MAX;
@@ -833,6 +1348,20 @@ impl CheatOrder {
                 out.string(&params.text);
             }
             CheatOrder::Warped => out.u8(9),
+            CheatOrder::Vehicle(call) => {
+                out.u8(11);
+                call.vehicle.encode(out);
+                out.u8(u8::from(call.pilot.is_some()));
+                if let Some(pilot) = call.pilot {
+                    pilot.encode(out);
+                }
+                out.u8(call.count);
+                out.u8(u8::from(call.is_ally));
+            }
+            CheatOrder::Refit(parts) => {
+                out.u8(12);
+                parts.encode(out);
+            }
         }
     }
 
@@ -885,6 +1414,16 @@ impl CheatOrder {
                     params: ScriptParams { numbers, text },
                 }
             }
+            11 => CheatOrder::Vehicle(Call {
+                vehicle: sim_core::InternId::decode(input)?,
+                pilot: match flag(input)? {
+                    true => Some(sim_core::InternId::decode(input)?),
+                    false => None,
+                },
+                count: input.u8()?,
+                is_ally: flag(input)?,
+            }),
+            12 => CheatOrder::Refit(sim_core::InternId::decode(input)?),
             _ => return Err(input.invalid("cheat order", at)),
         })
     }
@@ -901,7 +1440,7 @@ fn flag(input: &mut Reader) -> Result<bool, DecodeError> {
 }
 
 impl Action {
-    pub(crate) fn encode(&self, out: &mut Writer) {
+    pub fn encode(&self, out: &mut Writer) {
         match self {
             Action::Open(container) => {
                 out.u8(OPEN);
@@ -1022,6 +1561,10 @@ impl Action {
             Action::Travel(planet) => {
                 out.u8(TRAVEL);
                 out.u8(*planet);
+            }
+            Action::TravelTo(site) => {
+                out.u8(TRAVEL_TO);
+                site.encode(out);
             }
             Action::Break => out.u8(BREAK),
             Action::Resume => out.u8(RESUME),
@@ -1280,10 +1823,67 @@ impl Action {
                 out.u32(cell.0);
                 out.u8(u8::from(*ready));
             }
+            Action::EnterSeat { vehicle, seat } => {
+                out.u8(ENTER_SEAT);
+                out.u32(vehicle.0);
+                out.u8(*seat);
+            }
+            Action::MakeCharacter(creation) => {
+                out.u8(MAKE_CHARACTER);
+                creation.encode(out);
+            }
+            Action::BringCharacter(brought) => {
+                out.u8(BRING_CHARACTER);
+                brought.encode(out);
+            }
+            Action::OrderWing(order) => {
+                out.u8(ORDER_WING);
+                out.u8(*order as u8);
+            }
+            Action::OrderHelm(order) => {
+                out.u8(ORDER_HELM);
+                order.encode(out);
+            }
+            Action::OrderCraft(order) => {
+                out.u8(ORDER_CRAFT);
+                order.encode(out);
+            }
+            Action::OrderTravel(order) => {
+                out.u8(ORDER_TRAVEL);
+                order.encode(out);
+            }
+            Action::AnswerTrade { number, refusal } => {
+                out.u8(ANSWER_TRADE);
+                out.u64(*number);
+                out.u8(u8::from(refusal.is_some()));
+                if let Some(why) = refusal {
+                    out.string(why);
+                }
+            }
+            Action::SkipTime { seconds } => {
+                out.u8(SKIP_TIME);
+                out.u32(*seconds);
+            }
+            Action::UseScreen(used) => {
+                out.u8(USE_SCREEN);
+                used.encode(out);
+            }
+            Action::AnswerAgreement { number, accept } => {
+                out.u8(ANSWER_AGREEMENT);
+                out.u8(u8::from(*accept) | u8::from(number.is_some()) << 1);
+                if let Some(number) = number {
+                    out.u64(*number);
+                }
+            }
+            Action::GiveUp => out.u8(GIVE_UP),
+            Action::Host(order) => {
+                out.u8(HOST);
+                order.encode(out);
+            }
         }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Action, DecodeError> {
+    pub fn decode(input: &mut Reader) -> Result<Action, DecodeError> {
         let at = input.at();
         let tag = input.u8()?;
         Self::decode_tag(input, tag, at)
@@ -1381,6 +1981,7 @@ impl Action {
             LEAD => Action::Lead(crate::snapshot::SimId(input.u32()?)),
             PLAY => Action::Play(crate::snapshot::SimId(input.u32()?)),
             TRAVEL => Action::Travel(input.u8()?),
+            TRAVEL_TO => Action::TravelTo(sim_core::InternId::decode(input)?),
             SOLO => Action::Solo(input.u8()? != 0),
             PUT => Action::Put {
                 container: input.u32()?,
@@ -1595,6 +2196,43 @@ impl Action {
                 cell: crate::CellId(input.u32()?),
                 ready: input.u8()? != 0,
             },
+            ENTER_SEAT => Action::EnterSeat {
+                vehicle: crate::snapshot::SimId(input.u32()?),
+                seat: input.u8()?,
+            },
+            MAKE_CHARACTER => {
+                Action::MakeCharacter(Box::new(crate::creation::Creation::decode(input)?))
+            }
+            BRING_CHARACTER => {
+                Action::BringCharacter(Box::new(crate::brought::Brought::decode(input)?))
+            }
+            ORDER_WING => Action::OrderWing(WingOrder::decode(input)?),
+            ORDER_HELM => Action::OrderHelm(HelmOrder::decode(input)?),
+            ORDER_CRAFT => Action::OrderCraft(CraftOrder::decode(input)?),
+            ORDER_TRAVEL => Action::OrderTravel(TravelOrder::decode(input)?),
+            ANSWER_TRADE => Action::AnswerTrade {
+                number: input.u64()?,
+                refusal: match input.u8()? {
+                    0 => None,
+                    _ => Some(input.string()?),
+                },
+            },
+            SKIP_TIME => Action::SkipTime {
+                seconds: input.u32()?,
+            },
+            USE_SCREEN => Action::UseScreen(Box::new(ScreenUse::decode(input)?)),
+            ANSWER_AGREEMENT => {
+                let flags = input.u8()?;
+                Action::AnswerAgreement {
+                    accept: flags & 1 != 0,
+                    number: match flags & 2 {
+                        0 => None,
+                        _ => Some(input.u64()?),
+                    },
+                }
+            }
+            GIVE_UP => Action::GiveUp,
+            HOST => Action::Host(Box::new(HostOrder::decode(input)?)),
             _ => return Err(input.invalid("action", at)),
         })
     }
@@ -1608,6 +2246,14 @@ impl Action {
                 cell,
                 action: Box::new(other),
             },
+        }
+    }
+
+    /// The action without the cell that a client named around it.
+    pub fn bare(&self) -> &Self {
+        match self {
+            Action::InCell { action, .. } => action,
+            other => other,
         }
     }
 
@@ -1635,7 +2281,8 @@ impl Action {
             | Action::Play(id)
             | Action::Revive(id)
             | Action::PickStance { whom: id, .. }
-            | Action::AiStyle { who: id, .. } => Some(TargetRef::Entity(*id)),
+            | Action::AiStyle { who: id, .. }
+            | Action::EnterSeat { vehicle: id, .. } => Some(TargetRef::Entity(*id)),
             _ => None,
         }
     }
@@ -1647,6 +2294,31 @@ impl Action {
         entity_cell: &dyn Fn(crate::snapshot::SimId) -> Option<crate::CellId>,
     ) -> ActionRoute {
         match self {
+            // Whoever sits down in a ship from its inside is in the ship's cell by
+            // now, and not in the one that the client named. A guest who says who
+            // its character is can also have walked on into another cell.
+            Action::InCell { action, .. }
+                if matches!(
+                    **action,
+                    Action::EnterSeat { .. } | Action::MakeCharacter(_) | Action::BringCharacter(_)
+                ) =>
+            {
+                ActionRoute::SeatCell
+            }
+            // The universe moves ships between star systems, and no cell does. All
+            // cells share the campaign's clock and what the mods asked for.
+            Action::InCell { action, .. }
+                if matches!(
+                    **action,
+                    Action::OrderTravel(_)
+                        | Action::AnswerTrade { .. }
+                        | Action::SkipTime { .. }
+                        | Action::AnswerAgreement { .. }
+                        | Action::GiveUp
+                ) =>
+            {
+                ActionRoute::Universe
+            }
             Action::InCell { cell, .. } => ActionRoute::TargetCell(*cell),
             // Universe-global campaign / party / pause / mode controls:
             Action::Break
@@ -1658,6 +2330,7 @@ impl Action {
             | Action::SetLeader(_)
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::ReturnToShip
             | Action::Forfeit
             | Action::SetModMode { .. }
@@ -1667,6 +2340,11 @@ impl Action {
             | Action::ScreenClosed
             | Action::SubScreen(_)
             | Action::CellReady { .. }
+            | Action::OrderTravel(_)
+            | Action::AnswerTrade { .. }
+            | Action::SkipTime { .. }
+            | Action::AnswerAgreement { .. }
+            | Action::GiveUp
             | Action::Cheat(_) => ActionRoute::Universe,
             // Cross-cell entity-targeted actions:
             Action::Lead(id)
@@ -1676,6 +2354,10 @@ impl Action {
             | Action::AiStyle { who: id, .. } => match entity_cell(*id) {
                 Some(cell) if cell != seat_cell => ActionRoute::TargetCell(cell),
                 _ => ActionRoute::SeatCell,
+            },
+            Action::Host(order) => match order.about().and_then(entity_cell) {
+                Some(cell) => ActionRoute::TargetCell(cell),
+                None => ActionRoute::SeatCell,
             },
             // Cell-local / seat-cell actions (all 11 object-index actions route
             // via `Action::InCell` when targeting an adjacent cell):
@@ -1722,7 +2404,14 @@ impl Action {
             | Action::Arena(_)
             | Action::DialogPick(_)
             | Action::Mod { .. }
-            | Action::CrossLink { .. } => ActionRoute::SeatCell,
+            | Action::CrossLink { .. }
+            | Action::EnterSeat { .. }
+            | Action::MakeCharacter(_)
+            | Action::BringCharacter(_)
+            | Action::OrderWing(_)
+            | Action::OrderHelm(_)
+            | Action::OrderCraft(_)
+            | Action::UseScreen(_) => ActionRoute::SeatCell,
         }
     }
 
@@ -1752,6 +2441,7 @@ impl Action {
             | Action::Play(_)
             | Action::Solo(_)
             | Action::Travel(_)
+            | Action::TravelTo(_)
             | Action::Use { .. }
             | Action::Break
             | Action::Resume
@@ -1797,7 +2487,20 @@ impl Action {
             | Action::SetModMode { .. }
             | Action::AiStyle { .. }
             | Action::CrossLink { .. }
-            | Action::CellReady { .. } => None,
+            | Action::CellReady { .. }
+            | Action::EnterSeat { .. }
+            | Action::MakeCharacter(_)
+            | Action::BringCharacter(_)
+            | Action::OrderWing(_)
+            | Action::OrderHelm(_)
+            | Action::OrderCraft(_)
+            | Action::OrderTravel(_)
+            | Action::AnswerTrade { .. }
+            | Action::SkipTime { .. }
+            | Action::AnswerAgreement { .. }
+            | Action::GiveUp
+            | Action::Host(_)
+            | Action::UseScreen(_) => None,
         }
     }
 

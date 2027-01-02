@@ -292,6 +292,59 @@ pub enum ModCommand {
         #[arg(long)]
         actor: Option<String>,
     },
+    /// Drive the vehicles of a mod over flat ground, or fly them through empty
+    /// space, and measure their speed, their turns and their way to a stop.
+    Drive {
+        /// The mod's folder. Without it the vehicles of kjk are driven.
+        dir: Option<PathBuf>,
+        /// Only this vehicle, by its id (`my_mod:vehicle/my_speeder`) or by its
+        /// name in it (`my_speeder`).
+        #[arg(long)]
+        vehicle: Option<String>,
+        /// The length of a tick in milliseconds. The game uses 8.
+        #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u32).range(1..=100))]
+        msec: u32,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Play the ship fights of a mod without a player, and tell how they went. The ship
+    /// of the players flies by itself, and its crew fires the turrets.
+    Fight {
+        /// The mod's folder.
+        dir: PathBuf,
+        /// Only this fight, by its id (`my_mod:encounter/my_fight`) or by its name in it
+        /// (`my_fight`).
+        #[arg(long)]
+        fight: Option<String>,
+        /// How many times each fight is played. Every time goes differently.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        runs: u32,
+        /// After how many seconds a fight without an end is stopped.
+        #[arg(long, default_value_t = 600, value_parser = clap::value_parser!(u32).range(1..=3600))]
+        seconds: u32,
+        /// Output format (`text` or `json`).
+        #[arg(long, value_enum, default_value_t = OutputFormat::Text)]
+        format: OutputFormat,
+        /// Shorthand for `--format json`.
+        #[arg(long = "json", conflicts_with = "format")]
+        json: bool,
+    },
+    /// Lists every event of a recorded game, such as who died, who took off and what a mod
+    /// changed. The game is replayed for it, so the list has no gaps.
+    Audit(crate::cli_mod_audit::AuditArgs),
+    /// Write the schema of the records of vehicles and star systems, from which an
+    /// editor shows the fields of a record and marks mistakes.
+    Schemas {
+        /// The folder to write it into, such as the mod's folder.
+        dir: PathBuf,
+        /// Print one JSON object.
+        #[arg(long)]
+        json: bool,
+    },
     /// Benchmark sim step/rewind cost (and optional `[wasm]` / `[view_wasm]` mod overhead).
     Bench {
         /// Optional path to a mod folder or `mod.toml` (omit for unmodded baseline only).
@@ -338,8 +391,10 @@ pub enum ModCommand {
         path: PathBuf,
         #[arg(long)]
         verify_stateless: bool,
+        /// Play a short fight with the mod in two new games and compare them.
         #[arg(long)]
         verify_determinism: bool,
+        /// Go back to the middle of that fight, play the second half again and compare.
         #[arg(long)]
         verify_rollback: bool,
         #[arg(long)]
@@ -600,6 +655,39 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
             told = (actor, &WORK_TEXT);
             (code, effective == OutputFormat::Json, text)
         }
+        ModCommand::Drive {
+            dir,
+            vehicle,
+            msec,
+            format,
+            json,
+        } => {
+            let json = json || format == OutputFormat::Json;
+            told.1 = &["vehicles"];
+            let driven = crate::cli_mod_drive::run(dir.as_deref(), vehicle.as_deref(), msec, json);
+            tried(driven, json)
+        }
+        ModCommand::Fight {
+            dir,
+            fight,
+            runs,
+            seconds,
+            format,
+            json,
+        } => {
+            let json = json || format == OutputFormat::Json;
+            told.1 = &["fights"];
+            let fought = crate::cli_mod_fight::run(&dir, fight.as_deref(), runs, seconds, json);
+            tried(fought, json)
+        }
+        ModCommand::Audit(args) => return crate::cli_mod_audit::run(&args, profile),
+        ModCommand::Schemas { dir, json } => {
+            if let Err(error) = cli_manager::may_write() {
+                return cli_manager::refused(json, None, error);
+            }
+            let dir = cli_manager::check_target(&dir);
+            tried(crate::cli_mod_records::write_schemas(&dir, json), json)
+        }
         ModCommand::Bench {
             path,
             ticks,
@@ -728,6 +816,20 @@ pub(crate) fn run(cmd: ModCommand, profile: Option<&Path>) -> ExitCode {
     code
 }
 
+/// The exit code and the text of a command with the answer `done`. With `json`
+/// the text of an error is JSON too.
+fn tried(done: Result<String, String>, json: bool) -> (ExitCode, bool, String) {
+    match done {
+        Ok(text) => (ExitCode::SUCCESS, json, text),
+        Err(why) if json => {
+            let hint = "correct what the error names. kjk mod check names the mistakes in the files of a mod";
+            let report = mod_reports::failed(ErrorCode::BadRequest, &why, hint);
+            (ExitCode::from(2), true, report.to_string())
+        }
+        Err(why) => (ExitCode::from(2), false, why),
+    }
+}
+
 /// Makes a mod from a template in `dir`, without a look at the games and
 /// without a git repository. The numbers of a new item's model can then be the
 /// same as those of another mod.
@@ -776,6 +878,13 @@ pub fn exec_check_with_discovery(
     exec_check_among(path, format, strict, discovery, &among)
 }
 
+/// The folder of the file `path`. A name alone is a file in the current folder.
+fn folder_of(path: &Path) -> &Path {
+    let folder = path.parent();
+    let folder = folder.filter(|folder| !folder.as_os_str().is_empty());
+    folder.unwrap_or_else(|| Path::new("."))
+}
+
 /// What else a check looks at, and what it may do.
 pub struct Among<'a> {
     /// The mod manager's folders, whose other mods can get in the way of the
@@ -813,13 +922,7 @@ pub fn exec_check_among(
             .is_some_and(|n| n.eq_ignore_ascii_case("mod.toml"));
 
     if path.is_dir() || is_mod_toml {
-        let mod_dir = if is_mod_toml {
-            path.parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."))
-        } else {
-            path
-        };
+        let mod_dir = if is_mod_toml { folder_of(path) } else { path };
         if let Err(err) = mod_within_limits(mod_dir) {
             return check_error(path, "mod", format, &err);
         }
@@ -989,15 +1092,15 @@ fn patches_of(
 ) -> Result<Vec<RecordPatch>, String> {
     let patches = record::parse_record_toml(text, display)?;
     level_data::every(patches.iter().map(|patch| {
-        if patch.record.game() == manifest.game {
-            return validate_patch_offline(patch);
+        match patch.record.game().filter(|game| *game != manifest.game) {
+            None => validate_patch_offline(patch),
+            Some(game) => Err(format!(
+                "{display}: record {} targets game {}, expected {}",
+                patch.record,
+                game.key(),
+                manifest.game.key()
+            )),
         }
-        Err(format!(
-            "{display}: record {} targets game {}, expected {}",
-            patch.record,
-            patch.record.game().key(),
-            manifest.game.key()
-        ))
     }))?;
     Ok(patches)
 }
@@ -1098,12 +1201,30 @@ fn check_single_mod(
         Ok(hooks) => hooks,
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let script_hooks = match crate::cli_mod_wasm::scripts_checked(&mods, &mut warnings) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let is_whole = manifest.requires_mods.is_empty()
+        && (manifest.requires_interfaces.iter()).all(|of| record::is_engine_interface(of));
+    let campaigns = crate::cli_mod_wasm::campaigns_checked(&mods, &book, is_whole, &mut warnings);
+    if let Err(err) = campaigns {
+        return check_error(display_path, "mod", format, &err);
+    }
     let view_wasm_modules =
         match crate::cli_mod_wasm::view_mods_checked(&mods, false, may_build, &mut warnings) {
             Ok(modules) => modules,
             Err(err) => return check_error(display_path, "mod", format, &err),
         };
     warnings.extend(files.ui_warnings.iter().cloned());
+    warnings.extend(session::mod_hooks::component_warnings(&manifest));
+    warnings.extend(record::engine::leaving(&manifest.requires_interfaces));
+    if manifest.needs_one_area() {
+        warnings.push(format!(
+            "{}: the mod does not say that its code works when several areas are active at once, so a game or a server with several active areas refuses it. Write `multi_cell = true` under `[streaming]` when it does",
+            manifest.id
+        ));
+    }
     if let Err(err) = inputs_checked(&mods, &spell_labels, &unseen) {
         return check_error(display_path, "mod", format, &err);
     }
@@ -1115,11 +1236,29 @@ fn check_single_mod(
         }
         Err(err) => return check_error(display_path, "mod", format, &err),
     };
+    let named = match crate::cli_mod_records::files(&mods) {
+        Ok(named) => named,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
     let solved = [record::SolvedMod {
         manifest: manifest.clone(),
         root: mod_dir.to_path_buf(),
         profile_index: None,
     }];
+    let plugins = match crate::cli_mod_records::plugins(&solved, &book) {
+        Ok(plugins) => plugins,
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    };
+    let own = (&solved[..], &plugins);
+    match crate::cli_mod_records::check(manifest.game, &files.patches, named, own, &book) {
+        Ok(found) => warnings.extend(found),
+        // A mod can change the records of another mod, and that one is not here
+        // now.
+        Err(found) if !manifest.requires_mods.is_empty() => warnings.push(format!(
+            "the vehicles and the star systems were checked without the mods that this mod needs. Check the profile to check them together. Found now: {found}"
+        )),
+        Err(err) => return check_error(display_path, "mod", format, &err),
+    }
     let profile = clean_profile(manifest.game, &manifest.id, &[(&manifest.id, mod_dir)]);
     // A mod that names another mod's text lines loads only with that mod,
     // so its scripts are compiled when the profile is checked.
@@ -1250,6 +1389,7 @@ fn check_single_mod(
             "power_shapes": files.powers.len(),
             "saber_styles": files.styles.len(),
             "wasm_hooks": wasm_hooks,
+            "script_hooks": script_hooks,
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": files.ui_layouts,
             "text_lines": text_count,
@@ -1274,6 +1414,7 @@ fn check_single_mod(
                 (files.powers.len(), "Force power"),
                 (files.styles.len(), "lightsaber style"),
                 (wasm_hooks.len(), "WASM hook"),
+                (script_hooks.len(), "script function"),
                 (view_wasm_modules.len(), "view WASM module"),
                 (files.ui_layouts, "menu layout"),
                 (text_count, "text line"),
@@ -1614,6 +1755,15 @@ fn check_profile(
         Ok(hooks) => hooks,
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let script_hooks = match crate::cli_mod_wasm::scripts_checked(&mods, &mut warnings) {
+        Ok(hooks) => hooks,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let campaigns =
+        crate::cli_mod_wasm::campaigns_checked(&mods, &loaded.rules, true, &mut warnings);
+    if let Err(err) = campaigns {
+        return check_error(path, "profile", format, &err);
+    }
     let view = crate::cli_mod_wasm::view_mods_checked(&mods, true, may_build, &mut warnings);
     let view_wasm_modules = match view {
         Ok(modules) => modules,
@@ -1630,6 +1780,18 @@ fn check_profile(
         }
         Err(err) => return check_error(path, "profile", format, &err),
     };
+    let plugins = match crate::cli_mod_records::plugins(&loaded.solved_mods, &loaded.rules) {
+        Ok(plugins) => plugins,
+        Err(err) => return check_error(path, "profile", format, &err),
+    };
+    let named = crate::cli_mod_records::files(&mods);
+    let own = (&loaded.solved_mods[..], &plugins);
+    match named.and_then(|named| {
+        crate::cli_mod_records::check(game, &files.patches, named, own, &loaded.rules)
+    }) {
+        Ok(found) => warnings.extend(found),
+        Err(err) => return check_error(path, "profile", format, &err),
+    }
     let scripts = match scripts_checked(
         &loaded.profile,
         Some(&loaded.base_dir),
@@ -1696,6 +1858,7 @@ fn check_profile(
             "power_shapes": files.powers.len(),
             "saber_styles": files.styles.len(),
             "wasm_hooks": wasm_hooks,
+            "script_hooks": script_hooks,
             "view_wasm_modules": view_wasm_modules,
             "ui_layouts": files.ui_layouts,
             "text_lines": text_count,
@@ -1724,6 +1887,7 @@ fn check_profile(
                 (files.powers.len(), "Force power"),
                 (files.styles.len(), "lightsaber style"),
                 (wasm_hooks.len(), "WASM hook"),
+                (script_hooks.len(), "script function"),
                 (view_wasm_modules.len(), "view WASM module"),
                 (files.ui_layouts, "menu layout"),
                 (text_count, "text line"),
@@ -1739,6 +1903,7 @@ fn check_profile(
     }
     let found = (!warnings.is_empty()).then(|| warning_lines(&warnings));
     let more = (level_changes.iter().map(ToString::to_string))
+        .chain(conflicts.iter().map(ToString::to_string))
         .chain(error_of(&missing))
         .chain(found)
         .chain(installs.notes(game));
@@ -1747,9 +1912,10 @@ fn check_profile(
 }
 
 /// Reads `ui/tokens.json` and the `ui/*.toml` layout files of `mods` (Phase
-/// 3.5). The tokens of a later mod replace those of an earlier one, and every
-/// layout has to fit the tokens. Returns how many layouts there are. `broken`
-/// gets every file that kjk cannot use.
+/// 3.5), and the screens of the mods in `ui/screens/*.toml`. The tokens of a
+/// later mod replace those of an earlier one, and every layout has to fit the
+/// tokens. Returns how many layouts and screens there are. `broken` gets every
+/// file that kjk cannot use.
 fn ui_read(
     mods: &[(&ModManifest, &Path)],
     warnings: &mut Vec<String>,
@@ -1841,7 +2007,19 @@ fn ui_read(
             let label = format!("{}/ui/{file_name}", manifest.id);
             ui::layout_files::parse(&label, &text, &layout_tokens).map(drop)
         });
-        let parsed = parsed.filter(|read| !read.as_ref().is_err_and(|error| from_tokens(error)));
+        let mut parsed: Vec<Result<(), String>> = parsed.collect();
+        let screens = files.iter().filter(|rel| is_in_screens(rel));
+        parsed.extend(screens.map(|rel| screen_read(manifest, source, rel, &layout_tokens)));
+        if files.iter().any(|rel| is_in_screens(rel)) && !shows_screens(manifest) {
+            warnings.push(format!(
+                "{}: the mod has a screen in `ui/screens/`, but `[requires].interfaces` does not name `{}`, so its code cannot open the screen or fill its tables",
+                manifest.id,
+                mod_abi::screens::SCREENS_CAPABILITY
+            ));
+        }
+        let parsed = parsed
+            .into_iter()
+            .filter(|read| !read.as_ref().is_err_and(|error| from_tokens(error)));
         layout_count += broken.keep(level_data::every(parsed)).len();
     }
     for (surface, replacers) in &surface_replacers {
@@ -1870,6 +2048,50 @@ fn ui_read(
         }
     }
     layout_count
+}
+
+/// Whether the file `rel` of a mod is one of its screens.
+fn is_in_screens(rel: &str) -> bool {
+    let is_toml = rel.to_ascii_lowercase().ends_with(".toml");
+    is_toml && rel.starts_with(ui::screen_files::FOLDER)
+}
+
+/// Whether the mod may open screens and fill their tables.
+fn shows_screens(manifest: &ModManifest) -> bool {
+    (manifest.requires_interfaces.iter())
+        .chain(&manifest.optional_requires_interfaces)
+        .any(|named| named == mod_abi::screens::SCREENS_CAPABILITY)
+}
+
+/// Reads the screen in the file `rel` of a mod, and looks whether the mod has the input that
+/// opens it.
+fn screen_read(
+    manifest: &ModManifest,
+    source: &record::ModSource,
+    rel: &str,
+    tokens: &ui::layout_files::Tokens,
+) -> Result<(), String> {
+    let label = format!("{}/{rel}", manifest.id);
+    let name = ui::screen_files::name_of_file(rel).ok_or_else(|| {
+        format!(
+            "{label}: the name of a screen has 1 to {} small letters, digits, `_`, `-` and `.`",
+            mod_abi::screens::MOST_NAME_BYTES
+        )
+    })?;
+    let text = source
+        .read_to_string(rel, MAX_ENTRY_UNCOMPRESSED as u64)
+        .map_err(|why| format!("{}: read {rel}: {why}", manifest.id))?;
+    let screen = ui::screen_files::parse((&manifest.id, name), &label, &text, tokens)?;
+    let Some(input) = screen.open_input else {
+        return Ok(());
+    };
+    let is_there = (manifest.inputs.iter()).any(|spec| spec.id.eq_ignore_ascii_case(&input));
+    match is_there {
+        true => Ok(()),
+        false => Err(format!(
+            "{label}: [screen]: `open_input` is \"{input}\", but `mod.toml` has no `[inputs.{input}]`"
+        )),
+    }
 }
 
 /// Validates `[inputs.<id>]` declarations across `mods`: default key binding
@@ -2309,9 +2531,11 @@ pub(crate) fn maps_and_cuts_checked(
         // When checking a single mod that declares required mods, also load
         // cuts from any required mod sitting beside it on disk.
         if alone && !manifest.requires_mods.is_empty() {
-            let parent = root.parent();
+            // The folder of a mod that is named as `my_mod` or `.` has no parent in its name.
+            let whole = std::path::absolute(root).map_err(|error| error.to_string())?;
             for req_id in &manifest.requires_mods {
-                let found_req = parent.and_then(|dir| find_sibling_mod(dir, req_id));
+                let beside = whole.parent();
+                let found_req = beside.and_then(|dir| find_sibling_mod(dir, req_id));
                 let Some(req_path) = found_req else {
                     has_unfound_required = true;
                     continue;
@@ -2894,11 +3118,7 @@ pub fn exec_bench(
         let (mod_dir, manifest_path) = if raw_path.is_dir() {
             (raw_path.to_path_buf(), raw_path.join("mod.toml"))
         } else {
-            let dir = raw_path
-                .parent()
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| PathBuf::from("."));
-            (dir, raw_path.to_path_buf())
+            (folder_of(raw_path).to_path_buf(), raw_path.to_path_buf())
         };
         let manifest_text = match fs::read_to_string(&manifest_path) {
             Ok(text) => text,
@@ -2930,6 +3150,7 @@ pub fn exec_bench(
                 section: wasm_section.clone(),
                 digest,
                 bytes: bytes.into(),
+                requires: manifest.requires_interfaces.clone(),
             };
             let solved = vec![record::SolvedMod {
                 manifest: manifest.clone(),
@@ -2974,7 +3195,7 @@ pub fn exec_bench(
         mod_id = Some(manifest.id);
     }
 
-    let (level, start) = sim::timing::crowd(actors, false, 0);
+    let (level, start) = ::sim_probes::timing::crowd(actors, false, 0);
     let rules_arc = std::sync::Arc::new(rules);
     let make_world = || {
         sim::SimWorld::from_snapshot_with_rules(
@@ -2985,12 +3206,12 @@ pub fn exec_bench(
         .expect("bench world")
     };
     let no_input = |_tick: u64| sim::TickInput::default();
-    let scene = sim::timing::Scene {
+    let scene = ::sim_probes::timing::Scene {
         level: &level,
         start: &start,
         world: &make_world,
         rate: sim::TickRate::default(),
-        input: sim::timing::Input::ByTick(&no_input),
+        input: ::sim_probes::timing::Input::ByTick(&no_input),
         ticks,
         rewind,
     };
@@ -3002,18 +3223,18 @@ pub fn exec_bench(
             .map(sim::hooks::ModHooks::hooks)
             .unwrap_or_else(sim::hooks::Hooks::default)
     };
-    let mut cases = vec![sim::timing::Case {
+    let mut cases = vec![::sim_probes::timing::Case {
         name: "baseline",
         hooks: &baseline_hooks,
     }];
     let mod_case_label = mod_id.clone().unwrap_or_else(|| "mod".to_string());
     if mod_hooks.is_some() {
-        cases.push(sim::timing::Case {
+        cases.push(::sim_probes::timing::Case {
             name: &mod_case_label,
             hooks: &modded_hooks,
         });
     }
-    let timed = sim::timing::time(&scene, &cases, runs);
+    let timed = ::sim_probes::timing::time(&scene, &cases, runs);
 
     let mut sections = serde_json::Map::new();
     let sim_cases: Vec<serde_json::Value> = timed
@@ -3059,8 +3280,8 @@ pub fn exec_bench(
         .to_string(),
         OutputFormat::Text => {
             let mut text = String::new();
-            text.push_str(&sim::timing::header(rewind));
-            text.push_str(&sim::timing::rows(actors as usize, &timed));
+            text.push_str(&::sim_probes::timing::header(rewind));
+            text.push_str(&::sim_probes::timing::rows(actors as usize, &timed));
             if let Some(vs) = &view_stats {
                 text.push_str(&format!(
                     "\nview_wasm ({} frames): p50={:.1} us  p95={:.1} us  avg_fuel={:.0}\n",
@@ -3073,7 +3294,7 @@ pub fn exec_bench(
     (ExitCode::SUCCESS, out)
 }
 
-/// Fallback when built without the `probes` feature (`sim::timing` is absent).
+/// Fallback when built without the `probes` feature (`::sim_probes::timing` is absent).
 #[cfg(not(feature = "probes"))]
 pub fn exec_bench(
     _path: Option<&Path>,

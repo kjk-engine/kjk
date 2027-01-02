@@ -1073,6 +1073,7 @@ impl<M: crate::view_material::ViewMaterial> Plugin for BodyFadePlugin<M> {
             PostUpdate,
             fade_near::<M>
                 .run_if(resource_exists::<crate::cast::BodyRoots>)
+                .in_set(crate::view_material::MaterialsSwapped)
                 .after(crate::play_view::Drawn),
         );
     }
@@ -1083,4 +1084,4 @@ impl<M: crate::view_material::ViewMaterial> Plugin for BodyFadePlugin<M> {
 mod probes;
 
 #[cfg(feature = "probes")]
-pub use probes::orbit_probes;
+pub use probes::{minigame_probes, orbit_probes};

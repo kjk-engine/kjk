@@ -67,7 +67,7 @@ use crate::lights::{AreaLights, GpuLight, LIGHT_COMBAT, LIGHT_DYNAMIC_ALL, VIS_R
 use crate::scene::{
     ActiveScenes, DormantCell, PrimaryScene, RenderOrigin, SceneModel, to_game_world,
 };
-use crate::sky_now::{Reader, SkyNow, Sun};
+use crate::sky_now::{Reader, SkyNow, Sun, Suns};
 use crate::viewer::{LoadedScene, Placed, RoomView};
 
 /// The file in a bake's set that holds indirect-only 3D probes and live sun
@@ -1951,8 +1951,10 @@ impl Plugin for LightProbesPlugin {
                 &AREA_PROBES,
                 crate::shader_data::buffer_of(&ProbeList::default()),
             );
-        app.init_resource::<ProbesSwapped>()
-            .add_plugins((crate::sky_now::SkyNowPlugin, crate::night_eye::NightEyePlugin));
+        app.init_resource::<ProbesSwapped>().add_plugins((
+            crate::sky_now::SkyNowPlugin,
+            crate::night_eye::NightEyePlugin,
+        ));
         app.add_systems(
             PostUpdate,
             (own_armed_meshes, light_objects)
@@ -1986,9 +1988,18 @@ impl RoomObject {
     pub fn of(room: usize, positions: &[[f32; 3]]) -> RoomObject {
         let (low, high) = positions.iter().fold(
             (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY)),
-            |(low, high), at| (low.min(Vec3::from_array(*at)), high.max(Vec3::from_array(*at))),
+            |(low, high), at| {
+                (
+                    low.min(Vec3::from_array(*at)),
+                    high.max(Vec3::from_array(*at)),
+                )
+            },
         );
-        let centre = if low.cmple(high).all() { 0.5 * (low + high) } else { Vec3::ZERO };
+        let centre = if low.cmple(high).all() {
+            0.5 * (low + high)
+        } else {
+            Vec3::ZERO
+        };
         RoomObject { room, centre }
     }
 }
@@ -2109,12 +2120,7 @@ fn work_entry(
             entry.target = if loaded.baked && !probed.rescued {
                 probed.light
             } else {
-                without_lamps(
-                    probed.light,
-                    lamps,
-                    (origin, sample),
-                    is_static,
-                )
+                without_lamps(probed.light, lamps, (origin, sample), is_static)
             };
             entry.room_target = match room_shadow() {
                 RoomShadow::Probes => room_light(&entry.raw),
@@ -2153,6 +2159,127 @@ type RoomObjects<'w, 's> = Query<
         Option<&'static MeshTag>,
     ),
 >;
+
+/// `suns` as the shader's list has them: the way, the colour and the curve of the first one, and
+/// the way and the colour of the second one. `is_hybrid` is that of the probes.
+fn packed_suns(suns: &Suns, is_hybrid: bool) -> [Vec4; 5] {
+    let [(sun_way, sun_colour), (sun2_way, sun2_colour)] = suns.packed();
+    let sun_colour = (sun_colour.truncate()).extend(if is_hybrid { 1.0 } else { 0.0 });
+    // A sun that no bake holds has w 1, so that `probe_sun()` in
+    // `odyssey_probes.wesl` does not put the probes through a bake's curve.
+    let sun_curve = match (suns.first, suns.curve) {
+        (None, _) => Vec4::ZERO,
+        (Some(_), Some(curve)) => curve.extend(0.0),
+        (Some(_), None) => Vec4::new(0.0, 0.0, 0.0, 1.0),
+    };
+    [sun_way, sun_colour, sun_curve, sun2_way, sun2_colour]
+}
+
+/// The shader's list with the light of `entries`. `suns` are those of `packed_suns`, and
+/// `sides` is the light from above and from below in each room (`AreaProbes::sides`).
+fn list_of(mode: Mode, suns: [Vec4; 5], entries: &[Entry], sides: &[GpuSides]) -> Box<ProbeList> {
+    let [sun_way, sun_colour, sun_curve, sun2_way, sun2_colour] = suns;
+    let mut list = Box::new(ProbeList {
+        mode: if mode == Mode::Only { 1 } else { term_mode() },
+        lamps_off: u32::from(lamps_off()),
+        sun_way,
+        sun_colour,
+        sun_curve,
+        sun2_way,
+        sun2_colour,
+        room_sides: std::array::from_fn(|room| sides.get(room).copied().unwrap_or_default()),
+        ..default()
+    });
+    for ((slot, room), entry) in list
+        .entries
+        .iter_mut()
+        .zip(list.room_lights.iter_mut())
+        .zip(entries)
+    {
+        if entry.valid {
+            // Slot metadata in `.w`:
+            // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: the kind
+            // (`model_kind`).
+            let kind = model_kind(entry.hybrid, entry.character);
+            slot.light = std::array::from_fn(|axis| {
+                entry.now[axis].extend(match axis {
+                    0 => 1.0,
+                    1 => entry.sun_now,
+                    2 => entry.direct_scale_now,
+                    3 => entry.sun2_now,
+                    4 => entry.room as f32,
+                    5 => kind,
+                    _ => 0.0,
+                })
+            });
+            if entry.room_now.w > 0.0 {
+                *room = entry
+                    .room_now
+                    .truncate()
+                    .normalize_or(Vec3::Y)
+                    .extend(entry.room_now.w);
+            }
+        }
+    }
+    list
+}
+
+/// The light of the probes for the doors and placeables of `loaded` where the scene placed them.
+/// A cell that is seen through a doorway is lit with it. `all` are the lights of the scene, and
+/// `lamps` are those of them that the shader has. All places count from the middle of the cell,
+/// along the axes of Bevy. There is none when the scene is lit without probes.
+pub fn at_rest(
+    loaded: &LoadedScene,
+    culling: &crate::scene::Culling,
+    (all, lamps): (&[GpuLight], &[GpuLight]),
+) -> Option<Box<ProbeList>> {
+    let mode = mode();
+    if mode == Mode::Off || loaded.probes.is_empty() {
+        return None;
+    }
+    let lamps: Vec<GpuLight> = (lamps.iter())
+        .map(|light| GpuLight {
+            color_multiplier: light.color_multiplier * Vec4::new(1.0, 1.0, 1.0, lamp_share()),
+            ..*light
+        })
+        .collect();
+    let state = ProbeState::new(loaded);
+    let entry = |(index, placed): (usize, &Placed)| {
+        let mut entry = Entry::default();
+        if state.is_room[index] || placed.hook.is_some() {
+            return entry;
+        }
+        let at = Vec3::from_array(placed.offset);
+        let above = Vec3::Z * state.sample_heights[index];
+        let room = culling.fight.room_of(&loaded.rooms, at);
+        let Ok(probed) = loaded.probes.light_at(&loaded.rooms, room, at + above) else {
+            return entry;
+        };
+        entry.valid = true;
+        entry.hybrid = probed.hybrid;
+        entry.character = placed.envmap.is_some();
+        entry.room = room.map_or(crate::lights::VIS_ROOMS as u32, |room| room as u32);
+        entry.direct_scale_now = probed.direct_scale;
+        (entry.sun_now, entry.sun2_now) = (probed.sun, probed.sun2);
+        entry.now = if loaded.baked && !probed.rescued {
+            probed.light
+        } else {
+            let [origin, sample] = [at, at + above].map(|at| crate::scene::game_to_bevy() * at);
+            without_lamps(probed.light, &lamps, (origin, sample), placed.is_static)
+        };
+        entry.room_now = match room_shadow() {
+            RoomShadow::Probes => room_light(&probed.light),
+            RoomShadow::LampsOut => room_light(&entry.now),
+            RoomShadow::Up => Vec4::ZERO,
+        };
+        entry
+    };
+    let models = loaded.models.iter().enumerate().take(PROBE_SLOTS);
+    let entries: Vec<Entry> = models.map(entry).collect();
+    let suns = SkyNow::at_rest(&loaded.sky).suns_or(Reader::Surfaces, all);
+    let suns = packed_suns(&suns, loaded.probes.hybrid);
+    Some(list_of(mode, suns, &entries, &loaded.probes.sides()))
+}
 
 #[allow(clippy::too_many_arguments)]
 fn light_objects(
@@ -2357,67 +2484,14 @@ fn light_objects(
         }
         state.shown |= state.entries.iter().any(|entry| entry.valid);
     }
-    let hybrid = loaded.probes.hybrid;
     let suns = sky.suns_or(Reader::Surfaces, &scene_lights.all);
-    let [(sun_way, sun_colour), (sun2_way, sun2_colour)] = suns.packed();
-    let sun_colour = sun_colour.truncate().extend(if hybrid { 1.0 } else { 0.0 });
-    // A sun that no bake holds has w 1, so that `probe_sun()` in
-    // `odyssey_probes.wesl` does not put the probes through a bake's curve.
-    let sun_curve = match (suns.first, suns.curve) {
-        (None, _) => Vec4::ZERO,
-        (Some(_), Some(curve)) => curve.extend(0.0),
-        (Some(_), None) => Vec4::new(0.0, 0.0, 0.0, 1.0),
-    };
-    let sun_pack = [sun_way, sun_colour, sun_curve, sun2_way, sun2_colour];
+    let sun_pack = packed_suns(&suns, loaded.probes.hybrid);
     if *last_sun != Some(sun_pack) {
         *last_sun = Some(sun_pack);
         changed = true;
     }
     if changed {
-        let mut list = Box::new(ProbeList {
-            mode: if mode == Mode::Only { 1 } else { term_mode() },
-            lamps_off: u32::from(lamps_off()),
-            sun_way,
-            sun_colour,
-            sun_curve,
-            sun2_way,
-            sun2_colour,
-            room_sides: std::array::from_fn(|room| {
-                (state.sides.get(room)).map_or(GpuSides::default(), |sides| *sides)
-            }),
-            ..default()
-        });
-        for ((slot, room), entry) in list
-            .entries
-            .iter_mut()
-            .zip(list.room_lights.iter_mut())
-            .zip(&state.entries)
-        {
-            if entry.valid {
-                // Slot metadata in `.w`:
-                // 0: 1.0 (valid), 1: sun1 vis, 2: direct_scale, 3: sun2 vis, 4: room index, 5: the kind
-                // (`model_kind`).
-                let kind = model_kind(entry.hybrid, entry.character);
-                slot.light = std::array::from_fn(|axis| {
-                    entry.now[axis].extend(match axis {
-                        0 => 1.0,
-                        1 => entry.sun_now,
-                        2 => entry.direct_scale_now,
-                        3 => entry.sun2_now,
-                        4 => entry.room as f32,
-                        5 => kind,
-                        _ => 0.0,
-                    })
-                });
-                if entry.room_now.w > 0.0 {
-                    *room = entry
-                        .room_now
-                        .truncate()
-                        .normalize_or(Vec3::Y)
-                        .extend(entry.room_now.w);
-                }
-            }
-        }
+        let list = list_of(mode, sun_pack, &state.entries, &state.sides);
         if let Some(mut buffer) = buffers.get_mut(&AREA_PROBES) {
             crate::shader_data::set(&mut buffer, &*list);
         }

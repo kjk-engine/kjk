@@ -348,7 +348,7 @@ impl LevelData {
         crate::installs::check_ja_assets_requirement(solved_mods, ja.is_some())?;
 
         let mut mods: Vec<ModSource> = Vec::new();
-        let mut area_layers: BTreeMap<String, Vec<(String, AreaFile)>> = BTreeMap::new();
+        let area_layers = record::area_layers(solved_mods, sources)?;
         let mut map_layers: BTreeMap<String, Vec<(String, MapFile)>> = BTreeMap::new();
         let mut cut_layers: BTreeMap<String, Vec<(String, CutFile)>> = BTreeMap::new();
         let mut kind_layers: Vec<(String, KindsFile)> = Vec::new();
@@ -358,28 +358,6 @@ impl LevelData {
             let mod_id = solved.manifest.id.clone();
             let source = sources.get(&solved.root)?;
             mods.push(source.clone());
-
-            // `areas/<module>.toml`
-            for (rel, text) in source.texts("areas", ".toml", false)? {
-                let Some(path) = LevelPath::of(&rel) else {
-                    continue;
-                };
-                let LevelPath::Area(module) = path? else {
-                    continue;
-                };
-                let area = AreaFile::parse(&text)
-                    .map_err(|err| format!("mod {mod_id:?}: {rel}: {err}"))?;
-                if area.module != module {
-                    return Err(format!(
-                        "mod {mod_id:?}: {rel}: the file names {:?}, and its file name must then be {}.toml",
-                        area.module, area.module
-                    ));
-                }
-                area_layers
-                    .entry(module)
-                    .or_default()
-                    .push((mod_id.clone(), area));
-            }
 
             // `maps/<module>.toml`
             for (rel, text) in source.texts("maps", ".toml", false)? {
@@ -640,6 +618,24 @@ impl LevelData {
             }
         }
         Ok(())
+    }
+
+    /// The same with `areas` as the first layer of its areas. What the mods add to these areas
+    /// comes after it, so an entry of a mod takes the place of one with the same name.
+    pub fn with_first<'a>(
+        &self,
+        owner: &str,
+        areas: impl IntoIterator<Item = &'a AreaFile>,
+    ) -> Self {
+        let mut all = self.clone();
+        for area in areas {
+            let of_mods = self.areas.get(&area.module).map(|own| ("the mods", own));
+            let layers = std::iter::once((owner, area)).chain(of_mods);
+            if let Some(merged) = level_data::merge_areas(layers) {
+                all.areas.insert(area.module.clone(), merged.value);
+            }
+        }
+        all
     }
 
     /// Lazily opens and caches the Jedi Academy [`vfs::ja::JaStack`] from the

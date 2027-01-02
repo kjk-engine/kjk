@@ -1396,7 +1396,16 @@ impl Editor {
             Edit::Move(target, _)
             | Edit::Turn(target, _)
             | Edit::Duplicate(target)
-            | Edit::Delete(target) => self.dirty.mark_target(*target),
+            | Edit::Delete(target) => {
+                self.dirty.mark_target(*target);
+                // The rooms' echoes are kept in the ARE, by the rooms' names,
+                // which go by their places.
+                if matches!(edit, Edit::Duplicate(_) | Edit::Delete(_))
+                    && matches!(target, Target::Room(_))
+                {
+                    self.dirty.are = true;
+                }
+            }
             Edit::AddObject { .. } | Edit::Outline(..) | Edit::SpawnPoints(..) => {
                 self.dirty.git = true;
             }
@@ -1452,7 +1461,8 @@ impl Editor {
             }
             Edit::Area { change, .. } => match change {
                 crate::settings::AreaChange::Property(..) => self.dirty.git = true,
-                crate::settings::AreaChange::Are(..) => self.dirty.are = true,
+                crate::settings::AreaChange::Are(..)
+                | crate::settings::AreaChange::RoomAcoustics(..) => self.dirty.are = true,
                 crate::settings::AreaChange::DryRoom(..) => {
                     if self.project.map.is_some() {
                         self.dirty.map = true;
@@ -1727,7 +1737,9 @@ impl Editor {
                         let rooms = rooms(&mut self.project.map)?;
                         let copy = rooms.get(at).ok_or_else(|| missing(target))?.clone();
                         rooms.push(copy);
-                        Ok(Some(Target::Room(rooms.len() - 1)))
+                        let new = rooms.len() - 1;
+                        self.copy_room_acoustics(at, new)?;
+                        Ok(Some(Target::Room(new)))
                     }
                     Target::Entry => Err("a map has one entry".into()),
                     Target::Light(at) => {
@@ -1791,7 +1803,11 @@ impl Editor {
                         .is_some(),
                     Target::Room(at) => {
                         let rooms = rooms(&mut self.project.map)?;
-                        (at < rooms.len()).then(|| rooms.remove(at)).is_some()
+                        let gone = (at < rooms.len()).then(|| rooms.remove(at)).is_some();
+                        if gone && let Some(are) = &mut self.project.are {
+                            crate::settings::drop_map_room(are, &self.project.module, at);
+                        }
+                        gone
                     }
                     Target::Entry => {
                         return Err("Player start cannot be deleted (move it instead).".into());
@@ -2193,6 +2209,21 @@ impl Editor {
                                 crate::settings::set_dry_room(are, &room, dry)?;
                             }
                         }
+                    }
+                    AreaChange::RoomAcoustics(room, kind) => {
+                        let module = self.project.module.clone();
+                        let new = match &self.project.map {
+                            Some(map) => map_room(map, &module, &room).map(|_| true)?,
+                            None => false,
+                        };
+                        let are = match self.project.are {
+                            Some(ref mut own) => own,
+                            None => self
+                                .project
+                                .are
+                                .insert(base.ok_or("the area's ARE was not read")?),
+                        };
+                        crate::settings::set_room_acoustics(are, &room, kind, new)?;
                     }
                     AreaChange::ModuleScript(label, script) => {
                         let map = self.project.map.as_mut().ok_or(
@@ -2822,6 +2853,23 @@ impl Editor {
         Ok(left)
     }
 
+    /// Gives the new map's room `to` the echo of its room `from`.
+    fn copy_room_acoustics(&mut self, from: usize, to: usize) -> Result<(), String> {
+        use crate::settings::{map_room_name, room_acoustics, set_room_acoustics};
+        let module = self.project.module.clone();
+        let Some(are) = &mut self.project.are else {
+            return Ok(());
+        };
+        let name = map_room_name(&module, from);
+        let kind = (room_acoustics(are).into_iter())
+            .find(|(room, _)| *room == name)
+            .and_then(|(_, kind)| u8::try_from(kind?).ok());
+        match kind {
+            Some(kind) => set_room_acoustics(are, &map_room_name(&module, to), Some(kind), true),
+            None => Ok(()),
+        }
+    }
+
     /// Writes `scripts` alone (`Project::save_scripts`). Only a whole save can
     /// say that the project is saved again after a file was left alone.
     pub fn save_scripts(
@@ -2846,17 +2894,16 @@ fn set_map_dry_room(
     room_name: &str,
     dry: bool,
 ) -> Result<(), String> {
-    let lower = room_name.to_ascii_lowercase();
-    let prefix = format!("{}_", module.to_ascii_lowercase());
-    if let Some(rest) = lower.strip_prefix(&prefix)
-        && let Ok(one_based) = rest.parse::<usize>()
-        && one_based >= 1
-        && let Some(room) = map.rooms.get_mut(one_based - 1)
-    {
-        room.dry = dry;
-        return Ok(());
-    }
-    Err(format!("the map {module} has no room named {room_name:?}"))
+    let at = map_room(map, module, room_name)?;
+    map.rooms[at].dry = dry;
+    Ok(())
+}
+
+/// Which room of the new map `module` is named `room_name`.
+fn map_room(map: &MapFile, module: &str, room_name: &str) -> Result<usize, String> {
+    crate::settings::map_room_place(module, room_name)
+        .filter(|at| *at < map.rooms.len())
+        .ok_or_else(|| format!("the map {module} has no room named {room_name:?}"))
 }
 
 fn aim_facing(aim: [f32; 3]) -> f32 {

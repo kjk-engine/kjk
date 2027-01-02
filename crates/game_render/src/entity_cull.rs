@@ -31,7 +31,9 @@
 //! object's box, and an object with no mesh that has a box is always
 //! drawn. A mesh that is not under the scene's root at all, such as the
 //! empty refraction batch that keeps Force Speed's screen copy alive, is
-//! always drawn too.
+//! always drawn too. So is whatever lives in the cell behind a doorway
+//! (`doorways::Behind`), because it is not in the rooms of the shown cell.
+//! `doorway_view` leaves that out where no opening shows it.
 //!
 //! The rooms an object stands in are kept from frame to frame. They are
 //! found again only when a corner of the object's box has moved more than
@@ -51,6 +53,7 @@ use console::DumpFacts;
 
 use crate::motion_proxy::MotionProxy;
 use crate::sky_box::SkyBox;
+use kjk_game::doorways::Behind;
 use kjk_game::play_view::OwnBody;
 use kjk_game::scene::{
     Culling, FlyCamera, PrimaryScene, RenderOrigin, RoomOf, RoomPart, SceneModel, SceneRoot,
@@ -123,19 +126,24 @@ enum Owner {
 /// meshes rendering systems draw as parts of rooms, such as the grass.
 type RoomParts = Or<(With<RoomOf>, With<RoomPart>)>;
 
+/// The entities that are drawn like a sky, without a room that they belong to: the sky itself, and
+/// everything that the camera sees only through a doorway.
+type SkyParts = Or<(With<SkyBox>, With<Behind>)>;
+
 /// What finds the owner of a mesh (`Owners::of`).
 #[derive(SystemParam)]
 struct Owners<'w, 's> {
     parents: Query<'w, 's, &'static ChildOf>,
     rooms: Query<'w, 's, (), RoomParts>,
-    skies: Query<'w, 's, (), With<SkyBox>>,
+    skies: Query<'w, 's, (), SkyParts>,
     roots: Query<'w, 's, (), With<SceneRoot>>,
 }
 
 impl Owners<'_, '_> {
     /// Walks up from `entity` to the scene's root. A mesh under a room's
-    /// model or a room part (`RoomPart`) belongs to the rooms. A sky box or a mesh that
-    /// never reaches the scene's root belongs to nothing (`Owner::Outside`).
+    /// model or a room part (`RoomPart`) belongs to the rooms. A sky box, a mesh of
+    /// another cell (`Behind`) or a mesh that never reaches the scene's root
+    /// belongs to nothing (`Owner::Outside`).
     /// Any other mesh belongs to the topmost entity below the scene's root.
     fn of(&self, mut entity: Entity) -> Owner {
         loop {
@@ -214,8 +222,9 @@ fn add_mesh((bounds, count): &mut Seen, mesh_box: Option<(Vec3, Vec3)>) {
     }
 }
 
-/// Marker additions that change whether an entity belongs to a room or sky.
-type AddedMarkers = Or<(Added<RoomOf>, Added<RoomPart>, Added<SkyBox>)>;
+/// Marker additions that change whether an entity belongs to a room, a sky or
+/// another cell.
+type AddedMarkers = Or<(Added<RoomOf>, Added<RoomPart>, Added<SkyBox>, Added<Behind>)>;
 
 /// Hierarchy-change signals that invalidate the per-mesh `Owner` cache.
 #[derive(SystemParam)]

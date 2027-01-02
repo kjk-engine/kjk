@@ -5,6 +5,7 @@
 //! of numbers to each cell ([`CampaignIdAllocator`]), so that two cells never
 //! give out the same number, whichever of them steps first.
 
+use crate::id::SimId;
 use crate::id_space;
 use crate::wire::{ByteReader, DecodeError, Writer};
 
@@ -16,6 +17,16 @@ const ORDER_RANGE: u64 = 1 << 40;
 
 /// How many runs of numbers a counter has at most.
 const SPANS: usize = 3;
+
+/// How many universes can share one set of numbers at most ([`IdShare`]).
+pub const MAX_SHARES: u16 = 1_024;
+
+/// How many permanent numbers each universe of a server has for itself.
+const THING_RANGE: u64 = 1 << 48;
+
+/// From here on a permanent number is that of something with a [`SimId`]. Numbers that a
+/// universe gives out ([`CampaignIdAllocator::name_thing`]) are below.
+const OF_ENTITIES: u64 = 1 << 62;
 
 /// What a counter numbers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -64,6 +75,62 @@ impl IdKind {
             Self::Entity => "entity",
             Self::Item => "item",
             Self::Effect => "effect",
+        }
+    }
+}
+
+/// Which of all numbers a universe gives out. The universes of one server have `of`
+/// equal shares, and this one has the share `nth`. A ship that goes from one of them to
+/// another then keeps its number, because nothing there has the same one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IdShare {
+    pub nth: u16,
+    pub of: u16,
+}
+
+impl Default for IdShare {
+    fn default() -> Self {
+        Self::WHOLE
+    }
+}
+
+impl IdShare {
+    /// The universe is alone and has every number.
+    pub const WHOLE: Self = Self { nth: 0, of: 1 };
+
+    pub const fn is_whole(self) -> bool {
+        self.of == 1
+    }
+
+    /// The share, when there can be such a one.
+    pub fn checked(self) -> Option<Self> {
+        ((1..=MAX_SHARES).contains(&self.of) && self.nth < self.of).then_some(self)
+    }
+
+    /// The numbers of `kind` in the share. The first one is a multiple of a block.
+    pub const fn span(self, kind: IdKind) -> IdSpan {
+        let size = kind.limit() / self.of as u32 / ID_BLOCK * ID_BLOCK;
+        IdSpan {
+            next: self.nth as u32 * size,
+            end: match self.nth + 1 == self.of {
+                true => kind.limit(),
+                false => (self.nth as u32 + 1) * size,
+            },
+        }
+    }
+
+    /// The first number for deferred orders, and one past the last.
+    const fn orders(self) -> [u64; 2] {
+        let size = u64::MAX / self.of as u64;
+        [self.nth as u64 * size, (self.nth as u64 + 1) * size]
+    }
+
+    /// The first permanent number, and one past the last.
+    const fn things(self) -> [u64; 2] {
+        let first = self.nth as u64 * THING_RANGE;
+        match self.is_whole() {
+            true => [1, OF_ENTITIES],
+            false => [first + 1, first + THING_RANGE],
         }
     }
 }
@@ -222,6 +289,15 @@ impl<const KIND: u8> IdCounter<KIND> {
         None
     }
 
+    /// This counter when every number before `next` is given out. There is no answer when
+    /// `next` is not in the run from which the next number comes.
+    fn counted_on(mut self, next: u32) -> Option<Self> {
+        let run = self.spans.iter_mut().find(|span| span.left() > 0)?;
+        let count = next.checked_sub(run.next)?;
+        (count < run.left()).then(|| run.cut(count))?;
+        Some(self)
+    }
+
     /// Moves the used up runs to the back.
     fn close_ranks(&mut self) {
         self.spans.sort_by_key(|span| span.left() == 0);
@@ -248,6 +324,20 @@ impl<const KIND: u8> IdCounter<KIND> {
         self.close_ranks();
         self.spans[SPANS - 1] = new;
         Some(out)
+    }
+
+    /// Forgets every number that `marks` does not have. What is left of a run stays here when
+    /// it is in one piece. Otherwise the longest piece does, and `all` gets the others.
+    fn keep_unused(&mut self, marks: &IdMarks, all: &mut Unleased) {
+        for run in &mut self.spans {
+            let mut parts = marks.unused(KIND as usize, *run);
+            parts.sort_by_key(|part| part.left());
+            *run = parts.pop().unwrap_or_else(IdSpan::default);
+            for part in parts {
+                all.give_back(part);
+            }
+        }
+        self.close_ranks();
     }
 
     pub fn encode(&self, out: &mut Writer) {
@@ -290,6 +380,17 @@ impl CellIds {
         [self.entity.spans, self.item.spans, self.effect.spans]
     }
 
+    /// These counters after a copy of the cell has counted on as a world alone, to where
+    /// `alone` is now. There is no answer when the copy gave out numbers that this cell
+    /// has not leased.
+    pub fn counted_on(&self, alone: &Self) -> Option<Self> {
+        Some(Self {
+            entity: self.entity.counted_on(alone.entity.peek())?,
+            item: self.item.counted_on(alone.item.peek())?,
+            effect: self.effect.counted_on(alone.effect.peek())?,
+        })
+    }
+
     /// Whether something could not be made since the last lease, because no
     /// number of its kind was left.
     pub const fn has_refused(&self) -> bool {
@@ -311,16 +412,46 @@ impl CellIds {
     }
 }
 
-/// Names a universe within a campaign, for connections between universes. A
-/// campaign has one universe today.
+/// The permanent number of a ship, a part, an item or a person. It stays the
+/// same when the thing moves to another cell, another process or another save,
+/// and it is never given out twice. A `SimId` names an entity only inside one
+/// running universe.
+///
+/// The numbers start at 1. Zero is for a thing that has no permanent number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct UniverseId(pub u64);
+
+impl UniverseId {
+    /// The thing has no permanent number.
+    pub const NONE: Self = Self(0);
+
+    pub const fn is_some(self) -> bool {
+        self.0 != 0
+    }
+
+    /// The permanent number of a character, a ship or another thing in an area. A universe
+    /// gives each [`SimId`] out only once, the universes of a server share them out among
+    /// themselves ([`IdShare`]), and a save and a handoff keep them. So the permanent number
+    /// follows from it, and nothing has to be stored for it.
+    pub const fn of(id: SimId) -> Self {
+        Self(OF_ENTITIES | id.0 as u64)
+    }
+
+    /// Whose permanent number this is. `None` when it is that of something without a
+    /// [`SimId`], such as a part of a ship.
+    pub fn entity(self) -> Option<SimId> {
+        let id = u32::try_from(self.0.checked_sub(OF_ENTITIES)?).ok()?;
+        (id < IdKind::Entity.limit()).then_some(SimId(id))
+    }
+}
 
 /// The numbers of one kind that no cell has.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Unleased {
     /// No cell has had a number from here on.
     top: u32,
+    /// One past the last number of the universe ([`IdShare`]).
+    limit: u32,
     /// The runs below `top` that cells gave back, in order. No run touches the
     /// next one or `top`.
     free: Vec<IdSpan>,
@@ -334,11 +465,11 @@ impl Unleased {
         cut
     }
 
-    fn block(&mut self, kind: IdKind) -> Option<IdSpan> {
+    fn block(&mut self) -> Option<IdSpan> {
         if let Some(at) = (self.free.iter()).position(|span| span.left() >= ID_BLOCK) {
             return Some(self.cut(at, ID_BLOCK));
         }
-        let end = (self.top.checked_add(ID_BLOCK)).filter(|&end| end <= kind.limit())?;
+        let end = (self.top.checked_add(ID_BLOCK)).filter(|&end| end <= self.limit)?;
         Some(IdSpan {
             next: std::mem::replace(&mut self.top, end),
             end,
@@ -365,10 +496,9 @@ impl Unleased {
 
     /// [`CampaignIdAllocator::open`] for one counter.
     fn open<const KIND: u8>(&mut self) -> IdCounter<KIND> {
-        let limit = IdKind::of(KIND).limit();
         let rest = IdSpan {
-            next: std::mem::replace(&mut self.top, limit),
-            end: limit,
+            next: std::mem::replace(&mut self.top, self.limit),
+            end: self.limit,
         };
         if self.free.is_empty() {
             return IdCounter::of_span(rest);
@@ -383,8 +513,10 @@ impl Unleased {
         &mut self,
         counter: &mut IdCounter<KIND>,
     ) -> Result<(), IdsExhausted> {
-        let limit = IdKind::of(KIND).limit();
-        if let Some(rest) = counter.spans.iter_mut().find(|span| span.end == limit) {
+        let limit = self.limit;
+        // A world alone counts to the end of all numbers.
+        let ends = [limit, IdKind::of(KIND).limit()];
+        if let Some(rest) = (counter.spans.iter_mut()).find(|span| ends.contains(&span.end)) {
             let block_end = rest.next.checked_next_multiple_of(ID_BLOCK);
             rest.end = block_end.map_or(limit, |end| end.min(limit));
             self.top = rest.end;
@@ -399,7 +531,7 @@ impl Unleased {
     ) -> Result<(), IdsExhausted> {
         let kind = IdKind::of(KIND);
         while counter.left() <= kind.spares() * ID_BLOCK {
-            let block = self.block(kind).ok_or(IdsExhausted(kind))?;
+            let block = self.block().ok_or(IdsExhausted(kind))?;
             if let Some(out) = counter.add(block) {
                 self.give_back(out);
             }
@@ -408,31 +540,139 @@ impl Unleased {
     }
 }
 
+/// Which numbers of a universe nobody had used at one moment. A universe that was loaded from
+/// an older save gives out only these ([`CampaignIdAllocator::skip_to`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IdMarks {
+    /// No cell had leased a number from here on.
+    tops: [u32; IdKind::ALL.len()],
+    /// The runs below that nobody had used, in order. No run touches the next one.
+    left: [Vec<IdSpan>; IdKind::ALL.len()],
+    order: u64,
+    thing: u64,
+}
+
+impl IdMarks {
+    /// Whether a cell whose next deferred order is `next` can give one out a second time.
+    pub const fn is_after_order(&self, next: u64) -> bool {
+        next < self.order
+    }
+
+    /// The parts of `run` that nobody had used.
+    fn unused(&self, kind: usize, run: IdSpan) -> Vec<IdSpan> {
+        let after = IdSpan {
+            next: self.tops[kind],
+            end: u32::MAX,
+        };
+        (self.left[kind].iter().chain([&after]))
+            .map(|left| IdSpan {
+                next: run.next.max(left.next),
+                end: run.end.min(left.end),
+            })
+            .filter(|part| part.left() > 0)
+            .collect()
+    }
+
+    pub fn encode(&self, out: &mut Writer) {
+        for (top, left) in self.tops.iter().zip(&self.left) {
+            out.u32(*top);
+            out.u32(left.len() as u32);
+            for run in left {
+                run.encode(out);
+            }
+        }
+        out.u64(self.order);
+        out.u64(self.thing);
+    }
+
+    pub fn decode(input: &mut ByteReader) -> Result<Self, DecodeError> {
+        let mut read = Self::default();
+        for kind in IdKind::ALL {
+            let nth = kind as usize;
+            read.tops[nth] = input.u32()?;
+            for _ in 0..input.u32()? {
+                read.left[nth].push(IdSpan::decode(input, kind)?);
+            }
+        }
+        read.order = input.u64()?;
+        read.thing = input.u64()?;
+        Ok(read)
+    }
+}
+
 /// Leases numbers to the cells of a universe, and has the campaign's counter
-/// of universes.
+/// of permanent numbers ([`UniverseId`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CampaignIdAllocator {
+    /// What [`Self::encode`] writes does not have it. Whoever saves the counters of a
+    /// universe that is not alone saves its share too ([`Self::keep_to`]).
+    share: IdShare,
     kinds: [Unleased; IdKind::ALL.len()],
     next_order: u64,
-    next_universe: u64,
+    next_thing: u64,
 }
 
 impl Default for CampaignIdAllocator {
     /// Nothing is left to lease, because a world alone has every number. The
-    /// first universe has the id 0.
+    /// first permanent number is 1.
     fn default() -> Self {
         Self {
+            share: IdShare::WHOLE,
             kinds: IdKind::ALL.map(|kind| Unleased {
                 top: kind.limit(),
+                limit: kind.limit(),
                 free: Vec::new(),
             }),
             next_order: 0,
-            next_universe: 1,
+            next_thing: 1,
         }
     }
 }
 
 impl CampaignIdAllocator {
+    /// Every number of `share` can be leased.
+    pub fn of_share(share: IdShare) -> Self {
+        Self {
+            share,
+            kinds: IdKind::ALL.map(|kind| {
+                let IdSpan { next, end } = share.span(kind);
+                Unleased {
+                    top: next,
+                    limit: end,
+                    free: Vec::new(),
+                }
+            }),
+            next_order: share.orders()[0],
+            next_thing: share.things()[0],
+        }
+    }
+
+    pub const fn share(&self) -> IdShare {
+        self.share
+    }
+
+    /// From now on nothing gets a number that is not in `share`. It is false, and nothing
+    /// changes, when a number outside of it is given out already.
+    pub fn keep_to(&mut self, share: IdShare) -> bool {
+        let spans = IdKind::ALL.map(|kind| share.span(kind));
+        let is_in = |(own, span): (&Unleased, &IdSpan)| {
+            let first = own.free.first().map_or(own.top, |free| free.next);
+            first >= span.next && own.top <= span.end
+        };
+        let ([order, orders_end], [thing, things_end]) = (share.orders(), share.things());
+        if !self.kinds.iter().zip(&spans).all(is_in)
+            || !(order..=orders_end).contains(&self.next_order)
+            || !(thing..=things_end).contains(&self.next_thing)
+        {
+            return false;
+        }
+        for (own, span) in self.kinds.iter_mut().zip(&spans) {
+            own.limit = span.end;
+        }
+        self.share = share;
+        true
+    }
+
     /// A world alone becomes the first of several cells. Its counters `ids`
     /// keep one block and their reserve, and the rest can be leased to other
     /// cells. Its deferred orders have come to `next_order`.
@@ -454,12 +694,62 @@ impl CampaignIdAllocator {
             effect: EffectIds::alone(self.leased_end(IdKind::Effect)),
         };
         self.kinds = Self::default().kinds;
+        self.share = IdShare::WHOLE;
         alone
     }
 
     /// One past the highest number of `kind` that a cell has leased.
     pub fn leased_end(&self, kind: IdKind) -> u32 {
         self.kinds[kind as usize].top
+    }
+
+    /// Which numbers nobody has used now. `cells` are the counters of all cells that have some.
+    pub fn marks(&self, cells: &[CellIds]) -> IdMarks {
+        IdMarks {
+            tops: self.kinds.each_ref().map(|kind| kind.top),
+            left: std::array::from_fn(|kind| {
+                let mut all = Unleased {
+                    top: u32::MAX,
+                    limit: u32::MAX,
+                    free: self.kinds[kind].free.clone(),
+                };
+                for run in cells.iter().flat_map(|ids| ids.runs()[kind]) {
+                    all.give_back(run);
+                }
+                all.free
+            }),
+            order: self.next_order,
+            thing: self.next_thing,
+        }
+    }
+
+    /// From now on no number is leased or given out that `marks` does not have. The counters
+    /// `cells` give out no other one either.
+    pub fn skip_to<'a>(
+        &mut self,
+        marks: &IdMarks,
+        cells: impl IntoIterator<Item = &'a mut CellIds>,
+    ) {
+        for (nth, own) in self.kinds.iter_mut().enumerate() {
+            let above = IdSpan {
+                next: own.top,
+                end: marks.tops[nth].min(own.limit),
+            };
+            own.top = own.top.max(above.end);
+            for run in std::mem::take(&mut own.free).into_iter().chain([above]) {
+                for part in marks.unused(nth, run) {
+                    own.give_back(part);
+                }
+            }
+        }
+        for ids in cells {
+            let [entity, item, effect] = &mut self.kinds;
+            ids.entity.keep_unused(marks, entity);
+            ids.item.keep_unused(marks, item);
+            ids.effect.keep_unused(marks, effect);
+        }
+        self.next_order = self.next_order.max(marks.order);
+        self.next_thing = self.next_thing.max(marks.thing);
     }
 
     /// The runs of `kind` that cells gave back.
@@ -544,15 +834,17 @@ impl CampaignIdAllocator {
     /// range of its own, so no two cells give out the same order.
     pub fn open_orders(&mut self) -> Option<u64> {
         let first = self.next_order;
-        self.next_order = first.checked_add(ORDER_RANGE)?;
+        let [_, limit] = self.share.orders();
+        self.next_order = (first.checked_add(ORDER_RANGE)).filter(|end| *end <= limit)?;
         Some(first)
     }
 
-    /// The id of one more universe in the campaign.
-    pub fn name_universe(&mut self) -> UniverseId {
-        let id = UniverseId(self.next_universe);
-        self.next_universe += 1;
-        id
+    /// A new permanent number. There is none when all of them are used up.
+    pub fn name_thing(&mut self) -> Option<UniverseId> {
+        let number = self.next_thing;
+        let [_, limit] = self.share.things();
+        self.next_thing = number.checked_add(1).filter(|next| *next <= limit)?;
+        Some(UniverseId(number))
     }
 
     pub fn encode(&self, out: &mut Writer) {
@@ -564,7 +856,7 @@ impl CampaignIdAllocator {
             }
         }
         out.u64(self.next_order);
-        out.u64(self.next_universe);
+        out.u64(self.next_thing);
     }
 
     pub fn decode(input: &mut ByteReader) -> Result<Self, DecodeError> {
@@ -586,7 +878,7 @@ impl CampaignIdAllocator {
             }
         }
         read.next_order = input.u64()?;
-        read.next_universe = input.u64()?;
+        read.next_thing = input.u64()?;
         Ok(read)
     }
 }

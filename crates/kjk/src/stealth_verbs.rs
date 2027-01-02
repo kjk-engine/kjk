@@ -13,7 +13,7 @@
 //! 4. The opener: stealthed and bare-handed (sneak attack's first tier) a
 //!    metre from the Sith, turned hostile and unaware of the player, the
 //!    first blow is a sneak attack ("Sneak Attack!") and the opener spent.
-//! 5. The armed openers (`sim::stealth::armed_openers`), on the proving
+//! 5. The armed openers (`::sim_probes::stealth::armed_openers`), on the proving
 //!    ground with JA's animations and skeleton (a blade lands no blow
 //!    without them), not in the module. The player stands stealthed behind
 //!    an ordinary guard with fists, a vibroblade, a lightsaber or a blaster
@@ -23,14 +23,14 @@
 //!    attack and lands sooner. Two more rows check that a guard that
 //!    perceived the player takes no sneak attack, and that a guard
 //!    perceives a player whose blow never lands once the window ends.
-//! 6. The unlit lightsabers (`sim::stealth::unlit_sabers`), on the same
+//! 6. The unlit lightsabers (`::sim_probes::stealth::unlit_sabers`), on the same
 //!    proving ground: a lightsaber, a pair and a double-bladed lightsaber
 //!    drawn in Stealth Mode stay unlit and light on the swing that ends it.
 //!    A lit blade that enters Stealth Mode goes off with the hilt kept in
 //!    hand. Combat ending Stealth Mode lights the blade by the normal rule.
 //!    A lightsaber taken in hand by a change of weapons in Stealth Mode is
 //!    unlit.
-//! 7. The wind-up openers (`sim::stealth::wind_up_openers`), on the same
+//! 7. The wind-up openers (`::sim_probes::stealth::wind_up_openers`), on the same
 //!    proving ground. A player in Stealth Mode with a blaster charges a
 //!    Power Blast, steadies a Sniper Shot, fires a Rapid Shot, raises a
 //!    blaster that was put away, or charges a grenade throw. Stealth Mode
@@ -290,15 +290,15 @@ pub fn stealth(discovery: &Discovery, game: &str, module: &str) -> ExitCode {
         let (anims, note) = crate::stage::anims(discovery);
         outln!("  armed openers' animations: {note}");
         let anims = std::sync::Arc::new(anims);
-        let openers = sim::stealth::armed_openers(&anims);
+        let openers = ::sim_probes::stealth::armed_openers(&anims);
 
         // 6. A lightsaber drawn in Stealth Mode stays unlit until its swing.
-        let sabers = sim::stealth::unlit_sabers(&anims)
+        let sabers = ::sim_probes::stealth::unlit_sabers(&anims)
             .into_iter()
             .map(|(name, row)| (name.to_string(), row));
 
         // 7. A gun's wind-up keeps Stealth Mode until the shot leaves.
-        let wind_ups = sim::stealth::wind_up_openers(&anims);
+        let wind_ups = ::sim_probes::stealth::wind_up_openers(&anims);
         for (name, row) in openers.into_iter().chain(sabers).chain(wind_ups) {
             let ok = row.is_ok();
             report.check(ok, format!("{name}: {}", row.unwrap_or_else(|error| error)));

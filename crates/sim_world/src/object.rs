@@ -3,6 +3,7 @@
 
 use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 
 use bevy_ecs::prelude::Component;
@@ -11,6 +12,7 @@ use collision::nav::NavMesh;
 use crate::bulk::Bulk;
 use crate::combat::damage::Relation;
 use crate::combat::sheet::{Sheet, Weapon, factions};
+use crate::factions::Allegiances;
 use crate::math;
 
 /// A quarter turn (degrees): from a door's or placeable's bearing to its
@@ -449,6 +451,11 @@ impl ObjectData {
         }
     }
 
+    /// Whether its body is a model of a creature, without the skeleton of a human.
+    pub fn has_creature_model(&self) -> bool {
+        self.strike.is_some() || self.body.as_ref().is_some_and(|body| body.bulk.is_some())
+    }
+
     /// The action point (`use_points`) nearest `from` (metres), in the world.
     pub fn nearest_use_point(&self, from: [f32; 3]) -> Option<[f32; 3]> {
         self.action_points(from).into_iter().next()
@@ -679,11 +686,85 @@ pub struct Repute {
     pub rows: Vec<Vec<u8>>,
 }
 
-/// What scripts changed of how factions stand (`AdjustReputation`).
-pub type Adjustments = BTreeMap<(u8, u8), i16>;
+/// What scripts changed of how factions stand (`AdjustReputation`), by the cell of the
+/// table, and which crews are enemies because one of them boards the ship of the other one.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Adjustments {
+    changes: BTreeMap<(u8, u8), i16>,
+    pub boardings: Vec<Boarding>,
+    /// What characters have beside the factions of the game. Each area works it out for itself,
+    /// and the campaign has none.
+    pub allegiances: Option<Arc<Allegiances>>,
+}
+
+/// One crew boards the ship of another one. Everybody who was aboard one of the ships when
+/// they were joined is an enemy of everybody who was aboard the other one then. It ends when
+/// the ships part.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Boarding {
+    /// The numbers of the two ships.
+    pub ships: [u32; 2],
+    /// The characters of each crew, by rising number.
+    pub crews: [Vec<u32>; 2],
+}
+
+impl Boarding {
+    /// Whether the characters `a` and `b` are in different crews.
+    pub fn parts(&self, a: u32, b: u32) -> bool {
+        let has = |nth: usize, who: u32| self.crews[nth].binary_search(&who).is_ok();
+        has(0, a) && has(1, b) || has(1, a) && has(0, b)
+    }
+}
+
+impl Adjustments {
+    pub const fn new() -> Self {
+        Self {
+            changes: BTreeMap::new(),
+            boardings: Vec::new(),
+            allegiances: None,
+        }
+    }
+
+    /// The same with other allegiances.
+    pub fn with_allegiances(&self, allegiances: Option<Arc<Allegiances>>) -> Self {
+        Self {
+            allegiances,
+            ..self.clone()
+        }
+    }
+
+    /// Whether everybody stands as the table says.
+    pub fn is_empty(&self) -> bool {
+        self.changes.is_empty() && self.boardings.is_empty() && self.allegiances.is_none()
+    }
+}
+
+impl Deref for Adjustments {
+    type Target = BTreeMap<(u8, u8), i16>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.changes
+    }
+}
+
+impl DerefMut for Adjustments {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.changes
+    }
+}
+
+impl FromIterator<((u8, u8), i16)> for Adjustments {
+    fn from_iter<T: IntoIterator<Item = ((u8, u8), i16)>>(changes: T) -> Self {
+        Self {
+            changes: changes.into_iter().collect(),
+            boardings: Vec::new(),
+            allegiances: None,
+        }
+    }
+}
 
 /// No adjustments: the table as it is.
-pub static UNADJUSTED: Adjustments = BTreeMap::new();
+pub static UNADJUSTED: Adjustments = Adjustments::new();
 
 /// The cell how `a` stands to `b` is kept in.
 #[inline]
@@ -784,6 +865,13 @@ pub struct Standing<'a> {
     adjusted: &'a Adjustments,
 }
 
+impl<'a> Standing<'a> {
+    /// What scripts, boardings and mods changed.
+    pub const fn adjusted(self) -> &'a Adjustments {
+        self.adjusted
+    }
+}
+
 impl Standing<'_> {
     #[inline]
     pub fn of(&self, a: u8, b: u8) -> u8 {
@@ -805,6 +893,38 @@ impl Standing<'_> {
     pub fn friendly(&self, a: u8, b: u8) -> bool {
         self.of(a, b) >= rules::world::factions::FRIENDLY_AT_LEAST
     }
+
+    /// Whether the characters `a` and `b` are in the crews of two ships of which one is
+    /// boarded by the other.
+    #[inline]
+    pub fn parts(&self, a: u32, b: u32) -> bool {
+        (self.adjusted.boardings.iter()).any(|boarding| boarding.parts(a, b))
+    }
+
+    /// Whether a safe zone or the story keeps `a` and `b` from hurting each other.
+    #[inline]
+    pub fn protects(&self, a: u32, b: u32) -> bool {
+        self.adjusted.protects(a, b)
+    }
+
+    /// Whether `a` and `b` are enemies, for a rule that compares only the factions of the game.
+    /// `is_enemy` is what these say. It counts when neither of the two has more than a faction of
+    /// the game.
+    #[inline]
+    pub fn are_enemies(&self, a: Side, b: Side, is_enemy: bool) -> bool {
+        let relation = self.allied(a, b);
+        !self.protects(a.id, b.id)
+            && relation.map_or(is_enemy, |relation| relation == Relation::Hostile)
+    }
+
+    /// How `a` stands to `b` when one of them has more than a faction of the game.
+    #[inline]
+    fn allied(&self, a: Side, b: Side) -> Option<Relation> {
+        let allegiances = self.adjusted.allegiances.as_ref()?;
+        let (from, to) = (allegiances.row(a), allegiances.row(b));
+        let (is_enemy, is_friend) = (|| self.hostile(from, to), || self.friendly(from, to));
+        allegiances.relation((a, b), is_enemy, is_friend)
+    }
 }
 
 /// A character as `relation` reads it: who it is, its faction as scripts left
@@ -817,10 +937,29 @@ pub struct Side {
 }
 
 /// How `a` stands to `b`, the one rule every system asks.
+///
+/// The first of these rules that applies decides. 1. The place and the story, which are the safe
+/// zones and the characters that nobody can hurt. 2. The agreements, with boardings among them.
+/// 3. The groups of players. 4. What one of the two did or is, such as wanted. 5. The factions.
+/// 6. What the project says about players in different groups.
 #[inline]
 pub fn relation(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
+    match unprotected(standing, a, b) {
+        found @ (Relation::Itself | Relation::Party) => found,
+        _ if standing.is_some_and(|standing| standing.protects(a.id, b.id)) => Relation::Protected,
+        found => found,
+    }
+}
+
+/// The rules of [`relation`] after the first one.
+#[inline]
+fn unprotected(standing: Option<Standing<'_>>, a: Side, b: Side) -> Relation {
     if a.id == b.id {
         Relation::Itself
+    } else if standing.is_some_and(|standing| standing.parts(a.id, b.id)) {
+        Relation::Hostile
+    } else if let Some(relation) = standing.and_then(|standing| standing.allied(a, b)) {
+        relation
     } else if a.party && b.party {
         Relation::Party
     } else if let Some(standing) = standing {

@@ -1,0 +1,257 @@
+schema = 1
+record = "kjk.vehicles:vehicle/waystation"
+
+# A small station. It has no handling record, so nothing moves it.
+[fields]
+name = "Waystation"
+mass_kg = 4000000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [25.0, 25.0, 10.0] },
+    { at = [31.0, 0.0, 0.0], half = [7.0, 2.0, 2.0] },
+    { at = [-31.0, 0.0, 0.0], half = [7.0, 2.0, 2.0] },
+]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    # The hub, with a ring around it.
+    { at = [0.0, 0.0, 0.0], half = [23.0, 23.0, 6.0], kind = "cylinder", along = "z", color = [0.42, 0.46, 0.52] },
+    { at = [0.0, 0.0, 0.0], half = [15.0, 15.0, 10.0], kind = "cylinder", along = "z", color = [0.3, 0.33, 0.38] },
+    { at = [0.0, 0.0, 0.0], half = [24.5, 24.5, 1.6], kind = "ring", along = "z", color = [0.6, 0.36, 0.18] },
+    { at = [0.0, 0.0, 3.4], half = [23.1, 23.1, 0.35], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.86, 0.58] },
+    { at = [0.0, 0.0, -3.4], half = [23.1, 23.1, 0.35], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.86, 0.58] },
+    { at = [0.0, 0.0, 8.2], half = [15.1, 15.1, 0.3], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.86, 0.58] },
+    # A store in each corner.
+    { at = [18.5, 18.5, 0.0], half = [6.5, 6.5, 7.5], color = [0.3, 0.33, 0.38], both_sides = true },
+    { at = [-18.5, 18.5, 0.0], half = [6.5, 6.5, 7.5], color = [0.3, 0.33, 0.38], both_sides = true },
+    # The two arms with the docks.
+    { at = [30.5, 0.0, 0.0], half = [7.5, 2.0, 2.0], color = [0.42, 0.46, 0.52] },
+    { at = [-30.5, 0.0, 0.0], half = [7.5, 2.0, 2.0], color = [0.42, 0.46, 0.52] },
+    { at = [37.65, 0.0, 0.0], half = [0.4, 2.06, 2.06], color = [0.6, 0.36, 0.18] },
+    { at = [-37.65, 0.0, 0.0], half = [0.4, 2.06, 2.06], color = [0.6, 0.36, 0.18] },
+]
+hull_points = 60000
+sensors_m = 8000.0
+# The workshop of the station repairs every ship that is docked.
+repairs_docked = true
+# A station is easy to find.
+signature = 3.0
+
+# A dock port at the end of each arm. The floor inside is 1 m under the middle of
+# the station.
+[fields.hardpoints.dock_front]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [38.0, 0.0, 0.25]
+half = [0.5, 0.8, 1.25]
+
+[fields.hardpoints.dock_rear]
+order = 1
+kinds = ["dock"]
+size = 3
+at = [-38.0, 0.0, 0.25]
+turn_deg = [180.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+# The rooms inside. A passage leads from each dock port to the hall in the middle. Around the hall
+# are the workshop, a store, a cantina and the control room.
+[fields.inside.rooms.hall]
+from = [-9.7, -9.7, -1.0]
+to = [9.7, 9.7, 4.0]
+floor = [0.4, 0.41, 0.44]
+walls = [0.66, 0.68, 0.72]
+
+[fields.inside.rooms.front_passage]
+from = [10.0, -1.7, -1.0]
+to = [37.6, 1.7, 2.4]
+floor = [0.36, 0.38, 0.41]
+walls = [0.72, 0.75, 0.8]
+
+[fields.inside.rooms.rear_passage]
+from = [-37.6, -1.7, -1.0]
+to = [-10.0, 1.7, 2.4]
+floor = [0.36, 0.38, 0.41]
+walls = [0.72, 0.75, 0.8]
+
+# The walls of the two airlocks are so thick that they meet the walls of the passages. There would
+# be a gap in the floor of the doorway otherwise.
+[fields.inside.rooms.front_airlock]
+from = [38.0, -0.8, -1.0]
+to = [39.3, 0.8, 1.5]
+wall_m = 0.25
+floor = [0.26, 0.27, 0.3]
+
+[fields.inside.rooms.rear_airlock]
+from = [-39.3, -0.8, -1.0]
+to = [-38.0, 0.8, 1.5]
+wall_m = 0.25
+floor = [0.26, 0.27, 0.3]
+
+[fields.inside.rooms.workshop]
+from = [-9.7, 10.0, -1.0]
+to = [9.7, 22.0, 4.0]
+floor = [0.26, 0.27, 0.3]
+walls = [0.56, 0.54, 0.5]
+
+[fields.inside.rooms.cantina]
+from = [-9.7, -22.0, -1.0]
+to = [9.7, -10.0, 2.4]
+floor = [0.38, 0.3, 0.26]
+walls = [0.6, 0.55, 0.48]
+
+[fields.inside.rooms.store]
+from = [10.0, 10.0, -1.0]
+to = [22.0, 22.0, 2.4]
+floor = [0.26, 0.27, 0.3]
+walls = [0.5, 0.52, 0.55]
+
+[fields.inside.rooms.control_room]
+from = [10.0, -22.0, -1.0]
+to = [22.0, -10.0, 2.4]
+floor = [0.3, 0.31, 0.35]
+walls = [0.58, 0.61, 0.68]
+
+[fields.inside]
+doorways = [
+    { from = [9.7, -1.2, -1.0], to = [10.0, 1.2, 1.4] },
+    { from = [-10.0, -1.2, -1.0], to = [-9.7, 1.2, 1.4] },
+    { from = [37.6, -0.8, -1.0], to = [38.0, 0.8, 1.5] },
+    { from = [-38.0, -0.8, -1.0], to = [-37.6, 0.8, 1.5] },
+    { from = [-2.0, 9.7, -1.0], to = [2.0, 10.0, 2.0] },
+    { from = [-1.2, -10.0, -1.0], to = [1.2, -9.7, 1.4] },
+    { from = [9.7, 14.8, -1.0], to = [10.0, 17.2, 1.4] },
+    { from = [9.7, -16.8, -1.0], to = [10.0, -15.2, 1.2000000000000002] },
+]
+windows = [
+    { from = [-8.5, -22.12, 0.0], to = [-3.2, -22.05, 1.9] },
+    { from = [-2.6, -22.12, 0.0], to = [2.6, -22.05, 1.9] },
+    { from = [3.2, -22.12, 0.0], to = [8.5, -22.05, 1.9] },
+    { from = [22.05, -21.4, 0.0], to = [22.12, -18.2, 1.9] },
+    { from = [22.05, -17.6, 0.0], to = [22.12, -14.4, 1.9] },
+    { from = [22.05, -13.8, 0.0], to = [22.12, -10.6, 1.9] },
+    { from = [14.0, 1.75, 0.0], to = [18.0, 1.82, 1.3] },
+    { from = [14.0, -1.82, 0.0], to = [18.0, -1.75, 1.3] },
+    { from = [22.0, 1.75, 0.0], to = [26.0, 1.82, 1.3] },
+    { from = [22.0, -1.82, 0.0], to = [26.0, -1.75, 1.3] },
+    { from = [30.0, 1.75, 0.0], to = [34.0, 1.82, 1.3] },
+    { from = [30.0, -1.82, 0.0], to = [34.0, -1.75, 1.3] },
+    { from = [-18.0, 1.75, 0.0], to = [-14.0, 1.82, 1.3] },
+    { from = [-18.0, -1.82, 0.0], to = [-14.0, -1.75, 1.3] },
+    { from = [-26.0, 1.75, 0.0], to = [-22.0, 1.82, 1.3] },
+    { from = [-26.0, -1.82, 0.0], to = [-22.0, -1.75, 1.3] },
+    { from = [-34.0, 1.75, 0.0], to = [-30.0, 1.82, 1.3] },
+    { from = [-34.0, -1.82, 0.0], to = [-30.0, -1.75, 1.3] },
+]
+furniture = [
+    # The hall.
+    { kind = "kjk.vehicles:furniture/holotable", at = [0.0, 0.0, -1.0], size = [3.0, 3.0, 2.2] },
+    { kind = "kjk.vehicles:furniture/column", at = [-6.5, -6.5, -1.0], size = [1.0, 1.0, 5.0] },
+    { kind = "kjk.vehicles:furniture/column", at = [-6.5, 6.5, -1.0], size = [1.0, 1.0, 5.0] },
+    { kind = "kjk.vehicles:furniture/column", at = [6.5, -6.5, -1.0], size = [1.0, 1.0, 5.0] },
+    { kind = "kjk.vehicles:furniture/column", at = [6.5, 6.5, -1.0], size = [1.0, 1.0, 5.0] },
+    { kind = "kjk.vehicles:furniture/screen", at = [-5.5, 9.7, 0.4], facing_deg = 270, size = [0.08, 2.6, 1.5] },
+    { kind = "kjk.vehicles:furniture/screen", at = [-5.5, -9.7, 0.4], facing_deg = 90, size = [0.08, 2.6, 1.5] },
+    { kind = "kjk.vehicles:furniture/screen", at = [5.5, 9.7, 0.4], facing_deg = 270, size = [0.08, 2.6, 1.5] },
+    { kind = "kjk.vehicles:furniture/screen", at = [5.5, -9.7, 0.4], facing_deg = 90, size = [0.08, 2.6, 1.5] },
+    { kind = "kjk.vehicles:furniture/bench", at = [-9.3, 4.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [-9.3, -4.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [9.3, 4.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [9.3, -4.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-5.0, -5.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-5.0, 5.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [0.0, -5.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [0.0, 5.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [5.0, -5.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [5.0, 5.0, 3.92], size = [2.4, 0.4, 0.08] },
+    # The passages with the airlocks.
+    { kind = "kjk.vehicles:furniture/airlock_hatch", at = [39.3, 0.0, -1.0], facing_deg = 180 },
+    { kind = "kjk.vehicles:furniture/lamp", at = [14.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [21.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [28.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [35.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/pipes", at = [12.2, 1.7, 1.95], facing_deg = 270, size = [0.35, 3.6, 0.4] },
+    { kind = "kjk.vehicles:furniture/pipes", at = [20.0, 1.7, 1.95], facing_deg = 270, size = [0.35, 3.6, 0.4] },
+    { kind = "kjk.vehicles:furniture/pipes", at = [28.0, 1.7, 1.95], facing_deg = 270, size = [0.35, 3.6, 0.4] },
+    { kind = "kjk.vehicles:furniture/airlock_hatch", at = [-39.3, 0.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-14.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-21.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-28.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-35.0, 0.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/pipes", at = [-12.2, 1.7, 1.95], facing_deg = 270, size = [0.35, 3.6, 0.4] },
+    { kind = "kjk.vehicles:furniture/pipes", at = [-20.0, 1.7, 1.95], facing_deg = 270, size = [0.35, 3.6, 0.4] },
+    { kind = "kjk.vehicles:furniture/pipes", at = [-28.0, 1.7, 1.95], facing_deg = 270, size = [0.35, 3.6, 0.4] },
+    # The workshop.
+    { kind = "kjk.vehicles:furniture/table", at = [-6.0, 21.4, -1.0], facing_deg = 90, size = [0.9, 2.6, 0.9], color = [0.45, 0.46, 0.48] },
+    { kind = "kjk.vehicles:furniture/table", at = [0.0, 21.4, -1.0], facing_deg = 90, size = [0.9, 2.6, 0.9], color = [0.45, 0.46, 0.48] },
+    { kind = "kjk.vehicles:furniture/table", at = [6.0, 21.4, -1.0], facing_deg = 90, size = [0.9, 2.6, 0.9], color = [0.45, 0.46, 0.48] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-9.7, 12.5, -1.0], size = [0.6, 2.2, 2.2] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-9.7, 15.0, -1.0], size = [0.6, 2.2, 2.2] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-9.7, 17.5, -1.0], size = [0.6, 2.2, 2.2] },
+    { kind = "kjk.vehicles:furniture/engine", at = [-3.5, 16.2, -1.0], size = [3.0, 1.8, 1.9] },
+    { kind = "kjk.vehicles:furniture/engine", at = [5.2, 13.2, -1.0], facing_deg = 90, size = [2.0, 1.4, 1.7], color = [0.36, 0.44, 0.52] },
+    { kind = "kjk.vehicles:furniture/machine", at = [8.8, 20.5, -1.0], facing_deg = 180, size = [1.6, 2.0, 2.2], color = [0.46, 0.42, 0.34] },
+    { kind = "kjk.vehicles:furniture/barrel", at = [-8.8, 21.2, -1.0] },
+    { kind = "kjk.vehicles:furniture/barrel", at = [-7.9, 21.2, -1.0] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-5.0, 13.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-5.0, 19.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [5.0, 13.0, 3.92], size = [2.4, 0.4, 0.08] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [5.0, 19.0, 3.92], size = [2.4, 0.4, 0.08] },
+    # The store.
+    { kind = "kjk.vehicles:furniture/crate", at = [11.0, 21.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/crate", at = [12.1, 21.0, -1.0], color = [0.36, 0.4, 0.46] },
+    { kind = "kjk.vehicles:furniture/crate", at = [11.5, 21.0, 0.0], color = [0.48, 0.36, 0.24] },
+    { kind = "kjk.vehicles:furniture/crate", at = [13.2, 21.0, -1.0], color = [0.48, 0.36, 0.24] },
+    { kind = "kjk.vehicles:furniture/crate", at = [21.2, 21.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/crate", at = [21.2, 19.9, -1.0], color = [0.36, 0.4, 0.46] },
+    { kind = "kjk.vehicles:furniture/crate", at = [21.2, 20.4, 0.0] },
+    { kind = "kjk.vehicles:furniture/crate", at = [21.2, 18.8, -1.0], color = [0.48, 0.36, 0.24] },
+    { kind = "kjk.vehicles:furniture/crate", at = [15.5, 21.0, -1.0], color = [0.36, 0.4, 0.46] },
+    { kind = "kjk.vehicles:furniture/crate", at = [16.6, 21.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [12.0, 10.0, -1.0], facing_deg = 90 },
+    { kind = "kjk.vehicles:furniture/shelf", at = [14.5, 10.0, -1.0], facing_deg = 90 },
+    { kind = "kjk.vehicles:furniture/shelf", at = [17.0, 10.0, -1.0], facing_deg = 90 },
+    { kind = "kjk.vehicles:furniture/shelf", at = [19.5, 10.0, -1.0], facing_deg = 90 },
+    { kind = "kjk.vehicles:furniture/barrel", at = [18.2, 21.3, -1.0] },
+    { kind = "kjk.vehicles:furniture/barrel", at = [19.0, 21.3, -1.0] },
+    { kind = "kjk.vehicles:furniture/barrel", at = [18.6, 20.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [13.0, 13.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [13.0, 18.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [19.0, 13.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [19.0, 18.0, 2.32] },
+    # The cantina.
+    { kind = "kjk.vehicles:furniture/table", at = [-6.5, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [-7.3, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [-5.7, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/table", at = [-2.5, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [-3.3, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [-1.7, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/table", at = [2.5, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [1.7, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [3.3, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/table", at = [6.5, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [5.7, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/bench", at = [7.3, -18.6, -1.0] },
+    { kind = "kjk.vehicles:furniture/table", at = [-7.2, -13.2, -1.0], size = [0.8, 5.0, 1.1], color = [0.36, 0.26, 0.2] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-9.7, -12.0, -1.0], color = [0.36, 0.26, 0.2] },
+    { kind = "kjk.vehicles:furniture/shelf", at = [-9.7, -14.2, -1.0], color = [0.36, 0.26, 0.2] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-6.0, -13.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [-6.0, -18.6, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [0.0, -13.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [0.0, -18.6, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [6.0, -13.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [6.0, -18.6, 2.32] },
+    # The control room.
+    { kind = "kjk.vehicles:furniture/console", at = [21.4, -19.8, -1.0], facing_deg = 180, size = [0.8, 2.6, 1.1] },
+    { kind = "kjk.vehicles:furniture/chair", at = [20.1, -19.8, -1.0] },
+    { kind = "kjk.vehicles:furniture/console", at = [21.4, -16.0, -1.0], facing_deg = 180, size = [0.8, 2.6, 1.1] },
+    { kind = "kjk.vehicles:furniture/chair", at = [20.1, -16.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/console", at = [21.4, -12.2, -1.0], facing_deg = 180, size = [0.8, 2.6, 1.1] },
+    { kind = "kjk.vehicles:furniture/chair", at = [20.1, -12.2, -1.0] },
+    { kind = "kjk.vehicles:furniture/holotable", at = [15.0, -16.0, -1.0] },
+    { kind = "kjk.vehicles:furniture/machine", at = [12.0, -21.2, -1.0], facing_deg = 90, size = [1.4, 2.4, 2.1], color = [0.42, 0.44, 0.5] },
+    { kind = "kjk.vehicles:furniture/machine", at = [15.0, -21.2, -1.0], facing_deg = 90, size = [1.4, 2.4, 2.1], color = [0.42, 0.44, 0.5] },
+    { kind = "kjk.vehicles:furniture/screen", at = [15.0, -10.0, 0.3], facing_deg = 270, size = [0.08, 3.0, 1.6] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [13.0, -13.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [13.0, -19.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [19.0, -13.0, 2.32] },
+    { kind = "kjk.vehicles:furniture/lamp", at = [19.0, -19.0, 2.32] },
+]

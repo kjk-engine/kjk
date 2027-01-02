@@ -17,8 +17,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use audio::wav::WavFile;
 use audio::{
-    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Listener, Mixer, Output, Sound, Stream,
+    Bed, Bus, CAPTURE_RATE, Clip, Emitter, Holder, Listener, Mixer, Output, Sound, Stream,
 };
+pub use audio::{Channel, Falloff, HullWay, Way, room};
 use bevy::prelude::*;
 use console::{AudioMarks, DumpDue, DumpFacts, GameClock, RunFolder};
 use sim::{Seat, SimId, Snapshot};
@@ -27,136 +28,26 @@ use vfs::resolver::Resolver;
 
 use crate::lifecycle_view::SceneCamera;
 use crate::scene::Headless;
+use crate::ship_sounds::{self, ShipMix, ShipSounds, SpaceSound};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
+use crate::teardown::SessionResources;
 use crate::viewer_ja::Files;
 
+pub mod round;
+pub mod walls;
+use walls::{Before, Hearing, Place, Reach, Walls};
+
 const UNIT: f32 = asset_ja::UNIT;
-/// Gain multiplier for sounds occluded behind solid geometry.
-const MUFFLED: f32 = 0.25;
-/// Time (ms) to ramp looping sounds smoothly between clear and occluded gains.
-const OCCLUSION_RAMP_MS: f32 = 300.0;
-/// Surfaces within this distance (metres) of a sound's origin do not occlude it.
-const OCCLUSION_SKIN_M: f32 = 0.20;
-
-/// The size (metres) of the cells that listeners and loops are put in for
-/// keeping traced lines (`HoldOcclusion::ray_cache`).
-const RAY_CELL_M: f32 = 0.15;
-/// The most traced lines kept. Past it they are all traced again.
-const MOST_RAYS: usize = 256;
-
-/// Each loop's gain between clear and muffled, eased over
-/// `OCCLUSION_RAMP_MS`, by the loop's name and place to the decimetre. The
-/// lines traced from the listener to the loops are kept by each loop's cell
-/// (`RAY_CELL_M`) while the listener stays in its cell and the doors stay
-/// as they were, so a loop that stands still is not traced every frame.
-#[derive(Default)]
-struct HoldOcclusion {
-    gains: BTreeMap<(String, [i32; 3]), f32>,
-    last_ms: Option<f64>,
-    /// The doors' states and the listener's cell the kept lines were traced
-    /// with.
-    last_doors: Option<Vec<u8>>,
-    last_listener: Option<[i32; 3]>,
-    /// Whether the line to each loop's cell is blocked.
-    ray_cache: BTreeMap<[i32; 3], bool>,
+/// Where walls are looked for in front of a character's sound (metres): its
+/// chest, so that stairs and low curbs do not muffle its footsteps. How loud
+/// the sound is and from which side goes by where the sound is.
+fn chest(current: Option<&Snapshot>, who: SimId) -> Option<[f32; 3]> {
+    Some(chest_at(current?.get(who)?.position))
 }
 
-impl HoldOcclusion {
-    fn key(name: &str, at: Vec3) -> (String, [i32; 3]) {
-        (
-            name.to_string(),
-            [
-                (at.x * 10.0).round() as i32,
-                (at.y * 10.0).round() as i32,
-                (at.z * 10.0).round() as i32,
-            ],
-        )
-    }
-
-    /// The cell (`RAY_CELL_M`) a place (metres) is in.
-    fn cell(at: [f32; 3]) -> [i32; 3] {
-        at.map(|x| (x / RAY_CELL_M).round() as i32)
-    }
-
-    /// Forgets the traced lines when the listener (metres) has left its
-    /// cell, when a door has opened or shut, or when more than `MOST_RAYS`
-    /// are kept, so loops that keep moving cannot pile them up.
-    fn begin_frame(&mut self, listener_m: Option<[f32; 3]>, doors: Option<&[u8]>) {
-        let q = listener_m.map(Self::cell);
-        let doors_same = match (&self.last_doors, doors) {
-            (None, None) => true,
-            (Some(a), Some(b)) => a.as_slice() == b,
-            _ => false,
-        };
-        if self.last_listener != q || !doors_same || self.ray_cache.len() > MOST_RAYS {
-            self.ray_cache.clear();
-            self.last_listener = q;
-            self.last_doors = doors.map(<[u8]>::to_vec);
-        }
-    }
-
-    fn clear(&mut self) {
-        self.gains.clear();
-        self.last_ms = None;
-        self.last_doors = None;
-        self.last_listener = None;
-        self.ray_cache.clear();
-    }
-
-    fn dt_ms(&mut self, now_ms: f64, jumped: bool) -> f32 {
-        let dt = match self.last_ms {
-            Some(prev) if !jumped && now_ms >= prev => (now_ms - prev) as f32,
-            _ => 0.0,
-        };
-        self.last_ms = Some(now_ms);
-        dt
-    }
-
-    fn step(&mut self, key: (String, [i32; 3]), occluded: bool, dt_ms: f32) -> f32 {
-        let target = if occluded { MUFFLED } else { 1.0 };
-        let current = self.gains.entry(key).or_insert(target);
-        let max_delta = (dt_ms / OCCLUSION_RAMP_MS).clamp(0.0, 1.0) * (1.0 - MUFFLED);
-        let delta = target - *current;
-        if delta.abs() <= max_delta {
-            *current = target;
-        } else {
-            *current += delta.signum() * max_delta;
-        }
-        *current
-    }
-
-    fn retain(&mut self, active: &BTreeSet<(String, [i32; 3])>) {
-        self.gains.retain(|key, _| active.contains(key));
-    }
-}
-
-/// Whether solid level/door geometry blocks a line between `from_m` and `to_m`
-/// (metres), ignoring hits within `OCCLUSION_SKIN_M` of the sound itself.
-fn occluded(level: &sim::Level, doors: Option<&[u8]>, from_m: [f32; 3], to_m: [f32; 3]) -> bool {
-    let dist = Vec3::from_array(to_m).distance(Vec3::from_array(from_m));
-    if dist <= OCCLUSION_SKIN_M {
-        return false;
-    }
-    level.with_unremembered(doors, |world| {
-        let trace = world.trace(
-            from_m,
-            to_m,
-            &collision::Extents::POINT,
-            collision::Contents::SOLID,
-        );
-        trace.fraction < 1.0 && (1.0 - trace.fraction) * dist > OCCLUSION_SKIN_M
-    })
-}
-
-/// Occlusion trace target in metres for `cue`: entity-attached cues trace to
-/// the entity's chest height (above soles) so stairs and low curbs do not muffle
-/// companion footsteps, while distance and panning still use `cue.at`.
-fn occlusion_target_m(current: Option<&Snapshot>, cue: &Cue) -> [f32; 3] {
-    if let Some(entity) = cue.entity.and_then(|id| current.and_then(|s| s.get(id))) {
-        let p = entity.position;
-        return [p[0], p[1], p[2] + 0.35];
-    }
-    (cue.at * UNIT).to_array()
+/// The chest of a character who stands at `position` (metres).
+pub(crate) fn chest_at([x, y, z]: [f32; 3]) -> [f32; 3] {
+    [x, y, z + 0.35]
 }
 
 /// The sounds the views ask for, decoded once, by name, and those that
@@ -305,6 +196,10 @@ pub struct Cue {
     pub falloff: Falloff,
     pub gain: f32,
     pub rate: f64,
+    /// A sound object's, which may stand inside a wall (`walls::open_side`).
+    pub object: bool,
+    /// How it comes through the hull of the ship that the listener is in.
+    pub hull: HullWay,
 }
 
 impl Cue {
@@ -320,6 +215,8 @@ impl Cue {
             falloff: Falloff::Normal,
             gain: 1.0,
             rate: 1.0,
+            object: false,
+            hull: HullWay::Direct,
         }
     }
 }
@@ -333,10 +230,23 @@ pub struct Cues(pub Vec<Cue>);
 pub struct Hold {
     pub name: String,
     pub at: Vec3,
+    /// Whose it is, by a number that stays the same from frame to frame: it
+    /// is then one sound however far it moves. Without one, the loop of this
+    /// name nearest to where one was a frame ago is the same.
+    pub who: Option<u64>,
+    /// Where walls are looked for (units), if not where it is.
+    pub core: Option<Vec3>,
     pub falloff: Falloff,
     pub gain: f32,
     /// How fast it plays (1 as recorded).
     pub rate: f64,
+    /// A sound object's, which may stand inside a wall (`walls::open_side`).
+    pub object: bool,
+    /// The player's own, which is where the listener is: no wall hides it, and
+    /// it comes round none.
+    pub own: bool,
+    /// How it comes through the hull of the ship that the listener is in.
+    pub hull: HullWay,
 }
 
 impl Hold {
@@ -344,9 +254,14 @@ impl Hold {
         Hold {
             name,
             at,
+            who: None,
+            core: None,
             falloff: Falloff::Normal,
             gain: 1.0,
             rate: 1.0,
+            object: false,
+            own: false,
+            hull: HullWay::Direct,
         }
     }
 }
@@ -410,6 +325,11 @@ pub struct Now(pub Vec<NowSound>);
 #[derive(Resource, Default)]
 pub struct Sounding(pub BTreeSet<String>);
 
+/// The mix's clock after the last mix (ms), which a view that has no game to go
+/// by times its cues with. `None` while there is no mix.
+#[derive(Resource, Default)]
+pub struct MixClock(pub Option<f64>);
+
 /// Characters' slots to silence now, before this frame's cues (a voiced
 /// line cut short).
 #[derive(Resource, Default)]
@@ -428,6 +348,162 @@ pub struct Volumes(pub BTreeMap<Bus, f32>);
 impl Default for Volumes {
     fn default() -> Volumes {
         Volumes(Bus::ALL.into_iter().map(|bus| (bus, 1.0)).collect())
+    }
+}
+
+/// How loud the room's echo is (`Mixer::set_echo`), as the options set it
+/// (`settings`); none where there are no options.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct RoomEcho(pub f32);
+
+/// The room whose echo is heard, as `LoadedScene::rooms`, and the kind of room
+/// it is (`audio::room::KINDS`). As in both executables it is the controlled
+/// character's room, and the camera's in a conversation. A minigame parks the
+/// character in one room, and a viewer has none, so they go by the camera, too.
+/// Over no floor, such as a gap between two rooms, it stays the last room, as in
+/// the executables. `None` before the first one, and with no area.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeardRoom(pub Option<(usize, u8)>);
+
+/// A room heard in place of that one (`HeardRoom`): Studio plays a sound
+/// object as it sounds where it stands, wherever the camera is.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HeldRoom(pub Option<u8>);
+
+/// How the world's sounds are placed (`Mixer::set_headphones`), as the options
+/// set it (`settings`).
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Headphones {
+    /// For speakers.
+    #[default]
+    Off,
+    /// For headphones.
+    On,
+    /// For headphones while the sound device says that it is some.
+    Automatic,
+}
+
+/// A listener who hears in place of the camera: Studio's, who stands in the
+/// level.
+#[derive(Resource, Default)]
+pub struct HeldListener(pub Option<Stands>);
+
+/// Where a `HeldListener` stands: the eye with its left and its up, and what
+/// is round them.
+pub struct Stands {
+    pub eye: crate::scene_camera::Eye,
+    pub standing: Option<std::sync::Arc<Standing>>,
+}
+
+/// A level that stands still: its walls with the state of each door, and the
+/// floor that ways round them are looked for on, with the doors that are shut.
+pub struct Standing {
+    pub walls: std::sync::Arc<collision::Level>,
+    pub doors: Vec<u8>,
+    pub floor: Option<std::sync::Arc<collision::nav::NavMesh>>,
+    pub shut: BTreeSet<u32>,
+}
+
+impl Standing {
+    /// The floor for `round::Rounds`.
+    pub fn floor(&self) -> Option<round::Floor<'_>> {
+        let mesh = self.floor.as_deref()?;
+        let shut = &self.shut;
+        Some(round::Floor { mesh, shut })
+    }
+}
+
+/// The doors that are shut in `current`, by their number in the level.
+fn shut_doors(current: Option<&Snapshot>) -> BTreeSet<u32> {
+    let entities = current.iter().flat_map(|current| &current.entities);
+    entities
+        .filter_map(|entity| match (entity.kind, entity.object) {
+            (sim::Kind::Object(sim::module::ObjectKind::Door, index), Some(door)) => {
+                (door.state == 0).then_some(index)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// How far the character or the camera moves before the room is looked for
+/// again (metres).
+const ROOM_STEP: f32 = 0.1;
+
+/// Where the heard room is looked for: at the `character`, or at the `camera`
+/// where the camera `films` (a conversation, a minigame) or there is no
+/// character.
+fn room_spot(films: bool, character: Option<Vec3>, camera: Option<Vec3>) -> Option<Vec3> {
+    character.filter(|_| !films).or(camera)
+}
+
+/// Who the world is heard by: the controlled character, or the camera where it
+/// films a conversation or a minigame, and in a viewer. The room's echo
+/// (`HeardRoom`) and the walls before a sound (`walls`) go by it. How far off a
+/// sound is and from which side it comes always goes by the camera.
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
+pub struct HeardBy {
+    /// The camera films a conversation or a minigame.
+    films: bool,
+    /// The character's ear (metres), where it is the one who hears.
+    pub ear: Option<Vec3>,
+}
+
+/// Finds who hears (`HeardBy`).
+fn find_ear(
+    character: Option<Res<crate::scene::ControlledAt>>,
+    minigame: Option<Res<crate::minigame_view::MinigameView>>,
+    presented: Option<Res<PresentedSnapshot>>,
+    seat: Option<Res<OwnSeat>>,
+    watching: Option<Res<crate::dialogue_view::Watching>>,
+    mut heard: ResMut<HeardBy>,
+) {
+    let seat = seat.map_or(Seat(0), |seat| seat.0);
+    let current = presented.as_ref().map(|presented| presented.0.current());
+    let followed = watching.and_then(|watching| watching.0);
+    let talks = current
+        .is_some_and(|current| crate::dialogue_view::shown(current, seat, followed).is_some());
+    let films = talks || minigame.is_some_and(|view| view.is_drawn());
+    // With no body to stand in, `ControlledAt` is the floor under the camera.
+    let stands = !crate::walk::on() && current.is_some_and(|current| current.body(seat).is_some());
+    let ear = (character.filter(|_| stands && !films))
+        .and_then(|at| at.0)
+        .map(|feet| feet + Vec3::Z * walls::EAR_M);
+    heard.set_if_neq(HeardBy { films, ear });
+}
+
+/// Finds the room whose echo is heard (`HeardRoom`).
+fn find_room(
+    primary: crate::scene::PrimaryScene,
+    cameras: Query<&GlobalTransform, SceneCamera>,
+    origin: Option<Res<crate::scene::RenderOrigin>>,
+    character: Option<Res<crate::scene::ControlledAt>>,
+    by: Res<HeardBy>,
+    mut heard: ResMut<HeardRoom>,
+    mut last: Local<Option<(u64, Vec3)>>,
+) {
+    let Some(scene) = primary.get() else {
+        *last = None;
+        heard.set_if_neq(HeardRoom(None));
+        return;
+    };
+    let camera = (cameras.iter().next()).map(|camera| {
+        crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()).eye * UNIT
+    });
+    let Some(at) = room_spot(by.films, character.and_then(|at| at.0), camera) else {
+        return;
+    };
+    let rev = primary.rev();
+    let new = last.is_none_or(|(last, _)| last != rev);
+    if !new && last.is_some_and(|(_, last)| last.distance(at) < ROOM_STEP) {
+        return;
+    }
+    *last = Some((rev, at));
+    if let Some(room) = crate::scene::room_at_z(&scene.rooms, at) {
+        let kind = scene.acoustics.get(room).copied();
+        heard.set_if_neq(HeardRoom(kind.map(|kind| (room, kind))));
+    } else if new {
+        heard.set_if_neq(HeardRoom(None));
     }
 }
 
@@ -474,7 +550,8 @@ fn install_menu(app: &mut World) {
         cued: Default::default(),
         started: Started::default(),
         one_shot: OneShotSlot::default(),
-        occlusion: HoldOcclusion::default(),
+        walls: Walls::default(),
+        generation: 0,
     });
 }
 
@@ -509,7 +586,7 @@ pub(crate) fn uninstall(world: &mut World) {
         existing.unknown.clear();
         existing.cued.clear();
         existing.started = Started::default();
-        existing.occlusion.clear();
+        existing.walls.clear();
         if headless {
             existing.capture = None;
         }
@@ -566,7 +643,7 @@ pub fn install(app: &mut World, bank: Bank) {
         existing.unknown.clear();
         existing.cued.clear();
         existing.started = Started::default();
-        existing.occlusion.clear();
+        existing.walls.clear();
         for res in [
             |w: &mut World| {
                 if let Some(mut r) = w.get_resource_mut::<Cues>() {
@@ -652,7 +729,8 @@ pub fn install(app: &mut World, bank: Bank) {
         cued: Default::default(),
         started: Started::default(),
         one_shot: OneShotSlot::default(),
-        occlusion: HoldOcclusion::default(),
+        walls: Walls::default(),
+        generation: 0,
     });
     crate::ui_sounds::reset_bank(app);
 }
@@ -673,7 +751,9 @@ pub(crate) struct Mixing {
     cued: std::collections::VecDeque<(f32, String)>,
     started: Started,
     one_shot: OneShotSlot,
-    occlusion: HoldOcclusion,
+    walls: Walls,
+    /// The `SceneSwap::generation` of the scene that was heard last.
+    generation: u32,
 }
 
 impl Mixing {
@@ -778,15 +858,44 @@ impl Plugin for SoundPlugin {
             .init_resource::<Beds>()
             .init_resource::<Forget>()
             .init_resource::<Sounding>()
+            .init_resource::<MixClock>()
             .init_resource::<Added>()
             .init_resource::<Hush>()
             .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
+            .init_session_resource::<ShipSounds>()
+            .init_session_resource::<ShipMix>()
+            .init_resource::<SpaceSound>()
+            .init_resource::<RoomEcho>()
+            .init_resource::<HeardBy>()
+            .init_resource::<HeardRoom>()
+            .init_resource::<HeldRoom>()
+            .init_resource::<Headphones>()
+            .init_resource::<HeldListener>()
             // After the views have asked, in `PostUpdate`.
-            .add_systems(Last, (clock, mix).run_if(resource_exists::<Mixing>));
+            .add_systems(
+                Last,
+                (
+                    clock,
+                    find_ear,
+                    find_room,
+                    ship_sounds::play.in_set(crate::crafts_around::CraftViews),
+                    mix,
+                )
+                    .chain()
+                    .run_if(resource_exists::<Mixing>),
+            );
         install_menu(app.world_mut());
     }
+}
+
+/// Keeps the sound that started for a dump, and forgets the oldest one.
+fn note(cued: &mut std::collections::VecDeque<(f32, String)>, started: (f32, String)) {
+    if cued.len() == CUED_KEPT {
+        cued.pop_front();
+    }
+    cued.push_back(started);
 }
 
 /// The game's time the view shows, for `film`.
@@ -807,24 +916,39 @@ fn mix(
     time: Res<Time<Real>>,
     seat: Option<Res<OwnSeat>>,
     mut mixing: ResMut<Mixing>,
+    (behind, walls_behind, shut_doorways): (
+        Option<Res<crate::behind::People>>,
+        Option<Res<crate::doorway_walls::WallsBehind>>,
+        Option<Res<crate::doorways::ShutDoorways>>,
+    ),
     (mut cues, mut loops, mut beds, mut hush_all): (
         ResMut<Cues>,
         ResMut<Loops>,
         ResMut<Beds>,
         ResMut<HushAll>,
     ),
-    (mut added, mut hush, mut forget, mut sounding): (
+    (mut added, mut hush, mut forget, mut sounding, mut mixed): (
         ResMut<Added>,
         ResMut<Hush>,
         ResMut<Forget>,
         ResMut<Sounding>,
+        ResMut<MixClock>,
     ),
-    mut heard_now: ResMut<Now>,
+    (mut heard_now, mut ships, space): (ResMut<Now>, ResMut<ShipMix>, Res<SpaceSound>),
     cameras: Query<&GlobalTransform, SceneCamera>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
     frozen: Option<Res<crate::sim_host::Frozen>>,
-    (volumes, mut marks): (Res<Volumes>, ResMut<AudioMarks>),
+    (volumes, echo, headphones, by, room, held_room, stands, mut marks): (
+        Res<Volumes>,
+        Res<RoomEcho>,
+        Res<Headphones>,
+        Res<HeardBy>,
+        Res<HeardRoom>,
+        Res<HeldRoom>,
+        Res<HeldListener>,
+        ResMut<AudioMarks>,
+    ),
     (scene_clock, scene_time, held, origin): (
         Option<Res<SceneClock>>,
         Res<Time>,
@@ -865,6 +989,7 @@ fn mix(
         hush.0.clear();
         hush_all.0.clear();
         heard_now.0.clear();
+        *ships = ShipMix::default();
         return;
     };
     // The mix moves to a new default device by itself. Each move is logged,
@@ -877,6 +1002,16 @@ fn mix(
     for (bus, volume) in &volumes.0 {
         mixer.set_volume(*bus, if muted { 0.0 } else { *volume });
     }
+    mixer.set_echo(echo.0);
+    mixer.set_headphones(match *headphones {
+        Headphones::Off => false,
+        Headphones::On => true,
+        Headphones::Automatic => mixer.on_headphones(),
+    });
+    let kind = (held_room.0)
+        .or(ships.room)
+        .or(room.0.map(|(_, kind)| kind));
+    mixer.set_room(kind.unwrap_or(room::DRY));
     for (who, channel) in hush.0.drain(..) {
         mixer.stop(who.0, channel);
     }
@@ -905,20 +1040,29 @@ fn mix(
             marks.0.push((now, capture.seconds()));
         }
     }
+    if let Some(swap) = &swap {
+        if let Some(step) = swap.step_since(mixing.generation) {
+            mixer.move_along(&|at| step.place_units(at), &|along| step.turn(along));
+            mixing.walls.move_along(&step);
+        }
+        mixing.generation = swap.generation;
+    }
+    let behind = |who: u32| (behind.as_ref()?.behind).get(&SimId(who)).copied();
     let current = presented.as_ref().map(|presented| presented.0.current());
-    let mut listener_eye_m = None;
-    let mut listener_entity = None;
-    if let Some(camera) = cameras.iter().next() {
-        let eye = crate::scene_camera::eye_of_with_origin(camera, origin.as_deref());
+    let stands = stands.0.as_ref();
+    let camera = cameras.iter().next();
+    let own_eye =
+        camera.map(|camera| crate::scene_camera::eye_of_with_origin(camera, origin.as_deref()));
+    let eye = stands.map(|stands| &stands.eye).or(own_eye.as_ref());
+    if let Some(eye) = eye {
         let seat = seat.map_or(Seat(0), |seat| seat.0);
         let entity = current
             .and_then(|current| crate::cast::me(current, seat))
             .map(|id| id.0);
-        listener_eye_m = Some((eye.eye * UNIT).to_array());
-        listener_entity = entity;
         mixer.listen(Listener {
             origin: eye.eye,
             right: -eye.left,
+            up: eye.up,
             entity,
         });
     }
@@ -926,7 +1070,44 @@ fn mix(
         .as_ref()
         .zip(current)
         .and_then(|(swap, current)| swap.level.states_in(current));
-    let dt_ms = mixing.occlusion.dt_ms(now, jumped);
+    let shut = shut_doors(current);
+    let before = match (stands, &swap) {
+        (Some(stands), _) => (stands.standing.as_deref()).map(|standing| {
+            let doors = Some(standing.doors.as_slice());
+            (Before::Standing(&standing.walls), doors, standing.floor())
+        }),
+        (None, Some(swap)) => {
+            let mesh = swap.level.nav().map(|mesh| &**mesh);
+            let floor = mesh.map(|mesh| round::Floor { mesh, shut: &shut });
+            Some((Before::Playing(&swap.level), doors.as_deref(), floor))
+        }
+        (None, None) => None,
+    };
+    let hearing = (before.zip(eye)).map(|((level, doors, floor), eye)| {
+        let eye = (eye.eye * UNIT).to_array();
+        let ear = by.ear.filter(|_| stands.is_none());
+        let ear = ear.map_or(eye, |ear| ear.to_array());
+        Hearing {
+            level,
+            doors,
+            rounds: floor.map(|floor| round::Rounds::new(floor, ear)),
+            ear,
+            eye,
+            behind: walls::Doorways {
+                open: walls_behind.as_deref(),
+                shut: shut_doorways.as_ref().map_or(&[], |shut| &shut.0),
+            },
+        }
+    });
+    mixing.walls.enter(match (stands, &swap) {
+        (Some(stands), _) => (stands.standing.as_ref())
+            .map(|standing| walls::Within::Standing(std::sync::Arc::downgrade(standing))),
+        (None, Some(swap)) => {
+            let counts = [u64::from(swap.generation), swap.cell_rev];
+            Some(walls::Within::Playing(counts))
+        }
+        (None, None) => None,
+    });
     for entity in current.iter().flat_map(|current| &current.entities) {
         mixer.place(entity.id.0, Vec3::from_array(entity.position) / UNIT);
     }
@@ -934,6 +1115,16 @@ fn mix(
         mixing.started.0.clear();
         mixing.one_shot.clear();
     }
+    // The sounds of ships go the same way as all others, through the hull first.
+    let ship_fact = dump_due.0.then(|| ships.fact(*space));
+    for (way, passage) in [HullWay::Own, HullWay::Outside]
+        .into_iter()
+        .zip(ships.passages)
+    {
+        mixer.set_passage(way, passage);
+    }
+    cues.0.append(&mut ships.cues);
+    loops.0.append(&mut ships.loops);
     for cue in cues.0.drain(..) {
         let Some(clip) = mixing.bank.clips.get(&cue.name) else {
             mixing.unknown.insert(cue.name);
@@ -961,24 +1152,38 @@ fn mix(
                 continue;
             }
         }
-        let muffle = matches!(
-            (&swap, listener_eye_m),
-            (Some(_), Some(_))
-                if !matches!(cue.falloff, Falloff::Everywhere | Falloff::Unplaced)
-                    && cue.entity.map(|id| id.0) != listener_entity
-        ) && occluded(
-            &swap.as_ref().expect("checked").level,
-            doors.as_deref(),
-            listener_eye_m.expect("checked"),
-            occlusion_target_m(current, &cue),
-        );
+        let at = (cue.at * UNIT).to_array();
+        let heard = (hearing.as_ref()).filter(|_| {
+            mixer.meets_walls(cue.hull)
+                && audio::spatial::placed(mixer.listener(), &emitter)
+                && audio::spatial::volume(mixer.listener(), &emitter) > 0.0
+        });
+        // Looked for out of earshot too: the listener may come nearer while it
+        // plays.
+        let core = match (&hearing, cue.entity.and_then(|who| chest(current, who))) {
+            (_, Some(chest)) => chest,
+            (Some(hearing), None) if cue.object => mixing.walls.side(hearing, at, cue.falloff),
+            _ => at,
+        };
+        let falloff = cue.falloff;
+        let place = Place {
+            at,
+            core,
+            falloff,
+            behind: cue.entity.and_then(|who| behind(who.0)),
+        };
+        let reach = heard.map_or(Reach::default(), |hearing| hearing.begins(place));
         let sound = Sound {
             clip: clip.clone(),
             emitter,
             channel: cue.channel,
             follows: cue.follows,
-            gain: cue.gain * if muffle { MUFFLED } else { 1.0 },
+            gain: cue.gain,
             rate: cue.rate,
+            wall: reach.wall,
+            heard_at: reach.heard_at.map(|at| at / UNIT),
+            core: Vec3::from_array(core) / UNIT,
+            hull: cue.hull,
         };
         mixer.play_at(at_ms, sound);
         match mixing.asked.get_mut(stem) {
@@ -987,10 +1192,7 @@ fn mix(
                 mixing.asked.insert(stem.to_string(), 1);
             }
         }
-        if mixing.cued.len() == CUED_KEPT {
-            mixing.cued.pop_front();
-        }
-        mixing.cued.push_back((cue.ms, cue.name));
+        note(&mut mixing.cued, (cue.ms, cue.name));
     }
     for entry in heard_now.0.drain(..) {
         let Some(clip) = mixing.bank.clips.get(&entry.name) else {
@@ -1011,47 +1213,93 @@ fn mix(
             follows: false,
             gain: entry.gain,
             rate: entry.rate,
+            wall: 0.0,
+            heard_at: None,
+            core: Vec3::ZERO,
+            hull: HullWay::Direct,
         });
-        if mixing.cued.len() == CUED_KEPT {
-            mixing.cued.pop_front();
-        }
-        mixing.cued.push_back((now as f32, entry.name));
+        note(&mut mixing.cued, (now as f32, entry.name));
     }
-    let mut active_holds = BTreeSet::new();
-    mixing
-        .occlusion
-        .begin_frame(listener_eye_m, doors.as_deref());
-    for hold in loops.0.drain(..) {
-        match mixing.bank.clips.get(&hold.name) {
-            Some(clip) => {
-                let muffle = match (&swap, listener_eye_m) {
-                    (Some(swap), Some(listener))
-                        if !matches!(hold.falloff, Falloff::Everywhere | Falloff::Unplaced) =>
-                    {
-                        let at = (hold.at * UNIT).to_array();
-                        *(mixing.occlusion.ray_cache)
-                            .entry(HoldOcclusion::cell(at))
-                            .or_insert_with(|| {
-                                occluded(&swap.level, doors.as_deref(), listener, at)
-                            })
-                    }
-                    _ => false,
-                };
-                let key = HoldOcclusion::key(&hold.name, hold.at);
-                active_holds.insert(key.clone());
-                let factor = mixing.occlusion.step(key, muffle, dt_ms);
-                mixer.hold(
-                    &hold.name,
-                    clip,
-                    (hold.at, hold.falloff, hold.gain * factor, hold.rate),
-                );
-            }
-            None => {
-                mixing.unknown.insert(hold.name);
-            }
+    // The walls before each loop held and each sound playing.
+    let mut holds = std::mem::take(&mut loops.0);
+    holds.retain(|hold| {
+        let known = mixing.bank.clips.contains_key(&hold.name);
+        if !known {
+            mixing.unknown.insert(hold.name.clone());
         }
+        known
+    });
+    let held: Vec<walls::Held> = (holds.iter())
+        .map(|hold| {
+            let emitter = Emitter {
+                at: hold.at,
+                entity: None,
+                falloff: hold.falloff,
+            };
+            let heard = audio::spatial::placed(mixer.listener(), &emitter)
+                && audio::spatial::volume(mixer.listener(), &emitter) > 0.0;
+            let at = (hold.at * UNIT).to_array();
+            let core = match &hearing {
+                Some(hearing) if hold.object && heard => {
+                    mixing.walls.side(hearing, at, hold.falloff)
+                }
+                _ => (hold.core.unwrap_or(hold.at) * UNIT).to_array(),
+            };
+            walls::Held {
+                name: &hold.name,
+                who: hold.who,
+                own: hold.own || !mixer.meets_walls(hold.hull),
+                place: Place {
+                    at,
+                    core,
+                    falloff: hold.falloff,
+                    behind: (hold.who)
+                        .and_then(|who| u32::try_from(who).ok())
+                        .and_then(&behind),
+                },
+                heard,
+            }
+        })
+        .collect();
+    let playing: Vec<walls::Playing> = (mixer.hideable())
+        .map(|sound| {
+            let who = sound.emitter.entity.filter(|_| sound.follows);
+            walls::Playing {
+                id: sound.id,
+                place: Place {
+                    at: (sound.emitter.at * UNIT).to_array(),
+                    core: (who.and_then(|who| chest(current, SimId(who))))
+                        .unwrap_or_else(|| (sound.core * UNIT).to_array()),
+                    falloff: sound.emitter.falloff,
+                    behind: sound.emitter.entity.and_then(&behind),
+                },
+                reach: Reach {
+                    wall: sound.wall,
+                    heard_at: sound.heard_at.map(|at| at * UNIT),
+                },
+            }
+        })
+        .collect();
+    let (reach, held_reach) = (mixing.walls).step(hearing.as_ref(), (now, jumped), &playing, &held);
+    for (sound, reach) in playing.iter().zip(&reach) {
+        mixer.set_wall(sound.id, reach.wall);
+        mixer.set_heard_at(sound.id, reach.heard_at.map(|at| at / UNIT));
     }
-    mixing.occlusion.retain(&active_holds);
+    // For a dump, which is written once the sounds have gone.
+    let walls_shown = (dump_due.0).then(|| shown_walls(mixer, &holds, &held_reach, &reach));
+    for (hold, (id, reach)) in holds.iter().zip(held_reach) {
+        let holder = Holder {
+            id,
+            at: hold.at,
+            falloff: hold.falloff,
+            gain: hold.gain,
+            rate: hold.rate,
+            wall: reach.wall,
+            heard_at: reach.heard_at.map(|at| at / UNIT),
+            hull: hold.hull,
+        };
+        mixer.hold(&hold.name, &mixing.bank.clips[&hold.name], holder);
+    }
     for (name, stream, bed) in beds.0.drain(..) {
         mixer.bed(name, stream, bed);
     }
@@ -1061,6 +1309,7 @@ fn mix(
         mixer.advance(now);
     }
     sounding.0 = mixer.beds().map(String::from).collect();
+    mixed.0 = mixer.clock();
     // Published for a dump only: the last sounds started are many strings.
     if !dump_due.0 {
         return;
@@ -1079,11 +1328,71 @@ fn mix(
             "started": mixer.counts().0,
             "unheard": mixer.counts().1,
             "listener": mixer.listener().origin.to_array(),
+            "ships": ship_fact,
+            "ear": by.ear.map(|ear| ear.to_array()),
+            "room": room.0.map(|(at, kind)| {
+                serde_json::json!({
+                    "index": at,
+                    "kind": kind,
+                    "name": room::name(kind),
+                })
+            }),
+            "echo": mixer.echo(),
+            "headphones": {
+                "setting": format!("{:?}", *headphones),
+                "device": mixer.on_headphones(),
+                "on": mixer.headphones(),
+            },
+            "walls": walls_shown,
+            "walls_drawn_most": mixing.walls.most,
+            "walls_waited_most": mixing.walls.waited,
             "captured_s": mixing.capture.as_ref().map(WavFile::seconds),
             "capture_marks": marks.0,
             "unknown": mixing.unknown,
         }),
     );
+}
+
+/// The sounds with a place in the world and how each comes to the listener:
+/// the loops held, by name, and how much is hidden of each sound that plays
+/// once. One that comes round a wall is heard from `heard_at`.
+fn shown_walls(
+    mixer: &Mixer,
+    holds: &[Hold],
+    held: &[(u64, Reach)],
+    once: &[Reach],
+) -> serde_json::Value {
+    let loops: Vec<_> = (holds.iter().zip(held))
+        .map(|(hold, (id, reach))| {
+            let emitter = Emitter {
+                at: reach.heard_at.map_or(hold.at, |at| at / UNIT),
+                entity: None,
+                falloff: hold.falloff,
+            };
+            let way = Way {
+                volume: audio::spatial::volume(mixer.listener(), &emitter),
+                wall: reach.wall,
+            };
+            serde_json::json!({
+                "name": hold.name,
+                "id": id,
+                "at": (hold.at * UNIT).to_array(),
+                "heard_at": reach.heard_at.map(|at| at.to_array()),
+                "volume": way.volume,
+                "wall": way.wall,
+                "high": way.high(),
+            })
+        })
+        .collect();
+    let once: Vec<_> = (once.iter())
+        .map(|reach| {
+            serde_json::json!({
+                "wall": reach.wall,
+                "heard_at": reach.heard_at.map(|at| at.to_array()),
+            })
+        })
+        .collect();
+    serde_json::json!({ "loops": loops, "once": once })
 }
 
 fn write(capture: &mut WavFile, samples: &[f32]) {
@@ -1095,56 +1404,22 @@ fn write(capture: &mut WavFile, samples: &[f32]) {
 }
 
 #[cfg(feature = "probes")]
+mod echo_probes;
+#[cfg(feature = "probes")]
+mod place_probes;
+#[cfg(feature = "probes")]
 mod probes;
 #[cfg(feature = "probes")]
-pub use probes::pause_probes;
-
+mod round_probes;
 #[cfg(feature = "probes")]
-pub(crate) fn occlusion_probe() -> Result<String, String> {
-    let level = sim::determinism::proving_ground();
-    let left = sim::determinism::ground_point(-2.0, 0.0, 1.0);
-    let right = sim::determinism::ground_point(2.0, 0.0, 1.0);
-    let beside_wall = sim::determinism::ground_point(0.05, 3.0, 1.0);
-
-    let mut world =
-        sim::SimWorld::new(sim::WorldConfig::one_seat(), level).map_err(|e| e.to_string())?;
-    let shut = world.snapshot();
-    let shut_states = world.level().states_in(&shut);
-    let open_states = world.level().states_open_in(&shut);
-
-    let shut_blocked = occluded(world.level(), shut_states.as_deref(), left, right);
-    let open_clear = !occluded(world.level(), open_states.as_deref(), left, right);
-    let side_clear = !occluded(world.level(), shut_states.as_deref(), left, beside_wall);
-
-    let mut tracker = HoldOcclusion::default();
-    let key = HoldOcclusion::key("loop", Vec3::new(1.0, 2.0, 3.0));
-    let start_ok = (tracker.step(key.clone(), false, 0.0) - 1.0).abs() < 1e-6;
-    let half = tracker.step(key.clone(), true, OCCLUSION_RAMP_MS / 2.0);
-    let half_ok = (half - 0.625).abs() < 1e-4;
-    let full = tracker.step(key, true, OCCLUSION_RAMP_MS / 2.0);
-    let full_ok = (full - MUFFLED).abs() < 1e-6;
-
-    // Verify ray_cache retains entries while listener/doors stay fixed and
-    // clears on listener movement (>15 cm) or door state change.
-    tracker.begin_frame(Some(left), shut_states.as_deref());
-    let q_right = HoldOcclusion::cell(right);
-    tracker.ray_cache.insert(q_right, true);
-    tracker.begin_frame(Some(left), shut_states.as_deref());
-    let cache_kept = tracker.ray_cache.get(&q_right) == Some(&true);
-    tracker.begin_frame(Some(left), open_states.as_deref());
-    let cache_cleared_doors = tracker.ray_cache.is_empty();
-    tracker.ray_cache.insert(q_right, false);
-    tracker.begin_frame(
-        Some([left[0] + 1.0, left[1], left[2]]),
-        open_states.as_deref(),
-    );
-    let cache_cleared_move = tracker.ray_cache.is_empty();
-    let cache_ok = cache_kept && cache_cleared_doors && cache_cleared_move;
-
-    sim::probe::check(
-        shut_blocked && open_clear && side_clear && start_ok && half_ok && full_ok && cache_ok,
-        format!(
-            "shut={shut_blocked}, open={open_clear}, side={side_clear}, ramp=({start_ok},{half:.3},{full:.3}), cache={cache_ok}"
-        ),
-    )
-}
+mod wall_probes;
+#[cfg(feature = "probes")]
+pub use echo_probes::probes as echo_probes;
+#[cfg(feature = "probes")]
+pub use place_probes::{headphone_probes, own_loop_probes};
+#[cfg(feature = "probes")]
+pub use probes::pause_probes;
+#[cfg(feature = "probes")]
+pub use round_probes::probes as doorway_probes;
+#[cfg(feature = "probes")]
+pub use wall_probes::probes as wall_probes;

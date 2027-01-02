@@ -27,8 +27,10 @@ use crate::vector::sub;
 
 mod cells;
 mod obstacles;
+mod ways;
 use cells::{Grid, Span};
 pub use obstacles::Obstacle;
+pub use ways::Ways;
 
 type Vec3 = [f32; 3];
 

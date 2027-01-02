@@ -7,26 +7,32 @@ use std::process::ExitCode;
 /// A group's name and what runs it.
 type Group = (&'static str, fn() -> sim::probe::Checks);
 
-/// The groups, in slice order.
+/// The groups, in slice order. The checks of vehicles and space that need neither the game nor its
+/// files are in `vehicle_probes::groups`.
 const GROUPS: &[Group] = &[
-    ("containers", sim::containers::probes),
-    ("drivers", sim::drivers::probes),
-    ("switch", sim::switch::probes),
-    ("coop talk", sim::coop_talk::probes),
-    ("coop items", sim::coop_items::probes),
-    ("scaling", sim::scaling::probes),
-    ("enemy scaling", sim::combat::balance_probes::probes),
+    ("containers", ::sim_probes::containers::probes),
+    ("drivers", ::sim_probes::drivers::probes),
+    ("switch", ::sim_probes::switch::probes),
+    ("coop talk", ::sim_probes::coop_talk::probes),
+    ("coop items", ::sim_probes::coop_items::probes),
+    ("scaling", ::sim_probes::scaling::probes),
+    ("enemy scaling", ::sim_probes::combat::balance_probes::probes),
     ("encounter count", session::encounters::probes),
     ("made creatures", session::made_probes),
     ("speeds", speeds),
     ("creature_blades", creature_blades),
     ("k1 force costs", k1_force_costs),
-    ("scene", sim::scene_probes::all),
-    ("cantina", sim::cantina_probes::probes),
+    ("scene", ::sim_probes::scene_probes::all),
+    ("cantina", ::sim_probes::cantina_probes::probes),
     ("dialog camera", crate::play_view::shot_probes),
     ("clip events", kjk_game::clip_events::probes),
     ("grunts", kjk_game::grunts::probes),
     ("sound pause", kjk_game::sound::pause_probes),
+    ("room echo", kjk_game::sound::echo_probes),
+    ("walls and distance", kjk_game::sound::wall_probes),
+    ("doorways", kjk_game::sound::doorway_probes),
+    ("own loops", kjk_game::sound::own_loop_probes),
+    ("headphones", kjk_game::sound::headphone_probes),
     ("event clock", sim::combat::fighter::event_clock_probes),
     ("injection lands", sim::combat::items::injection_probes),
     ("battle music", kjk_game::battle_music::probes),
@@ -42,15 +48,20 @@ const GROUPS: &[Group] = &[
     ("stim effect", kjk_game::stim_fx::probes),
     ("camera sizes", kjk_game::display::probes),
     ("sharpening", kjk_game::sharpen::probes),
+    ("smoothing", kjk_game::temporal::probes),
     ("scene hold", kjk_game::scene_hold_probes),
     ("legacy blend", game_render::legacy_blend_probes),
     ("entity culling", game_render::entity_cull_probes),
+    ("sky of a turret fight", game_render::sky_box_probes),
     ("first pose", game_render::first_pose_probes),
     ("tonemapping", kjk_game::rolloff::probes),
     ("gpu load check", kjk_game::load_check_probes),
     ("video memory", kjk_game::video_memory::probes),
     ("video memory authority", video_memory_authority_probes),
-    ("background pipelines", kjk_game::pipelines::background_probes),
+    (
+        "background pipelines",
+        kjk_game::pipelines::background_probes,
+    ),
     ("fsr context", kjk_game::fsr_release_probes),
     ("klm lightmap", klm_lightmap_probes),
     ("fitted lights", game_render::fitted_lights::probes),
@@ -68,6 +79,7 @@ const GROUPS: &[Group] = &[
     ("texture sort key", game_render::material::sort_key_probes),
     ("room objects", game_render::material::room_object_probes),
     ("scene visuals", game_render::spawn::visual_probes),
+    ("draw order", game_render::material::draw_order_probes),
     ("transparency hints", game_render::material::hint_probes),
     ("skins and meshes", game_render::mesh_shapes_probes),
     ("pbr material", game_render::material::pbr_probes),
@@ -100,6 +112,7 @@ const GROUPS: &[Group] = &[
     ("dlss5 readiness", kjk_game::exposure::probes),
     ("stance sets table", kjk_game::stance_sets::probes),
     ("flinch", kjk_game::acting::flinch_probes),
+    ("animations of mods", kjk_game::mod_anim_probes::probes),
     ("kept on", kjk_game::acting::kept_probes),
     ("creature_attack", kjk_game::acting::attack_probes),
     ("baton swing view", kjk_game::acting::baton_swing_probes),
@@ -111,9 +124,13 @@ const GROUPS: &[Group] = &[
     ),
     (
         "status summary after a load",
-        kjk_game::progress::reload_probes,
+        || kjk_game::progress::reload_probes(::sim_probes::coop_talk::fall_and_reload()),
     ),
     ("screen shake", kjk_game::script_fx::shake_probes),
+    (
+        "effects outside of areas",
+        kjk_game::script_fx::outside_of_areas_probes,
+    ),
     ("effect head node", kjk_game::script_fx::head_node_probes),
     ("effect aim", kjk_game::script_fx::aim_probes),
     ("beam source", kjk_game::script_fx::beam_source_probes),
@@ -133,12 +150,12 @@ const GROUPS: &[Group] = &[
     ("bark range", kjk_game::bark_view::probes),
     ("transcript tokens", kjk_game::transcript::probes),
     ("dialogue check", crate::scene_check::probes),
-    ("falls", sim::falls::probes),
-    ("arrivals", sim::arrival_probes::probes),
-    ("remote", sim::remote_probes),
-    ("arena", sim::arena_probes::probes),
-    ("cheats", sim::cheats_probes::probes),
-    ("party", sim::party::probes),
+    ("falls", ::sim_probes::falls::probes),
+    ("arrivals", ::sim_probes::arrival_probes::probes),
+    ("remote", ::sim_probes::remote_probes),
+    ("arena", ::sim_probes::arena_probes::probes),
+    ("cheats", ::sim_probes::cheats_probes::probes),
+    ("party", ::sim_probes::party::probes),
     ("party choice", sim::script::party_choice::probes),
     ("lobby", session::lobby::probes),
     ("lobby host", kjk_game::lobby_host::probes),
@@ -155,8 +172,11 @@ const GROUPS: &[Group] = &[
     ("checkpoint saves", saves::checkpoint_probes),
     ("settings file", kjk_game::settings::file_probes),
     ("seat tokens", kjk_game::seat_tokens::probes),
-    ("leader key", kjk_game::leader_view::probes),
-    ("flight", sim::flight::probes),
+    ("own character", kjk_game::own_character::probes),
+    ("leader key", || {
+        kjk_game::leader_view::probes(::sim_probes::drivers::droid_take)
+    }),
+    ("flight", ::sim_probes::flight::probes),
     ("crash", kjk_game::crash::probes),
     ("shader bounds", kjk_game::shader_checks::probes),
     ("system shaders", kjk_game::shader_checks::system_probes),
@@ -170,12 +190,14 @@ const GROUPS: &[Group] = &[
     ("shadow cutouts", game_render::shadow_tiles::probes),
     ("room queries", kjk_game::room_query_probes),
     ("autosave", kjk_game::sim_host::autosave_probes),
+    ("save thread", kjk_game::sim_host::save_thread_probes),
     ("solo reload", kjk_game::solo_reload_probes),
     (
         "perfect-block slow motion",
         kjk_game::sim_host::slow_motion_probes,
     ),
     ("look", kjk_game::sim_host::look_probes),
+    ("scripted walk", kjk_game::scripted_walk::probes),
     ("loading hold", kjk_game::sim_host::loading_hold_probes),
     ("area left goes", kjk_game::lifecycle_view::area_left_probes),
     ("shader cache file", kjk_game::pipeline_disk_cache::probes),
@@ -186,14 +208,14 @@ const GROUPS: &[Group] = &[
     ("duel bars", game_action_hud::duel_view::probes),
     ("report", kjk_game::report::probes),
     ("report verbs", crate::report_verbs::probes),
-    ("minigame", sim::minigame::probes::probes),
-    ("minigame tsl", sim::minigame::tsl_probes::probes),
-    ("minigame swoop", sim::minigame::swoop_probes::probes),
+    ("minigame", ::sim_probes::minigame::probes::probes),
+    ("minigame tsl", ::sim_probes::minigame::tsl_probes::probes),
+    ("minigame swoop", ::sim_probes::minigame::swoop_probes::probes),
     ("minigame tracks", session::minigame_probes),
-    ("galaxy and end", sim::galaxy::probes),
-    ("pazaak", sim::pazaak::probes::probes),
+    ("galaxy and end", ::sim_probes::galaxy::probes),
+    ("pazaak", ::sim_probes::pazaak::probes::probes),
     ("pazaak view", crate::pazaak_view::probes),
-    ("feats", sim::feats::probes),
+    ("feats", ::sim_probes::feats::probes),
     ("feat list", kjk_game::character::feat_list_probes),
     (
         "upgrade requirements",
@@ -202,29 +224,30 @@ const GROUPS: &[Group] = &[
     ("muzzles", kjk_game::cast::muzzle_probes),
     ("grenade hand", kjk_game::cast::grenade_probes),
     ("gun ready", kjk_game::cast::ready_probes),
-    ("destroys", sim::destroys::probes),
-    ("remains by tag", sim::remains::wave_probes),
-    ("floor items", sim::floor_probes::probes),
-    ("reputation", sim::reputation_probes::probes),
-    ("tsl", sim::tsl_probes::probes),
-    ("tsl party", sim::tsl_probes::party_probes),
-    ("mod routines", sim::routine_probes::probes),
-    ("regeneration", sim::regen_probes::probes),
-    ("force points", sim::force_points_probes::probes),
-    ("min1hp damaged", sim::held_probes::probes),
+    ("destroys", ::sim_probes::destroys::probes),
+    ("remains by tag", ::sim_probes::remains::wave_probes),
+    ("floor items", ::sim_probes::floor_probes::probes),
+    ("reputation", ::sim_probes::reputation_probes::probes),
+    ("tsl", ::sim_probes::tsl_probes::probes),
+    ("area walk", ::sim_probes::area_walk_probes::probes),
+    ("tsl party", ::sim_probes::tsl_probes::party_probes),
+    ("mod routines", ::sim_probes::routine_probes::probes),
+    ("regeneration", ::sim_probes::regen_probes::probes),
+    ("force points", ::sim_probes::force_points_probes::probes),
+    ("min1hp damaged", ::sim_probes::held_probes::probes),
     ("duel rules", duel_rules_probes),
     ("grab", combat_action::grapples::grab_probes),
     ("grapples", crate::grapple_probes::probes),
     ("grapple contacts", kjk_game::grapple_view::probes),
     ("duelling", duelling_probes),
-    ("targeted", sim::trace::duelling_probes::targeted::probes),
-    ("deflection", sim::trace::deflection_probes::probes),
-    ("saber falls", sim::trace::saber_fall_probes::probes),
+    ("targeted", ::sim_probes::trace::duelling_probes::targeted::probes),
+    ("deflection", ::sim_probes::trace::deflection_probes::probes),
+    ("saber falls", ::sim_probes::trace::saber_fall_probes::probes),
     ("stance sets", stance_sets_probes),
-    ("weapon sets", sim::weapon_set_probes::probes),
-    ("aim", sim::aim_probes::probes),
+    ("weapon sets", ::sim_probes::weapon_set_probes::probes),
+    ("aim", ::sim_probes::aim_probes::probes),
     ("bloom", bloom_probes),
-    ("bloom shots", sim::bloom_shot_probes::probes),
+    ("bloom shots", ::sim_probes::bloom_shot_probes::probes),
     ("camera kick", crate::play_view::kick_probes),
     ("shoulder camera", crate::play_view::shoulder_probes),
     ("firing motion", kjk_game::recoil::probes),
@@ -238,13 +261,18 @@ const GROUPS: &[Group] = &[
     ("pistol grip key", game_action_hud::grip_view::probes),
     #[cfg(feature = "combat-action")]
     ("reticle view", game_action_hud::reticle_view::probes),
-    ("disruptor beams", kjk_game::shot_fx::probes),
+    ("disruptor beams", || {
+        kjk_game::shot_fx::probes(::sim_probes::drivers::led_party())
+    }),
     ("computer camera feeds", kjk_game::terminal::feed_probes),
     ("debug terminal menu", kjk_game::debug_terminal::probes),
     ("commands", commands::probes::probes),
     ("script rolls", console::probes::probes),
     #[cfg(feature = "combat-action")]
-    ("block reticle view", game_action_hud::block_reticle_view::probes),
+    (
+        "block reticle view",
+        game_action_hud::block_reticle_view::probes,
+    ),
     ("equip numbers", kjk_game::character::probes),
     (
         "kept item lists",
@@ -254,46 +282,91 @@ const GROUPS: &[Group] = &[
         "target block point",
         kjk_game::target_view::menu_node_probes,
     ),
-    ("interaction stepping", kjk_game::target_view::stepping_probes),
+    (
+        "interaction stepping",
+        kjk_game::target_view::stepping_probes,
+    ),
     #[cfg(feature = "combat-action")]
     ("hitmarkers", game_action_hud::hitmarker_view::probes),
     ("perfect block feedback", kjk_game::blade_fx::probes),
-    ("bulks", sim::bulk_probes::probes),
-    ("instances", sim::instance_probes::probes),
-    ("tucked", sim::tucked_probes::probes),
-    ("jam", sim::jam_probes::probes),
-    ("push", sim::push_probes::probes),
-    ("flee", sim::flee_probes::probes),
-    ("facing", sim::facing_probes::probes),
-    ("made_waypoint", sim::made_waypoint_probes::probes),
-    ("step down", sim::step_down_probes::probes),
-    ("doorway", sim::doorway_probes::probes),
+    ("airlock", ::sim_probes::airlock_probes::probes),
+    ("dunes", || {
+        vehicle_probes::dunes::probes(&kjk_game::discover())
+    }),
+    ("vehicle keys", kjk_game::vehicle_use::probes),
+    ("ports of pods", kjk_game::hatches::probes),
+    ("ships outside of windows", kjk_game::ship_inside::probes::probes),
+    ("hands and feet", kjk_game::limbs::probes::probes),
+    ("vehicle systems", vehicle_systems),
+    ("walls of pods", game_vehicles::look_probes::probes),
+    ("riders", game_vehicles::rider_probes::probes),
+    ("keys of vehicles nearby", game_vehicles::hint_probes::probes),
+    ("pieces of ships", game_vehicles::piece_probes::probes),
+    ("effects of parts", game_vehicles::trail_probes::probes),
+    ("outside of ships", game_vehicles::outside::probes::probes),
+    ("light in rooms", kjk_game::ship_rooms::probes),
+    ("sunlight in rooms", kjk_game::exterior_sun::probes::probes),
+    ("doorways into another cell", kjk_game::doorway_cut::probes::probes),
+    ("materials at a doorway", game_render::doorway_view::probes::probes),
+    ("sky behind a doorway", kjk_game::space_view_probes::probes),
+    ("shutters of ships", kjk_game::ship_inside::window_probes::probes),
+    ("day and night at ports", day_and_night),
+    ("ship sounds", kjk_game::ship_sounds::probes::probes),
+    ("hull shake", kjk_game::hull_shake::probes::probes),
+    ("space pictures", crate::space_pictures::probes::probes),
+    ("vehicles in KOTOR's mode", kjk_game::combat_modes::seat_probes),
+    ("joystick", kjk_game::joystick::probes),
+    ("planets of the games", crate::space_probes::probes),
+    ("stage in space", crate::space_probes::stages),
+    ("landing places of the games", crate::space_probes::landings),
+    ("ships of the games", crate::space_probes::insides),
+    ("ports of the games", crate::space_probes::ports),
+    ("free landing places", crate::space_probes::searches),
+    ("view of a landing", kjk_game::landing_view_probes::probes),
+    (
+        "saves with flights",
+        kjk_game::campaign_host::probes::probes,
+    ),
+    (
+        "autosaves in flights",
+        kjk_game::flight_autosave::probes::probes,
+    ),
+    ("bulks", ::sim_probes::bulk_probes::probes),
+    ("instances", ::sim_probes::instance_probes::probes),
+    ("tucked", ::sim_probes::tucked_probes::probes),
+    ("jam", ::sim_probes::jam_probes::probes),
+    ("push", ::sim_probes::push_probes::probes),
+    ("flee", ::sim_probes::flee_probes::probes),
+    ("facing", ::sim_probes::facing_probes::probes),
+    ("made_waypoint", ::sim_probes::made_waypoint_probes::probes),
+    ("step down", ::sim_probes::step_down_probes::probes),
+    ("doorway", ::sim_probes::doorway_probes::probes),
     ("bulks in the games", bulks),
-    ("dual pistols", sim::pair_probes::probes),
-    ("tsl effects", sim::effects_probes::probes),
-    ("paralyzed talker", sim::uses::paralyzed_talker_probes),
-    ("action point sight", sim::uses::action_point_sight_probes),
-    ("untrained skills", sim::stealth::untrained_probes),
-    ("tsl force", sim::force_probes::probes),
-    ("classic force", sim::force_probes::classic::probes),
+    ("dual pistols", ::sim_probes::pair_probes::probes),
+    ("tsl effects", ::sim_probes::effects_probes::probes),
+    ("paralyzed talker", ::sim_probes::uses::paralyzed_talker_probes),
+    ("action point sight", ::sim_probes::uses::action_point_sight_probes),
+    ("untrained skills", ::sim_probes::stealth::untrained_probes),
+    ("tsl force", ::sim_probes::force_probes::probes),
+    ("classic force", ::sim_probes::force_probes::classic::probes),
     ("classic force scripts", crate::classic_force_probes::probes),
     ("knocked down clips", kjk_game::gait_probes::fall_probes),
-    ("force fixes", sim::force_probes::fixes::probes),
-    ("power shapes", sim::force_probes::shapes::probes),
-    ("force scream", sim::scream_probes::probes),
-    ("holds", sim::hold_probes::probes),
-    ("power and feat cycle", sim::power_cycle_probes::probes),
-    ("medpac hits", sim::medpac_hit_probes::probes),
-    ("power rows", sim::power_rows_probes::probes),
-    ("companion talents", sim::companion_talent_probes::probes),
-    ("enemy talents", sim::companion_talent_probes::enemy_probes),
-    ("companion choices", sim::choice_probes::probes),
-    ("enemy choices", sim::enemy_choice_probes::probes),
-    ("feat steering", sim::picks_probes::steer_probes),
-    ("feat choices", sim::feat_choice_probes::probes),
-    ("special choices", sim::special_choice_probes::probes),
-    ("armour bars powers", sim::armour_force_probes::probes),
-    ("ute encounters", sim::spawner_probes::probes),
+    ("force fixes", ::sim_probes::force_probes::fixes::probes),
+    ("power shapes", ::sim_probes::force_probes::shapes::probes),
+    ("force scream", ::sim_probes::scream_probes::probes),
+    ("holds", ::sim_probes::hold_probes::probes),
+    ("power and feat cycle", ::sim_probes::power_cycle_probes::probes),
+    ("medpac hits", ::sim_probes::medpac_hit_probes::probes),
+    ("power rows", ::sim_probes::power_rows_probes::probes),
+    ("companion talents", ::sim_probes::companion_talent_probes::probes),
+    ("enemy talents", ::sim_probes::companion_talent_probes::enemy_probes),
+    ("companion choices", ::sim_probes::choice_probes::probes),
+    ("enemy choices", ::sim_probes::enemy_choice_probes::probes),
+    ("feat steering", ::sim_probes::picks_probes::steer_probes),
+    ("feat choices", ::sim_probes::feat_choice_probes::probes),
+    ("special choices", ::sim_probes::special_choice_probes::probes),
+    ("armour bars powers", ::sim_probes::armour_force_probes::probes),
+    ("ute encounters", ::sim_probes::spawner_probes::probes),
     (
         "ute encounters in the games",
         crate::ute_encounter_probes::probes,
@@ -304,26 +377,26 @@ const GROUPS: &[Group] = &[
         crate::seated_probes::probes,
     ),
     ("influence", sim::script::influence::probes),
-    ("presentation", sim::presentation_probes::probes),
-    ("sheath", sim::strikes::sheath_probes),
-    ("blade taken", sim::strikes::blade_taken_probes),
-    ("bystander", sim::strikes::bystander_probes),
+    ("presentation", ::sim_probes::presentation_probes::probes),
+    ("sheath", ::sim_probes::strikes::sheath_probes),
+    ("blade taken", ::sim_probes::strikes::blade_taken_probes),
+    ("bystander", ::sim_probes::strikes::bystander_probes),
     ("fists", fist_probes),
     ("baton", baton_probes),
-    ("minds", sim::minds_probes),
-    ("battle ring", sim::battle_ring_probes),
-    ("pace", sim::pace_probes::probes),
-    ("party fights", sim::party_fights_probes::probes),
-    ("downed switch", sim::party_fights_probes::passing),
-    ("body", sim::motion::body_probes::probes),
-    ("prop steps", sim::motion::prop_step_probes::probes),
-    ("heap flank", sim::motion::prop_step_probes::heap_probes),
-    ("unbury", sim::motion::unbury_probes::probes),
-    ("talk ends", sim::talk_end_probes::probes),
-    ("chained dialogue", sim::talk_end_probes::chained_probes),
-    ("speakers", sim::speaker_probes::probes),
-    ("persuade roll", sim::persuade_roll_probes::probes),
-    ("academy surrender", sim::academy_surrender_probes::probes),
+    ("minds", ::sim_probes::minds_probes),
+    ("battle ring", ::sim_probes::battle_ring_probes),
+    ("pace", ::sim_probes::pace_probes::probes),
+    ("party fights", ::sim_probes::party_fights_probes::probes),
+    ("downed switch", ::sim_probes::party_fights_probes::passing),
+    ("body", ::sim_probes::motion::body_probes::probes),
+    ("prop steps", ::sim_probes::motion::prop_step_probes::probes),
+    ("heap flank", ::sim_probes::motion::prop_step_probes::heap_probes),
+    ("unbury", ::sim_probes::motion::unbury_probes::probes),
+    ("talk ends", ::sim_probes::talk_end_probes::probes),
+    ("chained dialogue", ::sim_probes::talk_end_probes::chained_probes),
+    ("speakers", ::sim_probes::speaker_probes::probes),
+    ("persuade roll", ::sim_probes::persuade_roll_probes::probes),
+    ("academy surrender", ::sim_probes::academy_surrender_probes::probes),
     ("harness chase", crate::playthrough::probes),
     ("harness walls", crate::playthrough::wall_probes),
     ("harness fallen", crate::playthrough::fallen_probes),
@@ -332,12 +405,15 @@ const GROUPS: &[Group] = &[
     ("harness draw", crate::playthrough::draw_probes),
     ("creation", crate::creation_probes::probes),
     ("item text", crate::item_text_probes::probes),
-    ("workbench", sim::workshop_probes::probes),
-    ("own items", sim::own_item_probes::probes),
+    ("workbench", ::sim_probes::workshop_probes::probes),
+    ("own items", ::sim_probes::own_item_probes::probes),
     ("tsl workbench", crate::workbench_probes::probes),
     ("weapons view", crate::weapons::view_probes),
     ("hilt_stow", kjk_game::hilt_stow::probes),
     ("seat models", kjk_game::play::seat_probes),
+    ("bodies in a joined game", || {
+        kjk_game::play::joined_seat_probes(crate::builtin_combat_modes())
+    }),
     ("held states", kjk_game::held_probes::probes),
     ("up again", kjk_game::rise_probes::probes),
     ("cloth turns", kjk_game::loose_turn_probes::probes),
@@ -345,6 +421,7 @@ const GROUPS: &[Group] = &[
     ("foot plant", kjk_game::foot_plant_probes::probes),
     ("head look", kjk_game::head_look_probes::probes),
     ("transition snaps", kjk_game::transition_probes::probes),
+    ("people behind doorways", kjk_game::doorway_probes::probes),
     ("mod apart", kjk_game::stage::mod_probes),
     ("clips", clips),
     ("sound sets", sound_sets),
@@ -356,9 +433,126 @@ const GROUPS: &[Group] = &[
     ("rows by label", crate::rows_by_label_probes::probes),
     ("real mods", crate::real_mods_probes::probes),
     ("sith bleed", crate::sith_bleed_probes::probes),
+    ("space stage", crate::net_host_space_probes::probes),
+    (
+        "areas of the space stage",
+        crate::net_host_space_probes::areas,
+    ),
+    ("areas of a server", crate::server_areas_probes::probes),
+    ("mod check", crate::mod_check_probes::probes),
+    ("event log", ::sim_probes::event_log_probes::probes),
+    ("mod events", crate::mod_event_probes::events),
+    ("mod campaigns", crate::mod_event_probes::campaigns),
+    ("mod factions", crate::mod_event_probes::factions),
+    ("mod interactions", crate::mod_event_probes::interactions),
+    ("mod screens", crate::mod_event_probes::screens),
+    #[cfg(feature = "wasm-mods")]
+    (
+        "mod screens in the game",
+        kjk_game::mod_screen_probes::probes,
+    ),
+    ("fifty mods", crate::mod_event_probes::fifty),
+    ("mod vehicles", crate::mod_event_probes::vehicles),
     ("power registry", crate::power_registry_probes::probes),
     ("saber styles", crate::saber_styles_probes::probes),
 ];
+
+/// Every system that draws vehicles, ships and space can start with the renderer of the game.
+fn vehicle_systems() -> sim::probe::Checks {
+    use kjk_game::system_probes::{can_start, finds_a_conflict, vehicles};
+    vec![
+        ("the systems of vehicles and space start", can_start(vehicles)),
+        (
+            "the systems that draw vehicles start",
+            can_start(|app| crate::add_vehicle_views(app, crate::VehicleViews::default())),
+        ),
+        (
+            "a project leaves out one of the views of vehicles",
+            own_views(),
+        ),
+        ("a project adds a crate of its own", own_crate()),
+        ("a skipped check fails with --need-games", skipped()),
+        (
+            "a system that asks for the same twice is found",
+            finds_a_conflict(),
+        ),
+    ]
+}
+
+/// Both ways to say that a check was skipped count, and no other text does.
+fn skipped() -> Result<String, String> {
+    let texts = [
+        "skipped: no K1 install",
+        "the game is not installed: skipped",
+        "3 boxes met, and 2 skipped ones",
+    ];
+    let passes = texts.map(|text| sim::probe::not_skipped(Ok(text.to_string())).is_ok());
+    sim::probe::check(
+        passes == [false, false, true],
+        format!("whether the checks with the texts {texts:?} pass: {passes:?}"),
+    )
+}
+
+/// The drawing, the lines on the screen and the cameras are three plugins. Without one of them the
+/// others are still there.
+fn own_views() -> Result<String, String> {
+    use crate::VehicleViews;
+    let none = VehicleViews {
+        drawing: false,
+        hud: false,
+        cameras: false,
+    };
+    let count = |views| {
+        kjk_game::system_probes::systems_of(|app| {
+            crate::add_vehicle_views(app, views);
+        })
+    };
+    let all = count(VehicleViews::default());
+    let drawing = count(VehicleViews {
+        drawing: true,
+        ..none
+    });
+    let hud = count(VehicleViews { hud: true, ..none });
+    let has_camera = |cameras| {
+        let mut app = bevy::prelude::App::new();
+        crate::add_vehicle_views(&mut app, VehicleViews { cameras, ..none });
+        let world = app.world();
+        world.contains_resource::<kjk_game::hud_api::VehicleCamera>()
+    };
+    let cameras = [true, false].map(has_camera);
+    // The schedules of an empty app have systems of their own.
+    let empty = count(none);
+    let parts = [drawing, hud].map(|part| part.saturating_sub(empty));
+    sim::probe::check(
+        parts.iter().all(|part| *part > 0)
+            && all == empty + parts[0] + parts[1]
+            && cameras == [true, false],
+        format!(
+            "the drawing has {} systems and the lines on the screen {}. All together are {}. With and without the cameras: {cameras:?}",
+            parts[0],
+            parts[1],
+            all - empty
+        ),
+    )
+}
+
+/// The game of a project has the crates of kjk and the ones of the project.
+fn own_crate() -> Result<String, String> {
+    use vehicle_probes::engine_parts::{dunes, has_dunes};
+    let engine = crate::engine_with(&[dunes]).map_err(|why| why.to_string())?;
+    let ids: Vec<&str> = engine.plugins().iter().map(|plugin| plugin.id).collect();
+    let usual = has_dunes(crate::engine())?;
+    sim::probe::check(
+        has_dunes(&engine)? && !usual && ids.len() == crate::engine().plugins().len() + 1,
+        format!("the crates are {ids:?}"),
+    )
+}
+
+/// The sky and the light of the ports on planets, whose records need no files of a game.
+fn day_and_night() -> sim::probe::Checks {
+    let ports = kjk_game::installs::stage_ports_of(crate::engine());
+    kjk_game::port_sky::probes::probes(ports)
+}
 
 /// The scripts' and conversations' clips (`session::clip_probes`), on K1's
 /// and TSL's data where this machine has the installs.
@@ -488,12 +682,21 @@ fn speeds() -> sim::probe::Checks {
     )
 }
 
-/// Runs every group, or with `only` the groups and cases it names
-/// (comma-separated); fails if any check fails.
-pub fn probes(only: Option<&str>) -> ExitCode {
+/// The groups that run only when `only` names them: the drives over the dunes of both games, and a
+/// search that checks nothing.
+const ONLY_NAMED: [&str; 2] = ["dunes", "free landing places"];
+
+/// Runs every group of [`GROUPS`], or with `only` the groups and cases it
+/// names (comma-separated); fails if any check fails, or if a name is the
+/// name of no group and no case. With `needs_games` a skipped check fails too.
+///
+/// The groups of `vehicle_probes` take longer than all others together, and
+/// the program `vehicles` runs them. Here they run only when `only` names one
+/// of them, or a case that no other group has.
+pub fn probes(only: Option<&str>, needs_games: bool) -> ExitCode {
     // The game's groups, then those of the rendering systems in crates of
     // their own that the program installed (`SystemCrate::probes`).
-    let groups: Vec<&Group> = GROUPS
+    let own: Vec<&Group> = GROUPS
         .iter()
         .chain(
             kjk_game::systems::installed()
@@ -501,6 +704,10 @@ pub fn probes(only: Option<&str>) -> ExitCode {
                 .flat_map(|system| system.probes),
         )
         .collect();
+    let of_vehicles = (vehicle_probes::groups::GROUPS.iter())
+        .filter(|(name, _)| own.iter().all(|(group, _)| group != name));
+    let first_of_vehicles = own.len();
+    let groups: Vec<&Group> = own.iter().copied().chain(of_vehicles).collect();
     let wanted: Option<Vec<&str>> = only.map(|only| only.split(',').map(str::trim).collect());
     let picked = |name: &str| wanted.as_ref().is_none_or(|wanted| wanted.contains(&name));
     let groups_only = wanted.as_ref().is_some_and(|wanted| {
@@ -511,9 +718,15 @@ pub fn probes(only: Option<&str>) -> ExitCode {
     });
     let mut failed = 0;
     let mut facts = Vec::new();
-    for (group, run) in groups {
+    let mut ran = std::collections::BTreeSet::new();
+    for (nth, (group, run)) in groups.into_iter().enumerate() {
         let whole = picked(group);
-        if groups_only && !whole {
+        let is_found = |wanted: &Vec<&str>| wanted.iter().all(|name| ran.contains(name));
+        let only_named = ONLY_NAMED.contains(group) || nth >= first_of_vehicles;
+        let is_named = whole && wanted.is_some();
+        if groups_only && !whole
+            || only_named && !is_named && wanted.as_ref().is_none_or(is_found)
+        {
             continue;
         }
         let cases: Vec<_> = run()
@@ -524,7 +737,13 @@ pub fn probes(only: Option<&str>) -> ExitCode {
             continue;
         }
         outln!("{group}:");
+        ran.insert(*group);
         for (name, result) in cases {
+            ran.insert(name);
+            let result = match needs_games {
+                true => sim::probe::not_skipped(result),
+                false => result,
+            };
             let (mark, detail) = match &result {
                 Ok(detail) => ("ok  ", detail),
                 Err(detail) => ("FAIL", detail),
@@ -536,7 +755,16 @@ pub fn probes(only: Option<&str>) -> ExitCode {
             }));
         }
     }
+    if let Err(why) = sim::probe::all_fit(wanted.as_deref().unwrap_or(&[]), |name| ran.contains(name)) {
+        outln!("  FAIL the names in --only: {why}");
+        failed += 1;
+    }
     outln!("sim probes: {} checks, {failed} failed", facts.len());
+    if wanted.is_none() {
+        outln!(
+            "The checks of vehicles and space did not run. This command runs them: cargo run --release -p vehicle_probes --example vehicles"
+        );
+    }
     crate::run_files::write_facts(serde_json::json!({
         "verb": "sim probes", "checks": facts, "failed": failed,
     }));
@@ -549,38 +777,38 @@ pub fn probes(only: Option<&str>) -> ExitCode {
 
 fn bloom_probes() -> sim::probe::Checks {
     let mut checks = combat_action::fire::bloom_probes::probes();
-    checks.extend(sim::combat::bloom_probes::probes());
+    checks.extend(::sim_probes::combat::bloom_probes::probes());
     checks
 }
 
 fn duel_rules_probes() -> sim::probe::Checks {
-    let mut checks = sim::trace::duel_probes::probes();
+    let mut checks = ::sim_probes::trace::duel_probes::probes();
     checks.extend(combat_action::sabers::probes::duel_probes());
     checks
 }
 
 fn duelling_probes() -> sim::probe::Checks {
     let mut checks = combat_action::mind::pace_probes::probes();
-    checks.extend(sim::trace::duelling_probes::probes());
+    checks.extend(::sim_probes::trace::duelling_probes::probes());
     checks.extend(combat_action::sabers::probes::duelling_probes());
     checks
 }
 
 fn stance_sets_probes() -> sim::probe::Checks {
-    let mut checks = sim::trace::stance_probes::probes();
+    let mut checks = ::sim_probes::trace::stance_probes::probes();
     checks.extend(combat_action::sabers::probes::stance_probes());
     checks
 }
 
 fn fist_probes() -> sim::probe::Checks {
-    let mut checks = sim::strikes::fist_probes();
+    let mut checks = ::sim_probes::strikes::fist_probes();
     let at = checks.len().saturating_sub(1);
     checks.insert(at, combat_action::strikes::doorway_punch_probe());
     checks
 }
 
 fn baton_probes() -> sim::probe::Checks {
-    let mut checks = sim::strikes::baton_probes();
+    let mut checks = ::sim_probes::strikes::baton_probes();
     let at = checks.len().min(3);
     checks.insert(at, combat_action::strikes::baton_cadence_probe());
     checks

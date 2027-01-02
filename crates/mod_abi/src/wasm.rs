@@ -142,26 +142,6 @@ pub const SIM_ERR_PAUSED_FORBIDDEN: i32 = -7;
 /// Pure import (available in both hot and cold hooks): read an immutable
 /// custom record pack entry by 64-bit `TagId` + key string.
 pub const IMPORT_RECORD_GET: &str = "record_get";
-/// Cold-only host import: synchronous read-only cross-mod service RPC.
-pub const IMPORT_SERVICE_CALL: &str = "service_call";
-/// Cold-only host import: check whether a service interface is provided.
-pub const IMPORT_SERVICE_HAS: &str = "service_has";
-/// Cold-only host import: read a key from this mod's `ModKvStore`.
-pub const IMPORT_KV_GET: &str = "kv_get";
-/// Cold-only host import: write a key into this mod's `ModKvStore`.
-pub const IMPORT_KV_SET: &str = "kv_set";
-/// Cold-only host import: remove a key from this mod's `ModKvStore`.
-pub const IMPORT_KV_REMOVE: &str = "kv_remove";
-/// Cold-only host import: read an entity component row owned by this mod.
-pub const IMPORT_COMP_GET: &str = "comp_get";
-/// Cold-only host import: write an entity component row owned by this mod.
-pub const IMPORT_COMP_SET: &str = "comp_set";
-/// Cold-only host import: remove an entity component row owned by this mod.
-pub const IMPORT_COMP_REMOVE: &str = "comp_remove";
-/// Cold-only host import: emit an event onto `ModEventBus`.
-pub const IMPORT_EVENT_EMIT: &str = "event_emit";
-/// Cold-only host import: draw a deterministic `u32` from this mod's isolated RNG.
-pub const IMPORT_RNG_U32: &str = "rng_u32";
 
 /// Maximum synchronous RPC call nesting depth (`active_mods: [u32; 4]`).
 pub const MAX_RPC_DEPTH: usize = 4;

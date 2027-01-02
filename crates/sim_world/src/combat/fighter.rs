@@ -11,6 +11,7 @@ use super::effects::{Effects, state};
 use super::force::ForceState;
 use super::gesture::Gesture;
 use super::grab::Grapple;
+use super::hold::{ActorLock, Faint};
 use super::idle::{Acting, Rest};
 use super::items::Pack;
 use super::sheet::{Delivery, Sheet, flags};
@@ -28,6 +29,9 @@ pub enum Life {
     Alive,
     Dead,
     Downed,
+    /// Lies on the ground and takes no part in the fight, but is not dead ([`Faint`]). Only mods
+    /// bring this about.
+    Unconscious,
 }
 
 /// A downed party member's fall: when, and who is reviving it.
@@ -384,6 +388,10 @@ pub struct Fighter {
     pub acting: Option<Acting>,
     pub gesture: Option<Gesture>,
     pub fallen: Option<Fallen>,
+    /// Set exactly while `life` is [`Life::Unconscious`].
+    pub faint: Option<Faint>,
+    /// An interaction holds the character.
+    pub lock: Option<ActorLock>,
     pub covert: Covert,
     pub sheath: Sheath,
     pub fake_until: u64,
@@ -435,6 +443,8 @@ impl Fighter {
             acting: None,
             gesture: None,
             fallen: None,
+            faint: None,
+            lock: None,
             covert: Covert::default(),
             sheath: Sheath::Fight,
             fake_until: 0,
@@ -460,7 +470,7 @@ impl Fighter {
     /// Knocked down for `ms` from `now`, unless in a grapple finisher.
     #[inline]
     pub fn knock_down(&mut self, now: u64, ms: u64) {
-        if self.grapple.is_none() {
+        if !self.is_held() {
             self.saber.knock_down(now, ms);
         }
     }
@@ -503,13 +513,17 @@ impl Fighter {
         match self.sheath {
             Sheath::Holstered | Sheath::Holstering => true,
             Sheath::Lit | Sheath::Drawn => false,
-            Sheath::Fight => {
-                self.target.is_none()
-                    && self.combat_until <= now
-                    && self.saber.out_until <= now
-                    && !self.faking(now)
-            }
+            Sheath::Fight => self.target.is_none() && !self.fighting(now),
         }
+    }
+
+    /// Whether it fights at `now` (sim ms): it hit, was hit or attacked
+    /// within the last `COMBAT_MS`. A weapon in the hand alone is no fight.
+    /// The hand keeps the weapon after a surrender, for as long as somebody
+    /// still targets the character.
+    #[inline]
+    pub fn fighting(&self, now: u64) -> bool {
+        self.in_combat(now) || self.saber.out_until > now
     }
 
     #[inline]
@@ -525,6 +539,18 @@ impl Fighter {
     #[inline]
     pub fn downed(&self) -> bool {
         self.life == Life::Downed
+    }
+
+    #[inline]
+    pub fn unconscious(&self) -> bool {
+        self.life == Life::Unconscious
+    }
+
+    /// Whether a move with another character holds this one, so that it cannot do anything else.
+    /// It is a grab of the unarmed fight or an interaction of a mod.
+    #[inline]
+    pub fn is_held(&self) -> bool {
+        self.grapple.is_some() || self.lock.is_some()
     }
 
     #[inline]

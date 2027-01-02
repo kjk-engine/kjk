@@ -16,10 +16,11 @@ name = "kjk-studio"
 path = "src/kjk_studio.rs"
 
 [dependencies]
-kjk_studio = { path = "../kjk_studio" }
+kjk_studio = { path = "../kjk_studio", default-features = false }
 # The rendering systems in crates of their own (`kjk_game::systems`).
 game_grass = { path = "../game_grass" }
 game_effects.workspace = true
+game_space.workspace = true
 game_water.workspace = true
 game_fires.workspace = true
 game_sky.workspace = true
@@ -38,8 +39,12 @@ libc = { workspace = true, optional = true }
 wgpu = { version = "30", default-features = false, optional = true }
 
 [features]
+default = ["space", "vehicles"]
+# The vehicles and the star systems that come with kjk.
+vehicles = ["kjk_studio/vehicles"]
+space = ["kjk_studio/space"]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
-disk-shaders = ["kjk_studio/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_fires/disk-shaders", "game_impostors/disk-shaders", "game_sky/disk-shaders", "game_distance/disk-shaders", "game_blown_sand/disk-shaders", "game_heat/disk-shaders", "game_eyes/disk-shaders", "game_crowns/disk-shaders"]
+disk-shaders = ["kjk_studio/disk-shaders", "game_space/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_water/disk-shaders", "game_fires/disk-shaders", "game_impostors/disk-shaders", "game_sky/disk-shaders", "game_distance/disk-shaders", "game_blown_sand/disk-shaders", "game_heat/disk-shaders", "game_eyes/disk-shaders", "game_crowns/disk-shaders"]
 # A sampling heap profiler, started by `KJK_HEAP_PROFILE=<folder>`, that
 # writes what holds the memory by call stack (macOS only, `src/heap_profile.rs`).
 heap-profile = ["dep:libc", "dep:wgpu"]

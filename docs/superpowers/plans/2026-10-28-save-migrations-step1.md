@@ -32,7 +32,7 @@ dependencies.
 - No change to the sim hash. The bump file of this work names `save` only,
   with no `sim` line.
 - Don't touch `crates/saves` (the safety-net work is in flight there).
-- Permanent tests live only in `crates/approved_tests` (AGENT.md). The two
+- Permanent tests live only in `crates/approved_tests` (AGENTS.md). The two
   new approved tests, `old_saves_load` and `bump_files`, are named here for
   the owner's approval. Add their entries to `docs/TESTS.md`.
 - No `.kjkv` from a real game goes into the repo. Fixtures are code-built

@@ -15,27 +15,39 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use collision::UNIT;
 use sim_core::{LocalOwnerKey, Rebase, RigidXform};
+use sim_world::craft::CraftBody;
 use sim_world::motion::motion_flags;
 use sim_world::saber::Flight;
 
-use crate::math::{Vec3, add, scale};
+use crate::anchor::Moving;
+use crate::math::{add, scale};
 use crate::script::State;
 use crate::script::effects::Applied;
 use crate::snapshot::EntityState;
 use crate::world::Motion;
 
-/// Adds `more`, in metres per second, to the velocity of an entity, and to that
-/// of the saber it threw. Nothing is rounded when `more` is zero.
+/// Adds the velocity of `gained` to that of an entity, and to that of the saber
+/// it threw. A craft also spins faster by the spin of `gained`. Nothing is
+/// rounded when `gained` is zero.
 ///
 /// A body that a push slides back along the floor keeps its velocity
 /// (`motion_flags::PUSHED`). The slide measures its way over the floor it is
 /// on by that velocity.
 pub(crate) fn speed_up(
-    state: &mut EntityState,
-    motion: Option<&mut Motion>,
-    more: Vec3,
+    (state, motion, craft): (
+        &mut EntityState,
+        Option<&mut Motion>,
+        Option<&mut CraftBody>,
+    ),
+    gained: Moving,
     now_ms: u64,
 ) {
+    let more = gained.velocity;
+    if let Some(CraftBody { body, .. }) = craft {
+        body.vel = add(body.vel, more);
+        body.spin = add(body.spin, body.rot.inverse().turn_f32(gained.spin));
+        return;
+    }
     if more == [0.0; 3] {
         return;
     }
@@ -136,6 +148,26 @@ fn carry(from: &mut State, to: &mut State, id: u32) {
         |(victim, _)| *victim == id,
     );
     carry_effects(from, to, id);
+}
+
+/// Forgets the dead whose bodies are gone from the cell, with what they still held. `here` has the
+/// numbers of everybody in the cell. Somebody whose remains are still to come, or whose scripts
+/// still have something to do, is forgotten later.
+pub(crate) fn forget_the_dead(state: &mut State, here: &BTreeSet<u32>) {
+    let is_over = |id: &u32| {
+        !here.contains(id)
+            && !state.corpses.contains_key(id)
+            && !state.delayed.iter().any(|run| run.caller.0 == *id)
+            && !state.pending.iter().any(|run| run.caller.0 == *id)
+    };
+    let dead = state.watch.seen.iter().filter(|(_, last)| last.dead);
+    let gone: Vec<u32> = dead.map(|(id, _)| *id).filter(is_over).collect();
+    for id in gone {
+        carry(state, &mut State::default(), id);
+        for item in state.items.ids_held_by(id) {
+            state.items.remove(&item);
+        }
+    }
 }
 
 /// Takes the entries that are `mine` out of `list`, in their order.

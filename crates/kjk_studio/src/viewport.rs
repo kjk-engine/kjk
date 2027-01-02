@@ -81,6 +81,7 @@ pub(crate) fn viewport(
             crate::markers::draw(&painter, icons, &shown, state.editor.selected);
             labels(&painter, state, ui_state, camera, eye);
             crate::lighting::reach_in_view(&painter, state, camera, eye);
+            crate::hearing::in_view(&painter, state, camera, eye);
             // An edit that was refused says why over the view for a few
             // seconds, where the eye is.
             if let Some((when, why)) = &state.refusal
@@ -299,9 +300,20 @@ pub(crate) fn viewport(
                 ui_state.free_move = None;
             }
 
+            // The listening tool puts the listener where the pointer is.
+            let listens = ui_state.tool == Tool::Listen;
+            if listens
+                && !looking
+                && (response.clicked() || response.dragged_by(egui::PointerButton::Primary))
+                && let Some(at) = response.interact_pointer_pos()
+            {
+                let place = place_at(state, cameras, Some(Vec2::new(at.x, at.y)));
+                crate::hearing::stand(state, place);
+            }
             // A click picks what is under the pointer. With the measuring
             // tool it marks the place under the pointer instead.
             if response.clicked()
+                && !listens
                 && !on_gizmo
                 && let Some(at) = response.interact_pointer_pos()
             {
@@ -358,6 +370,7 @@ pub(crate) fn viewport(
             // A drag from an empty part of the view selects everything whose
             // marker lies in its box (with Ctrl, joins the selection).
             if response.drag_started_by(egui::PointerButton::Primary)
+                && !listens
                 && !on_gizmo
                 && !looking
                 && let Some(at) = response.interact_pointer_pos()
@@ -739,4 +752,47 @@ pub(crate) fn labels(
         painter.rect_filled(rect, 3.0, egui::Color32::from_black_alpha(140));
         painter.galley(rect.min + egui::vec2(2.0, 2.0), galley, colour);
     }
+}
+
+/// What each colour of the room echo overlay means, for the kinds of room this
+/// level has.
+pub(crate) fn echo_legend(ui: &mut egui::Ui, state: &EditorState) {
+    ui.label(egui::RichText::new("Room echo").strong());
+    let mut rooms = std::collections::BTreeMap::<u8, usize>::new();
+    for (_, kind) in &state.room_echoes {
+        *rooms.entry(*kind).or_default() += 1;
+    }
+    for (kind, count) in rooms {
+        let Some((_, [r, g, b, _])) = state::ECHO_FILLS.get(usize::from(kind)) else {
+            continue;
+        };
+        ui.horizontal(|ui| {
+            let (square, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+            (ui.painter()).rect_filled(square, 2.0, egui::Color32::from_rgb(*r, *g, *b));
+            let name = kjk_game::sound::room::name(kind);
+            ui.label(match count {
+                1 => format!("{name} (1 room)"),
+                _ => format!("{name} ({count} rooms)"),
+            });
+        });
+    }
+    ui.separator();
+}
+
+/// What each colour of the sound map means.
+pub(crate) fn carry_legend(ui: &mut egui::Ui, state: &EditorState) {
+    ui.label(egui::RichText::new("Sound map").strong());
+    if state.walls_missing() {
+        ui.label("Studio could not build this level's collision, so it cannot draw the map.");
+        ui.separator();
+        return;
+    }
+    for (least, [r, g, b]) in (crate::hearing::CARRY_STEPS.iter()).zip(state::CARRY_COLOURS) {
+        ui.horizontal(|ui| {
+            let (square, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+            (ui.painter()).rect_filled(square, 2.0, egui::Color32::from_rgb(r, g, b));
+            ui.label(format!("{:.0}% volume or more", least * 100.0));
+        });
+    }
+    ui.separator();
 }

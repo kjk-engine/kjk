@@ -21,7 +21,7 @@ KJK_SHADER_DIR=crates/game_render/src kjk …  # the shaders in that folder read
 KJK_SHADER_DUMP=folder kjk …  # the final text of every shader that kjk makes is written into that folder, which must exist
 KJK_WEATHER=rain kjk …                # forces the weather of an area whose look file has a weather profile (rain, snow, clear; roll by default), for pictures and films (docs/WEATHER-AND-FOG.md)
 KJK_WEATHER_ROLL_S=30 kjk …           # rolls the weather of an area whose look file has a weather profile every 30 s instead of every 300, to watch it change
-KJK_CAMERA_CSV=cam.csv kjk …          # writes the scene camera every frame to cam.csv, to find snaps and jitters. Columns `t,dt,x,y,z,fx,fy,fz,fov`: the game's seconds, the frame's length in seconds, the camera's place (y up), its forward direction, and `fov`, the vertical field of view in degrees. Under a `roll` each row is one filmed frame, in order. A path that cannot be created is warned about in the log
+KJK_CAMERA_CSV=cam.csv kjk …          # writes the scene camera every frame to cam.csv, to find snaps and jitters. Columns `t,dt,x,y,z,fx,fy,fz,fov,bx,by,bz,scene`: the game's seconds, the frame's length in seconds, the camera's place (y up), its forward direction, `fov`, the vertical field of view in degrees, `bx,by,bz`, the place of the player's own body as it is drawn, and `scene`, the number of the shown scene. It goes up when the player comes into another area or another ship. The places then count from the origin of that one. Under a `roll` each row is one filmed frame, in order. A path that cannot be created is warned about in the log
 KJK_FOG_GRID=off kjk …                # no fog grid in any area: the volumetrics pass draws the lamps, so a benchmark measures what the grid costs; the perf server can change it while kjk runs (`game_render::fog_grid`)
 KJK_FOG_BEAMS=off kjk …               # the fog grid's beams get no shadow maps or rays, so a benchmark measures what they cost; the perf server can change it while kjk runs (`game_render::fog_beams`)
 KJK_SKY_HAZE=off kjk …                # no sky haze in any area, so a benchmark measures what it costs; the perf server can change it while kjk runs (`game_render::sky_haze`)
@@ -142,6 +142,13 @@ on Vulkan with the memory budget extension. lavapipe has the extension, but
 its budget is all of the VM's memory and its use counts every program on
 the VM, so there the percent is a share of the whole VM.
 
+`KJK_ORIGIN_FOLLOWS_M` is how far the camera can go from the render origin before
+the origin follows it, in metres. It is 4,000 without the variable. A smaller
+number shows whether a player sees such a move (`docs/EXPERIMENTS.md`, E12). The
+least number is 72. A dump's `render_origin` fact says where the origin is
+(`at_m`), how often it has moved (`moves`) and the anti-aliasing of the frame
+(`antialias`).
+
 `KJK_HOME` names kjk's folder for its settings, saves and logs. When the
 system's own folder for kjk has a file `moved-to.txt` whose first line is
 the path of an existing folder, kjk uses that folder instead.
@@ -209,6 +216,11 @@ does not load ends the run with exit code 1 and why.
 - screenshots and dumps the script asked for, and `record`'s videos.
 - `audio.wav` from a headless `kjk play`: its sound on the game's clock
   (`SOUND.md`).
+- `inputs.kjkr`: the recording of a session (`docs/SIM.md`). The space stage writes the folder
+  `recordings` instead. It has one file for each minute of the last hour, and the name of a file
+  is its first tick. A file has the whole universe at its beginning and all that the players did.
+  `kjk` has no command yet that plays such a file again. A campaign with flights writes no
+  recording.
 - `trace.json` with `KJK_PERF=1`: Chrome trace format, with a span per Bevy
   system per frame. Open it at <https://ui.perfetto.dev>. It is large (about
   15 MB per second of running), so it is opt-in.
@@ -463,6 +475,40 @@ without DLSS. Under a temporal choice, a line under each scene gives the
 GPU time of the upscaler's resolve (`taa_upscale`) and of the sharpening
 (`sharpen`). `taa-sharpen-off` is `taa` with the options' Sharpening off,
 to compare with `taa`, where it is at Medium.
+
+`space-potato`, `space-standard` and `space-high` compare the game with the
+drawing targets in space (`docs/VEHICLES.md`, "Drawing targets in space"). Each
+has the settings and the picture size of such a computer. They set
+`KJK_STREAM_TIER` and time the graphics card. Without `--scenes` they run
+`space_fleet` and `space_fleet_outside`. The bench then prints for each number
+whether it is within the target, and it ends with an error when one is not.
+
+```bash
+kjk bench --preset space-standard --label space
+```
+
+`kjk space-pictures` films three scenes in space without a window and compares the
+frames of each film. `docs/EXPERIMENTS.md` describes them as E12, E13 and E14.
+`--only origin`, `--only cabin` and `--only depth` run one of them, `--look taa`
+runs only the films with TAA, and `--keep` keeps the films. The pictures that show
+the most are in `kjk-artifacts/space-pictures`. A film takes 1.5 MB for each frame
+on the disk while it is measured.
+
+`kjk doorway-pictures` takes pictures of doorways through which the player sees
+another cell, without a window. Each picture is taken without the doorway, with
+the door open and with the door shut. The verb fails when a pixel changes that is
+outside of the opening. `--only ships` shows two docked ships from one of them,
+`--only back` shows them from the other one, and `--only area` shows an area of
+KOTOR 2 from a ship. The pictures are in `kjk-artifacts/doorway-pictures`. A build
+with the feature `probes` can also put a doorway into any stage by hand. The
+variable `KJK_DOORWAY` names the two places, and the comment of
+`crates/game_render/src/doorway_view/by_hand.rs` describes its form.
+
+`kjk server-trial` starts a `kjk-server` and plays the game on it with two players,
+without a window. The players fly, land, dock and walk through a door to another area,
+and they join again after the server has started again. It takes about 16 minutes on
+a PC with 4 processor cores.
+`docs/SERVER.md` describes it in "A trial with the whole game".
 
 `kjk compare-pictures` tells how far two pictures of one size differ. It
 prints the largest and the mean difference of a colour channel, in steps

@@ -192,6 +192,14 @@ The maker of the mod is the player. Never write your own name, or a sentence abo
 | A faster player, or a change to other numbers of the rules | `rules` | `try`. Its answer says in `untrusted_metadata.said` how many metres per second the player's character runs. The player feels the other numbers in the game. |
 | New colours in the menus | `ui` | `try`, or `try` with `menus` when the mod has more than the menus |
 | New music | `music` | `check`. `try` makes no sound, so the player has to listen. |
+| A bike or another vehicle that floats over the ground | `vehicle` | `check`. The player calls the vehicle in the game with the console command `vehicle`. |
+| A vehicle with wheels | `rover` | `check`, and then the console command `vehicle` in the game |
+| A creature that characters can ride | `mount` | `check`. The player rides the creature in an area that has one. |
+| A small ship | `ship` | `check`, and then the console command `vehicle` in the game |
+| A star system with a planet | `planet` | `check`. The planet is on the galaxy map in the game. |
+| Another fight in the place of a turret fight | `encounter` | `check`. The player plays the fight in the game. |
+| A rule that a short text script can describe | `script` | `check`, then `try`. It needs no Rust. |
+| Shops or other things that go on in the whole game | `system` | `check`, then `try`. The new mod has its built code already. To change the code, use `build`, which needs Rust. |
 | Something that no file can describe | `code` | `build`, then `try`. It needs Rust. |
 
 One mod can do several of these things. Start with the template of the biggest part. For another part, make a second mod with that template and `no_add`, and write files of the same kind in the first mod. Add the lines that the second mod has under `[capabilities]` in its `mod.toml`, and use the higher `engine_api` of the two. Then delete the folder of the second mod. You may delete it, because you made it.
@@ -246,6 +254,16 @@ KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a 
 | `templates` | The lesson about each template. `{ "topic": "templates", "section": "saber" }` prints the one about the template `saber`, and the section `merchant` is about the kind `merchant`. |
 | `models` | Models, lightsabers with their blades, and pictures. |
 | `records` | `mod.toml` and every file of a mod without code: changes to tables and files, Force powers, lightsaber styles, texts, scripts and areas. |
+| `vehicles` | Vehicles, ships and animals to ride, with their seats, guns, parts, rooms and pilots, and fights between ships. |
+| `star-systems` | Star systems, planets, stations, landing sites, and how ships travel between them. |
+| `scripts` | Scripts that react to what happens in the game, with every event and function. |
+| `campaign` | Tables that a mod keeps in the save, trades, the clock of the game, and new creatures. |
+| `factions` | Factions with ranks, fame and infamy, duels, wars, bounties and safe zones. |
+| `interactions` | Moves of two characters, unconscious characters, stealth and noises. |
+| `screens` | Screens of a mod with tables and buttons. |
+| `animations` | Animations for moves of two characters and for the seats of vehicles. |
+| `vehicle-scripts` | The functions for vehicles and ships in the NWScript files of KOTOR mods. |
+| `event-log` | How to list everything that happened in a recorded game. |
 | `rules` | Every number of the rules, with its name in a file, its value and what it does. |
 | `menus` | The colours, the fonts and the layouts of the menus. |
 | `menu-parts` | The sliders, bars and other parts that such a layout can place. |
@@ -255,7 +273,7 @@ KOTOR's menus show the pictures of KOTOR II. `stock` finds those pictures for a 
 | `studio` | kjk Studio, areas, new maps and baked light. |
 | `studio-commands` | How an AI works in kjk Studio, and every command of Studio. |
 
-A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "force points" }`, or for the name of a part, such as `force.pool`. The running speed of the player's character is not one of these numbers. It is `runrate` in the row `PC_Movement` of the game's table `creaturespeed.2da`, and the template `rules` has a record that changes it.
+A long guide answers with a list of its sections. Ask for one section with its number or with words of its heading. A long section ends with a list of its other parts. Ask for one of them with its heading, such as `{ "topic": "vehicles", "section": "Turrets" }`. In `rules`, ask for words that the rule must have, such as `{ "topic": "rules", "section": "force points" }`, or for the name of a part, such as `force.pool`. The running speed of the player's character is not one of these numbers. It is `runrate` in the row `PC_Movement` of the game's table `creaturespeed.2da`, and the template `rules` has a record that changes it.
 
 ### Names from the game
 

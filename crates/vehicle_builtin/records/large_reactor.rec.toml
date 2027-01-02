@@ -1,0 +1,11 @@
+schema = 1
+record = "kjk.vehicles:part/large_reactor"
+
+[fields]
+name = "Large reactor"
+kind = "reactor"
+size = 5
+mass_kg = 60000
+price = 50000
+points = 4000
+power_output = 120

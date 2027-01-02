@@ -68,7 +68,6 @@ use kjk_game::scene::PrimaryScene;
 
 const SHADER: Handle<Shader> = crate::shaders::RAIN_SPLASHES.handle();
 const SHEET: Handle<Image> = uuid_handle!("7a3f5c19-2e84-4b6d-9f01-c8d2e4a6b730");
-const SHEET_PNG: &[u8] = include_bytes!("../textures/rain_splash_sheet.png");
 /// Halvings of the sheet. Its smallest tiles are 4 by 2 texels.
 const SHEET_MIPS: u32 = 6;
 
@@ -226,12 +225,18 @@ fn load_sheet(on: bool, images: &mut Assets<Image>) {
     }
 }
 
+/// The sheet's file. It is in a function and not in a `const`, so that the
+/// crate's metadata has no copy of it.
+fn sheet_png() -> &'static [u8] {
+    include_bytes!("../textures/rain_splash_sheet.png")
+}
+
 /// The sheet with its mip chain. Each smaller level averages the colour by
 /// coverage, so the clear texels around the water do not darken its edge or
 /// pull its normals flat.
 fn sheet_image() -> Result<Image, image::ImageError> {
     let level0 =
-        image::load_from_memory_with_format(SHEET_PNG, image::ImageFormat::Png)?.into_rgba8();
+        image::load_from_memory_with_format(sheet_png(), image::ImageFormat::Png)?.into_rgba8();
     let (width, height) = level0.dimensions();
     let mut data = level0.as_raw().clone();
     let mut level = level0.into_raw();

@@ -30,6 +30,29 @@ lightning and how to see them).
   multiplier its clips key (`own_fx::BodyLights`, beside the scene's
   candidates): the welding droid's `auroralight01`, dark at rest, flickers
   under `weld`.
+- A creature body's meshes take the self-illumination its clips key, each
+  body with a material of its own. Where a clip keys none, the glow stays
+  as the last clip left it, as in the executable: a body that lies dead
+  keeps its eyes dark. A mesh with a decal texture always glows at full
+  light, whatever a clip keys. A spoken line keys it over the body's clips
+  (`scene::Spoken`). Each mouth shape of its LIP file is a moment of the
+  `talk` clip, shape n at (n + 1) / 16 of its length
+  (`Lip::clip_share`). The glow is blended between the two shapes the
+  line is between. The glow stays where the line left it, also when the
+  player skips the line (QUIRKS.md, "A droid's glow is never put back").
+  KOTOR's LIP files all end on shape 0, whose value is 0.51 for HK-47.
+  KOTOR has seven such models: HK-47, the jawless Malak, T3-M4 and the
+  astromech, Mark II, Mark IV and spyder droids. TSL has eight: the
+  same without an astromech of its own, and G0-T0 and the tank droid.
+  HK-47, Malak and the spyder change as they talk. T3-M4, the
+  astromech, the spyder and G0-T0 change as they stand, walk or listen.
+  All but Malak change as they die. Clips laid over each other blend
+  their glow by their weights. The executable also blends a body's new
+  clip in over that clip's transition time; kjk takes its glow at once.
+  In co-op, a player sees the flicker of a conversation that their own
+  screen shows, as with the lips. A hung head's own glow is not keyed
+  (no head in either game has one). The alpha a body's clips key (the
+  sentry droid's head as it dies, a turret's barrel) is not shown.
 - `kjk clips k1|tsl` counts them: every placeable's look clip (its own,
   through its supermodel, or missing), every body emitter, and every
   animation a creature's own scripts play and whether its body has the
@@ -305,5 +328,8 @@ kjk play --stage sta_m45ad --arrive sta_way_captive2 --run k_psta_cutdrain2 --he
 - Each model is hidden its first two frames, until its keyed meshes have
   materials of their own, and goes once it has ended and its clips and
   particles are done.
+- Open space, the room of a ship and a port that a mod made are no modules. Their effects, blaster
+  bolts and grenades are read from the files that all modules share
+  (`Installer::resolver_of_place`, checked by `kjk sim probes --only "effects outside of areas"`).
 - The console's `vfx ROW TAG [SECONDS] [FROM]` plays one by hand (`player`
   the first seat's body), for checking them.

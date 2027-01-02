@@ -21,10 +21,9 @@ use crate::combat::Sheet;
 use crate::combat::gear::Gear;
 use crate::combat::items::{self, Carried};
 use crate::combat::sheet::{DAMAGE_TYPES, Guards, Weapon};
+use crate::shared::Shared;
 use crate::wire::{DecodeError, Reader, Writer};
 
-#[cfg(feature = "probes")]
-pub mod probes;
 pub mod properties;
 pub mod workshop;
 
@@ -859,7 +858,19 @@ pub struct Goods {
     /// persisted across module transitions and saves so UI toasts (such as
     /// datapad previews) do not re-fire on re-acquisition (e.g. TSF locker).
     pub seen_templates: BTreeSet<String>,
+    /// The credits of each player, by seat, when the project gives each of
+    /// them their own (`[session.belongs_to]`). `gold` is not theirs then.
+    pub purses: Vec<(u8, i32)>,
+    /// The players who carry items for themselves, by seat. It is empty when
+    /// the party shares its items (`script::mods::Shares`).
+    pub packs: Vec<crate::script::mods::Purse>,
+    /// The prices that mods made in the trades, in the place of the prices
+    /// that follow from the stores' terms.
+    pub offers: Vec<crate::script::quotes::Offer>,
 }
+
+/// The bit of the gold that says that purses and offers follow at the end.
+const HAS_MORE: u32 = 1 << 31;
 
 /// Where an item lies on an area's floor (`CreateItemOnFloor`): metres,
 /// game space, facing `yaw` degrees. Its holder is the area.
@@ -917,8 +928,35 @@ impl Goods {
             .map_or(cost, |(_, multiplier)| multiplied(cost, *multiplier))
     }
 
-    pub(crate) fn encode(&self, out: &mut Writer) {
-        out.u32(self.gold as u32);
+    /// The credits that the player of a seat has.
+    pub fn credits(&self, seat: crate::input::Seat) -> i32 {
+        let mut purses = self.purses.iter();
+        let own = purses.find(|(of, _)| *of == seat.0);
+        own.map_or(self.gold, |(_, gold)| *gold)
+    }
+
+    /// Who carries the items that `body`, a character of the party, uses:
+    /// the party (`PARTY`), or the own character of its player
+    /// (`script::State::pack_of`).
+    pub fn pack_of(&self, body: u32) -> u32 {
+        let its = self.packs.iter().find(|player| player.has(body));
+        its.or(self.packs.first())
+            .map_or(PARTY, |player| player.own)
+    }
+
+    /// The price of an item in the trade of `trader`, when mods made one.
+    pub fn offer(&self, trader: u32, is_buying: bool, template: &str) -> Option<u32> {
+        let mut offers = self.offers.iter();
+        let offer = offers.find(|offer| {
+            (offer.trader, offer.is_buying) == (trader, is_buying)
+                && offer.template.eq_ignore_ascii_case(template)
+        });
+        offer.map(|offer| offer.price)
+    }
+
+    pub fn encode(&self, out: &mut Writer) {
+        let has_more = !self.purses.is_empty() || !self.offers.is_empty() || !self.packs.is_empty();
+        out.u32(self.gold as u32 | if has_more { HAS_MORE } else { 0 });
         out.u32(self.items.len() as u32);
         for (id, item) in &self.items {
             out.u32(*id);
@@ -951,10 +989,27 @@ impl Goods {
         for template in &self.seen_templates {
             out.string(template);
         }
+        if has_more {
+            out.u8(self.purses.len() as u8);
+            for (seat, gold) in &self.purses {
+                out.u8(*seat);
+                out.u32(*gold as u32);
+            }
+            out.u32(self.offers.len() as u32);
+            self.offers.iter().for_each(|offer| offer.encode(out));
+            out.u8(self.packs.len() as u8);
+            self.packs.iter().for_each(|player| player.encode(out));
+        }
     }
 
-    pub(crate) fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
-        let gold = input.u32()? as i32;
+    pub fn decode(input: &mut Reader) -> Result<Goods, DecodeError> {
+        let gold = input.u32()?;
+        let has_more =
+            gold & HAS_MORE != 0 && input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS);
+        let gold = match has_more {
+            true => (gold & !HAS_MORE) as i32,
+            false => gold as i32,
+        };
         let mut items: Vec<(u32, Item)> = Vec::new();
         for _ in 0..input.u32()? {
             let at = input.at();
@@ -1024,8 +1079,23 @@ impl Goods {
                 seen_templates.insert(input.string()?);
             }
         }
+        let (mut purses, mut offers, mut packs) = (Vec::new(), Vec::new(), Vec::new());
+        if has_more {
+            for _ in 0..input.u8()? {
+                purses.push((input.u8()?, input.u32()? as i32));
+            }
+            for _ in 0..input.u32()? {
+                offers.push(crate::script::quotes::Offer::decode(input)?);
+            }
+            for _ in 0..input.u8()? {
+                packs.push(crate::script::mods::Purse::decode(input)?);
+            }
+        }
         Ok(Goods {
             gold,
+            purses,
+            packs,
+            offers,
             items,
             trades,
             floor,
@@ -1138,14 +1208,16 @@ impl Item {
 /// (`Deref`), changed only through `insert`, `remove` and `get_mut`, which
 /// keep the holders' index, so what a holder has is found without looking
 /// at every item (the items of every module left stay in play, thousands
-/// by the late game).
-#[derive(Clone)]
+/// by the late game). A copy has the same maps until one of the two changes, because every cell
+/// of a universe has a copy.
+#[derive(Clone, Default)]
 pub struct Items {
-    by_id: BTreeMap<u32, Item>,
-    by_holder: BTreeMap<u32, BTreeSet<u32>>,
+    by_id: Shared<BTreeMap<u32, Item>>,
+    by_holder: Shared<BTreeMap<u32, BTreeSet<u32>>>,
     /// A number no other items of this process have unless they hold the
-    /// same (`stamp`). It is no part of the game's state: it is not
-    /// written, hashed or compared.
+    /// same (`stamp`). It is 0 without a change, because there are no items
+    /// then. It is no part of the game's state: it is not written, hashed or
+    /// compared.
     stamp: u64,
 }
 
@@ -1153,16 +1225,6 @@ pub struct Items {
 fn next_stamp() -> u64 {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-impl Default for Items {
-    fn default() -> Items {
-        Items {
-            by_id: BTreeMap::new(),
-            by_holder: BTreeMap::new(),
-            stamp: next_stamp(),
-        }
-    }
 }
 
 impl Items {
@@ -1183,15 +1245,19 @@ impl Items {
         self.touch();
         let holder = item.holder;
         let was = self.by_id.insert(id, item);
+        let by_holder = &mut *self.by_holder;
         if let Some(was) = &was {
-            unindex(&mut self.by_holder, id, was.holder);
+            unindex(by_holder, id, was.holder);
         }
-        self.by_holder.entry(holder).or_default().insert(id);
+        by_holder.entry(holder).or_default().insert(id);
         was
     }
 
     pub fn remove(&mut self, id: &u32) -> Option<Item> {
         self.touch();
+        if !self.by_id.contains_key(id) {
+            return None;
+        }
         let item = self.by_id.remove(id)?;
         unindex(&mut self.by_holder, *id, item.holder);
         Some(item)
@@ -1200,6 +1266,9 @@ impl Items {
     /// The item to change; its holder's index follows it when done.
     pub fn get_mut(&mut self, id: &u32) -> Option<ItemMut<'_>> {
         self.touch();
+        if !self.by_id.contains_key(id) {
+            return None;
+        }
         let item = self.by_id.get_mut(id)?;
         Some(ItemMut {
             id: *id,
@@ -1238,13 +1307,6 @@ fn unindex(by_holder: &mut BTreeMap<u32, BTreeSet<u32>>, id: u32, holder: u32) {
     }
 }
 
-fn reindex(by_holder: &mut BTreeMap<u32, BTreeSet<u32>>, id: u32, was: u32, now: u32) {
-    if was != now {
-        unindex(by_holder, id, was);
-        by_holder.entry(now).or_default().insert(id);
-    }
-}
-
 impl std::ops::Deref for Items {
     type Target = BTreeMap<u32, Item>;
 
@@ -1280,7 +1342,7 @@ pub struct ItemMut<'a> {
     id: u32,
     was: u32,
     item: &'a mut Item,
-    by_holder: &'a mut BTreeMap<u32, BTreeSet<u32>>,
+    by_holder: &'a mut Shared<BTreeMap<u32, BTreeSet<u32>>>,
 }
 
 impl std::ops::Deref for ItemMut<'_> {
@@ -1299,7 +1361,12 @@ impl std::ops::DerefMut for ItemMut<'_> {
 
 impl Drop for ItemMut<'_> {
     fn drop(&mut self) {
-        reindex(self.by_holder, self.id, self.was, self.item.holder);
+        let now = self.item.holder;
+        if self.was != now {
+            let by_holder = &mut **self.by_holder;
+            unindex(by_holder, self.id, self.was);
+            by_holder.entry(now).or_default().insert(self.id);
+        }
     }
 }
 
@@ -1482,18 +1549,18 @@ pub struct Device {
     pub template: String,
 }
 
-/// The devices the party carries in `goods` that a character of race `race`
-/// may use, one for each `spells.2da` row, the lowest row first. An item
+/// The devices the party carries in `goods` that `who`, a character of race
+/// `race`, may use, one for each `spells.2da` row, the lowest row first. An item
 /// with no uses left is not taken, as the sim does not take it
 /// (`world::item_uses`). `catalog` is the module's.
 pub fn devices(
-    goods: &Goods,
+    (goods, who): (&Goods, crate::SimId),
     catalog: &Catalog,
     race: u8,
     rows: impl Fn(u16) -> RowUse,
 ) -> Vec<Device> {
     let mut devices: Vec<Device> = Vec::new();
-    for (item, held) in goods.carried(PARTY) {
+    for (item, held) in goods.carried(goods.pack_of(who.0)) {
         let Some(facts) = goods.facts(catalog, &held.template) else {
             continue;
         };

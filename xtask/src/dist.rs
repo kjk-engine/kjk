@@ -1,8 +1,8 @@
 //! `cargo xtask dist`: the player's build of this machine's OS, packed
 //! (docs/RELEASE.md). `kjk` built with the `dist` profile and without the
 //! verbs that check and measure or Steam (`--no-default-features`: nothing
-//! but MIT code and the crates' own licences ships), with WASM mods
-//! (`--features wasm-mods`), then staged with the
+//! but MIT code and the crates' own licences ships), with the WASM
+//! modules and the scripts of mods (`--features wasm-mods,script-mods`), then staged with the
 //! player's readme, the licences and the crates' licences (`cargo about`,
 //! `about.toml`) and packed:
 //! - Windows: `kjk-<version>-windows-<arch>.zip`, the folder inside;
@@ -370,19 +370,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,editor_tools,fsr,relay",
         ]
     } else if dlss {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-action,combat-rtwp,dlss,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,dlss,fsr,relay",
         ]
     } else {
         &[
             "--no-default-features",
             "--features",
-            "wasm-mods,combat-action,combat-rtwp,fsr,relay",
+            "wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,fsr,relay",
         ]
     };
     // Each program of the package and the features it is built (and its
@@ -953,6 +953,7 @@ fn third_party_licenses(
 }
 
 /// `Resources/kjk.icns`, made by `iconutil` from the drawn sizes.
+#[cfg(feature = "icon")]
 fn app_icon(scratch: &Path, resources: &Path) -> Result<(), String> {
     let iconset = scratch.join("kjk.iconset");
     if iconset.exists() {
@@ -971,6 +972,11 @@ fn app_icon(scratch: &Path, resources: &Path) -> Result<(), String> {
         return Err("dist: iconutil failed".to_string());
     }
     std::fs::remove_dir_all(&iconset).map_err(|error| format!("{}: {error}", iconset.display()))
+}
+
+#[cfg(not(feature = "icon"))]
+fn app_icon(_scratch: &Path, _resources: &Path) -> Result<(), String> {
+    Err("dist: built without the `icon` feature".to_string())
 }
 
 /// Seals the whole bundle with an ad-hoc signature (no identity). The

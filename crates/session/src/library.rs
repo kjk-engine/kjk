@@ -117,6 +117,8 @@ struct StaticLibrary {
     aliens: Vec<Vec<String>>,
     gestures: Vec<Option<u16>>,
     played_rows: Vec<u16>,
+    /// The animations of the game by their names (`Library::with_animation_names`).
+    animation_names: BTreeMap<String, u16>,
     row_maps: rules::rows::RowMaps,
     lent_icons: BTreeMap<u16, u16>,
     spell_labels: Vec<(u16, String)>,
@@ -174,7 +176,7 @@ fn animation_rows_from_table(table: Option<&fmt_odyssey::twoda::TwoDa>) -> Vec<(
 /// name, and `combatanimations.2da` by its rows' labels (the attack's
 /// row): `hit1`, and the `parry<c>`, `dodge<c>` and `damage<c>` cells by
 /// the target's class (`NONE` where empty).
-fn rounds_from_tables(
+pub fn rounds_from_tables(
     animations: Option<&TwoDa>,
     combat: Option<&TwoDa>,
 ) -> sim::combat::rounds::Table {
@@ -189,15 +191,11 @@ fn rounds_from_tables(
         let name = animations.resref(row, "name")?.to_ascii_lowercase();
         let attack = matches!(
             name.as_bytes(),
-            // Standard K1/TSL attack clips: `<set><0..9>a<0..9>`
+            // Attack clips of both games: `<set><0..9>a<0..9>`
             [b'c' | b'g' | b'm' | b'f' | b'b', b'0'..=b'9', b'a', b'0'..=b'9']
-            // TSL improved/master feat clips: `f<0..9>a<1..4><b|c>`
-            | [b'f', b'0'..=b'9', b'a', b'1'..=b'4', b'b' | b'c']
-            // TSL unarmed two-digit class clips: `<g|f|b>10a<0..9>`
-            | [b'g' | b'f' | b'b', b'1', b'0', b'a', b'0'..=b'9']
-            // TSL unarmed improved/master feat clips: `f10a<1..4><b|c>`
-            | [b'f', b'1', b'0', b'a', b'1'..=b'4', b'b' | b'c']
-        );
+            // TSL unarmed two-digit class clips: `<g|b>10a<0..9>`
+            | [b'g' | b'b', b'1', b'0', b'a', b'0'..=b'9']
+        ) || sim::combat::rounds::feat_attack_of(&name).is_some();
         attack.then_some((name, u16::try_from(row).ok()?))
     });
     for (name, row) in named {
@@ -516,15 +514,13 @@ fn build_static_library(
     let anim_part = || {
         let animations = parse_twoda(source, "animations");
         let combat = parse_twoda(source, "combatanimations");
-        let rows = if tsl {
-            animation_rows_from_table(animations.as_ref())
-        } else {
-            Vec::new()
-        };
+        let rows = animation_rows_from_table(animations.as_ref());
+        let names = animation_names(&rows);
+        let rows = if tsl { rows } else { Vec::new() };
         let rounds = rounds_from_tables(animations.as_ref(), combat.as_ref());
         let played = played_rows(&rows);
         let body_clips = stored_body_clips(source, &rows, bakes, bounds);
-        (played, rounds, body_clips)
+        (played, rounds, body_clips, names)
     };
     let (bg_workers, _bg_permits) = if parallel && rules::task_budget::is_background() {
         rules::task_budget::acquire_workers(4)
@@ -577,7 +573,7 @@ fn build_static_library(
         aliens,
         presentation,
     ) = tables_part;
-    let (played_rows, rounds, body_clips) = anim_part;
+    let (played_rows, rounds, body_clips, animation_names) = anim_part;
     Some(StaticLibrary {
         catalog,
         talents,
@@ -585,6 +581,7 @@ fn build_static_library(
         aliens,
         gestures,
         played_rows,
+        animation_names,
         row_maps,
         lent_icons,
         spell_labels,
@@ -919,6 +916,7 @@ pub(crate) fn script_library(
     .with_discharges(static_lib.discharges.clone())
     .with_rounds(static_lib.rounds.clone())
     .with_animation_rows(static_lib.played_rows.clone())
+    .with_animation_names(static_lib.animation_names.clone())
     .with_alien_voices(static_lib.aliens.clone())
     .with_head_arcs(static_lib.head_arcs.clone())
     .with_move_rates(static_lib.move_rates)
@@ -1167,6 +1165,16 @@ fn played_rows(rows: &[(String, bool)]) -> Vec<u16> {
             false => asset_odyssey::creature::row_animation(row, *looping),
         })
         .collect()
+}
+
+/// The animations of `rows` by their names, for the moves of mods. Several rows can have the
+/// same name, and then the first one counts.
+fn animation_names(rows: &[(String, bool)]) -> BTreeMap<String, u16> {
+    let mut names = BTreeMap::new();
+    for (animation, name) in asset_odyssey::creature::row_clips(rows) {
+        names.entry(name.to_string()).or_insert(animation);
+    }
+    names
 }
 
 /// The sim numbers looping rows as the views do.

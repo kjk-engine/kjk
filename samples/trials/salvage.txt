@@ -1,0 +1,44 @@
+wait world
+await /launch/marks/4/ms > 0 120s
+wait 1s
+seat pilot
+wait 2s
+voyage launch
+await /net/cells/entered >= 1 120s
+await /vehicles/seated/travel == null 60s
+wait 2s
+vehicle salvage:object/cargo
+wait 1s
+screenshot 1-container
+dump 1-container
+ui keys tap KeyR
+await /loot/gold > 0 20s
+wait 1s
+screenshot 2-container-is-gone
+dump 2-container-is-gone
+vehicle salvage:object/rock
+wait 1s
+screenshot 3-rock
+dump 3-rock
+vehicle salvage:object/mine
+wait 200ms
+screenshot 4-mine
+ui keys hold KeyW
+await /vehicles/crafts/0/hull < 1800 20s
+ui keys up KeyW
+wait 1s
+screenshot 5-mine-has-exploded
+dump 5-mine-has-exploded
+voyage cruise wreck_field
+wait 5s
+await /vehicles/seated/travel == null 300s
+wait 2s
+screenshot 6-wreck-field
+dump 6-wreck-field
+ui keys hold KeyW
+wait 12s
+ui keys up KeyW
+wait 2s
+screenshot 7-closer-to-the-wrecks
+dump 7-closer-to-the-wrecks
+quit

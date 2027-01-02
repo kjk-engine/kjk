@@ -211,6 +211,7 @@ impl Planned {
         let loader = HostLoader::new(
             installer.clone(),
             [0, 1].map(|at| (CELLS[at], to_load(at))).into(),
+            config,
         );
         let cells = GameCells::new(
             StreamPolicyConfig::default(),
@@ -385,7 +386,11 @@ fn play(
     // The recording begins with the universe as the host's first tick finds it.
     universe.set_portals_wait(true);
     let recording = UniverseRecording::start(&mut universe);
-    let (cells, added) = (Box::new(cells), AddedInterest::default());
+    let added = AddedInterest {
+        by_sensors: true,
+        ..AddedInterest::default()
+    };
+    let cells = Box::new(cells);
     let mut host = UniverseHost::start(solo::now(), &mut server, universe, cells, added);
     let yaw = doorway.yaw;
     let mut kept = Kept::new(&folder, recording, doorway).map_err(text)?;
@@ -400,6 +405,7 @@ fn play(
         spec.address.port()
     );
 
+    let _timer = net::io::FineTimer::start();
     let until = solo::now().plus(spec.seconds * 1_000_000);
     let (mut events, mut most) = (Vec::new(), 0);
     loop {

@@ -270,6 +270,17 @@ impl Ui {
             .is_some_and(|a| a.replaces(ui::assets::Surface::Dialog))
     }
 
+    /// Whether the player hides the interface with the key for it.
+    pub fn hides_hud(&self) -> bool {
+        self.hud_hidden
+    }
+
+    /// Whether a mod's layout stands in the place of the lines about the vehicle
+    /// (`replaces = ["ui.vehicle_hud"]`). It does not when the layout cannot be read.
+    pub fn replaces_vehicle_hud(&self) -> bool {
+        (self.assets.as_ref()).is_some_and(|assets| self.over.replaces_vehicle_hud(assets))
+    }
+
     /// Page size configured by the active replacement dialog layout (for
     /// example a `radial_wheel`'s `slots`), falling back to 6.
     pub fn dialog_page_size(&mut self) -> usize {
@@ -325,13 +336,14 @@ type Buttons<'w> = (
 );
 
 /// A game's state the screens read: its snapshots, the keys, which of the
-/// screens the keys may open, and where Escape goes when the menu may not
-/// open.
+/// screens the keys may open, where Escape goes when the menu may not
+/// open, and whether the player sits in a vehicle.
 type InGame<'w> = (
     Option<Res<'w, crate::sim_host::PresentedSnapshot>>,
     Option<Res<'w, crate::pad::Actions>>,
     Option<Res<'w, InGameScreens>>,
     MessageWriter<'w, MenuKeyPressed>,
+    Option<Res<'w, crate::vehicle_use::VehicleUse>>,
 );
 
 /// Which of kjk's own in-game screens the player may open in play. A game
@@ -1246,9 +1258,9 @@ fn requests(
                 }
             },
             ["close"] => ui.stack.pop(),
-            ["key" | "wheel" | "look" | "stick", ..] => {
+            ["key" | "wheel" | "look" | "stick" | "walk", ..] => {
                 if !picking.script(&words) {
-                    warn!(target: "console", "ui: {words:?} is no key, wheel or look request");
+                    warn!(target: "console", "ui: {words:?} is no key, wheel, look, stick or walk request");
                 }
             }
             ["powerwheel", ..] => {
@@ -1556,7 +1568,7 @@ fn step(
     ),
     mut heard: Option<ResMut<crate::ui_sounds::Heard>>,
     mut last_hud_hover: Local<Option<String>>,
-    (presented, actions, screens, mut menu_key): InGame,
+    (presented, actions, screens, mut menu_key, vehicle): InGame,
     (
         showing,
         splash,
@@ -1848,6 +1860,7 @@ fn step(
             hidden: *hud_hidden
                 || stack.docked_width(window).is_some()
                     && stack.motion().is_none_or(|motion| motion.hud <= 0.0),
+            seated: vehicle.is_some_and(|vehicle| vehicle.seated.is_some()),
             photo: photo.as_ref(),
             corner,
             clock: stack.clock(),

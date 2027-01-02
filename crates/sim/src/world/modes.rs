@@ -40,6 +40,7 @@ use crate::action::Action;
 use crate::combat::Sheet;
 use crate::hooks::{Hooks, ModeCaps, SimModeSpec};
 use crate::input::{Command, Seat, buttons, holds};
+use crate::kept::KeepsQueries as _;
 use crate::module::ObjectData;
 use crate::motion::MotionState;
 use crate::notice::Notice;
@@ -140,7 +141,7 @@ pub(crate) fn is_switch_blocked(world: &mut World) -> bool {
     }
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
     let avatars: Vec<(Seat, SimId)> = {
-        let mut q = world.query::<(&Id, &Avatar)>();
+        let mut q = world.kept::<(&Id, &Avatar)>();
         q.iter(world).map(|(id, avatar)| (avatar.0, id.0)).collect()
     };
     let talking = world.resource::<super::Talking>();
@@ -186,7 +187,7 @@ impl InForce {
 /// Runs one mode switch transaction in exact deterministic order:
 /// 1. Validate request (switchable spec, party not wiped, unblocked, state changes).
 /// 2. Record new active modes, refresh capabilities, raise `epoch`.
-/// 3. Run stage plugin mode-switch cleanup (`StagePlugin::on_mode_switch_cleanup`, finishing grapples and setting `Fighter::finisher` on dead victims).
+/// 3. Run stage plugin mode-switch cleanup (`CombatStageExt::on_mode_switch_cleanup`, finishing grapples and setting `Fighter::finisher` on dead victims).
 /// 4. Stop all real-time Force effects, purge deferred Grip code, restore gripped gravity/speed/CARRIED.
 /// 5. Cancel all Force leaps (`ground_nav::cancel_all_force_leaps`).
 /// 6. Break off all item uses (`items::break_off`) and clear `Pack::queued`.
@@ -296,7 +297,7 @@ fn carry_out_switch(
     // 3. Run every registered stage plugin's mode-switch cleanup (finishes
     //    active grapples and stores pending finishers on dead-marked victims).
     let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
-    for plugin in stage_plugins.iter() {
+    for plugin in sim_world::combat_stages(&stage_plugins) {
         plugin.on_mode_switch_cleanup(world);
     }
 
@@ -336,7 +337,7 @@ fn carry_out_switch(
     // 12. Drop any pending Classic split cast so switching modes before the
     //     cast point spends nothing and runs no impact script (F8).
     {
-        let mut fighters = world.query::<&mut Fighting>();
+        let mut fighters = world.kept::<&mut Fighting>();
         for mut fighting in fighters.iter_mut(world) {
             fighting.0.force.pending_cast = None;
         }
@@ -471,7 +472,7 @@ impl Ending<'_> {
         let book = Arc::clone(&world.resource::<super::RuleBookRes>().0);
         let party_fights = world.resource::<super::InCombat>().0;
         let mut let_go: Vec<LetGo> = Vec::new();
-        let mut actors = world.query::<(
+        let mut actors = world.kept::<(
             &Id,
             &mut Player,
             &mut Fighting,
@@ -531,7 +532,7 @@ fn end_exchanges(world: &mut World, now: u64) {
         .resource_mut::<super::ground_nav::ActiveCombatExchanges>()
         .clear();
     let mut to_expire: Vec<Entity> = Vec::new();
-    let mut bolts = world.query::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
+    let mut bolts = world.kept::<(Entity, &mut Bolt, Option<&mut Lifetime>)>();
     for (entity, mut bolt, life) in bolts.iter_mut(world) {
         if bolt.0.lob.is_some() {
             continue;
@@ -556,7 +557,7 @@ fn end_exchanges(world: &mut World, now: u64) {
 /// active from the start.
 pub(super) fn reconcile_odyssey_load(world: &mut World, now: u64) {
     let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
-    for plugin in stage_plugins.iter() {
+    for plugin in sim_world::combat_stages(&stage_plugins) {
         plugin.on_mode_switch_cleanup(world);
     }
     Ending {
@@ -767,7 +768,7 @@ pub(crate) fn end_combat_moves(fighter: &mut crate::combat::Fighter) {
 /// seat's leader and solo orders (`scripts::party_orders`, handing the view
 /// directly to the new leader), any seat's equipment and weapon-set changes
 /// (`paused_equip`), and each mod action whose input may run during a pause,
-/// in seat order. A companion another seat takes (`Action::Play`) is the
+/// in seat order. Last come the screens of mods (`state::paused_screens`). A companion another seat takes (`Action::Play`) is the
 /// drivers' stage's, which runs in a zero-time step too.
 ///
 /// Runs as an exclusive system (like `drivers::assign`) so equipping a
@@ -787,7 +788,7 @@ pub(super) fn paused_actions(world: &mut World) {
         .get(super::LEADER_SEAT)
         .map(|command| command.angles);
     let mut rows: Vec<PausedRow> = world
-        .query_filtered::<(
+        .kept_filtered::<(
             Entity,
             &Id,
             Option<&Avatar>,
@@ -900,6 +901,9 @@ pub(super) fn paused_actions(world: &mut World) {
     //    plus combat `Action::UseItem` forwarded to the active mode replacing
     //    `items.combat` (Phase E, Part 4.3).
     super::sim_v7::run_paused_mod_actions(world, &actions, now);
+
+    // 4. What the players do on screens of mods (`Action::UseScreen`).
+    super::state::paused_screens(world);
 }
 
 /// One entity as `paused_actions` snapshots it before mutating the world.
@@ -945,7 +949,8 @@ fn paused_equip(
     let Some(library) = world.resource::<super::Static>().0.scripts().cloned() else {
         return;
     };
-    let Some(module) = world.resource::<super::Static>().0.module().cloned() else {
+    let level = &world.resource::<super::Static>().0;
+    let Some(module) = level.script_module().cloned() else {
         return;
     };
     if super::movement::screen_blacked_out(world.resource::<super::Module>(), now) {
@@ -1118,7 +1123,7 @@ fn paused_equip(
                 }
                 if by_id(who)
                     .and_then(|row| row.fighter.as_ref())
-                    .is_some_and(|fighter| fighter.grapple.is_some())
+                    .is_some_and(|fighter| fighter.is_held())
                 {
                     return;
                 }
@@ -1340,12 +1345,9 @@ fn refresh_move_components(world: &mut World) {
 /// plugin runs in `StageFlushSet(Stage::ModCombat)`.
 pub(super) fn mod_combat(world: &mut World) {
     super::sim_v7::run_mod_combat_stage(world);
-    let has_flush = world
-        .resource::<super::Static>()
-        .0
-        .stage_plugins()
-        .iter()
-        .any(|plugin| plugin.needs_mod_combat_flush());
+    let stage_plugins = world.resource::<super::Static>().0.stage_plugins();
+    let has_flush =
+        sim_world::combat_stages(&stage_plugins).any(|plugin| plugin.needs_mod_combat_flush());
     if !has_flush {
         refresh_move_components(world);
     }

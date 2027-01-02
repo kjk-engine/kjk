@@ -54,7 +54,7 @@ pub fn refusal_probes() -> Vec<(&'static str, Result<String, String>)> {
     };
     // A player's own conversation `listener` stands in.
     let talk = |listener: u32| {
-        let mut own = sim::script::dialogue_probes::conversation();
+        let mut own = sim::probe::conversation();
         own.listener.0 = listener;
         own.joined.clear();
         own.party = false;

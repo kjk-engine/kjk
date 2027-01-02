@@ -200,9 +200,12 @@ pub(super) fn foe_of_party(
     };
     party.contains(&seen)
         && !party.contains(&observer)
-        && faction(observer)
-            .zip(faction(seen))
-            .is_some_and(|(a, b)| view.module.repute.with(&state.reputation).hostile(a, b))
+        && faction(observer).zip(faction(seen)).is_some_and(|(a, b)| {
+            let standing = view.module.repute.with(&state.reputation);
+            let side = |id, faction, party| Side { id, faction, party };
+            let is_enemy = standing.hostile(a, b);
+            standing.are_enemies(side(observer, a, false), side(seen, b, true), is_enemy)
+        })
 }
 
 /// How long after a creature newly sees a party member the area's stealth
@@ -241,7 +244,7 @@ pub(super) fn stealth_loss(view: &View, state: &mut State) {
 }
 
 /// Whether `observer` perceives `target` now (sees or hears it).
-pub(crate) fn perceived(state: &State, observer: u32, target: u32) -> bool {
+pub fn perceived(state: &State, observer: u32, target: u32) -> bool {
     state.perceived.get(&observer).is_some_and(|perceived| {
         perceived.seen.contains(&target) || perceived.heard.contains(&target)
     })

@@ -16,6 +16,10 @@
 //! - `cells_msg`: the messages and frames of a session with several active
 //!   cells; `cells_rows`: the rows of each send; `crossings`: entities that
 //!   go from one cell to another; `cells_probes` the evidence for them;
+//! - `places`: where the cell of a player's character is in the galaxy, for the
+//!   sky of open space;
+//! - `contacts`: what the sensors of a player's craft have found, which only
+//!   that player is told;
 //! - `server`: seats, the input buffer, slack, snapshots, installs, the
 //!   host's save copies to its players (I30 P17);
 //! - `client`: joining, rebuilding, the clocks, prediction, presentation;
@@ -37,6 +41,7 @@ pub(crate) mod cells_probes;
 pub mod cells_rows;
 pub mod client;
 pub mod clock;
+pub mod contacts;
 #[cfg(feature = "probes")]
 pub mod correct_probes;
 pub mod crossings;
@@ -45,11 +50,19 @@ pub mod crowd;
 #[cfg(feature = "probes")]
 pub mod digest;
 mod doorways;
+pub mod drawn;
+#[cfg(feature = "probes")]
+pub(crate) mod drawn_probes;
+mod far_shots;
 pub mod lobby;
 #[cfg(feature = "probes")]
 pub mod lobby_probes;
 pub mod msg;
+#[cfg(feature = "probes")]
+pub(crate) mod notice_probes;
 pub mod parts;
+pub mod places;
+pub mod ports;
 #[cfg(feature = "probes")]
 pub mod probes;
 mod rebase;
@@ -64,6 +77,13 @@ use crate::NetTime;
 use crate::handshake::Refusal;
 use crate::link::Link;
 use crate::wire::frame;
+
+/// How old a press of a key can be when it counts. A key can be pressed in a
+/// frame that makes no command (`client`), and a command can come after the step
+/// of its tick (`server`). A connection that was held up for longer does not
+/// carry out what was pressed meanwhile. A slow PC is no such connection: its
+/// clock can be seconds behind the host, and what the player presses is new.
+pub(crate) const PRESS_US: u64 = 250_000;
 
 /// Packets a disconnect goes out in: nothing acks it, so it is repeated.
 pub const DISCONNECTS: usize = 3;
@@ -91,6 +111,6 @@ pub use msg::{
 };
 pub use server::{
     CopyRefusal, CopySent, EncodeJob, EncodedJob, MAX_QUEUED_COPIES,
-    MOD_COMPONENT_FRAME_WARN_BYTES, RECONNECT_US, Server, ServerConfig, ServerEvent, ServerStats,
-    TAKEOVER_QUIET_US,
+    MOD_COMPONENT_FRAME_WARN_BYTES, RECONNECT_US, SENT_AWAY_US, SeatKey, Server, ServerConfig,
+    ServerEvent, ServerStats, TAKEOVER_QUIET_US,
 };

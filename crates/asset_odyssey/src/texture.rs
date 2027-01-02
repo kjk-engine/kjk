@@ -21,6 +21,11 @@ pub enum Blending {
     PunchThrough,
 }
 
+/// The `TextureFacts::sort_key` of a see-through layer that lies on the floor:
+/// it is drawn after the rooms and before every see-through object. That of a
+/// texture read from a file is always finite (`sort_key`).
+pub const ON_THE_FLOOR: f32 = f32::INFINITY;
+
 /// What a texture tells the material, from its format and TXI.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TextureFacts {
@@ -118,6 +123,15 @@ impl FrameStrip {
 }
 
 impl TextureFacts {
+    /// Whether the texture is added to the picture (TXI `blending
+    /// additive`, in any case). It can then only make what is behind it
+    /// brighter, and its black shows nothing.
+    pub fn adds_light(&self) -> bool {
+        self.blending == Blending::Additive
+            || (self.odd_blending.as_deref())
+                .is_some_and(|value| value.eq_ignore_ascii_case("additive"))
+    }
+
     pub fn from_txi(txi: &Txi, alpha: bool) -> TextureFacts {
         let joined = |keyword: &str| txi.get(keyword).map(|values| values.join(" "));
         let (blending, odd_blending) = match joined("blending").as_deref() {

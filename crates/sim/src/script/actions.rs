@@ -259,6 +259,15 @@ pub enum Action {
         item: ObjectId,
         played: bool,
     },
+    /// `ActionEnterSeat`: walks to the vehicle and sits down in a seat. With
+    /// `InternId::NONE` it is the first free one.
+    EnterSeat {
+        vehicle: ObjectId,
+        seat: sim_core::InternId,
+        run: bool,
+    },
+    /// `ActionLeaveVehicle`.
+    LeaveSeat,
 }
 
 impl Action {
@@ -290,13 +299,15 @@ impl Action {
             Action::Follow { .. } => "force follow",
             Action::PickUp { .. } => "pick up",
             Action::PutDown { .. } => "put down",
+            Action::EnterSeat { .. } => "enter seat",
+            Action::LeaveSeat => "leave seat",
         }
     }
 
     /// `GetCurrentAction`'s name for it (the catalog's `ACTION_…`).
     pub fn constant(&self) -> &'static str {
         match self {
-            Action::Move { .. } => "ACTION_MOVETOPOINT",
+            Action::Move { .. } | Action::EnterSeat { .. } => "ACTION_MOVETOPOINT",
             Action::Wait { .. } | Action::Animate { .. } => "ACTION_WAIT",
             Action::Door { open: true, .. } => "ACTION_OPENDOOR",
             Action::Door { open: false, .. } => "ACTION_CLOSEDOOR",
@@ -324,7 +335,8 @@ impl Action {
             | Action::Instant { .. }
             | Action::Surrender
             | Action::Bark { .. }
-            | Action::Sound { .. } => "ACTION_INVALID",
+            | Action::Sound { .. }
+            | Action::LeaveSeat => "ACTION_INVALID",
         }
     }
 }

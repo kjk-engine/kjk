@@ -68,6 +68,9 @@ pub struct Hooks {
     /// Stable `sim_mod_index -> mod_id` mapping for deterministic per-mod RNG
     /// namespaces and runtime setting lookups (PR 5.2).
     pub mod_ids: std::collections::BTreeMap<u32, String>,
+    /// The mods that may remove vehicles and objects in space that they did not create
+    /// (`remove_vehicles` under `[capabilities]`), by their `mod_index`.
+    pub vehicle_removers: std::collections::BTreeSet<u32>,
     /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
     pub mod_settings: Vec<ModSettingDefault>,
     /// Component descriptors registered by the profile's mods (Phase 2B.3).
@@ -78,6 +81,9 @@ pub struct Hooks {
     /// Where the rows of these components store places, by `(mod_index,
     /// local_index)`. A component without an entry does not say.
     pub component_places: std::collections::BTreeMap<(u32, u16), ComponentPlaces>,
+    /// The entities that a component can belong to, by the same keys. A component without an
+    /// entry can belong to every entity.
+    pub component_kinds: std::collections::BTreeMap<(u32, u16), EntityKinds>,
     /// Authority-to-`all_peers` staggered mirror rules run in `Stage::ModMirror` (PR 4.2).
     pub mirrors: Vec<ComponentMirrorRule>,
     /// Bit slices of `Command::extra` allocated to each mod's `held` inputs.
@@ -86,6 +92,9 @@ pub struct Hooks {
     /// is paused, in a step in which no time passes
     /// (`pause_policy = "run_zero_dt"` or `during_pause = true`).
     pub pause_actions: std::collections::BTreeSet<(u16, u16)>,
+    /// The channels of the actions that a player can only give in a seat of a vehicle
+    /// (`channel` under `[inputs.<id>]`), by `(mod_index, tag)`.
+    pub action_channels: std::collections::BTreeMap<(u16, u16), String>,
     /// The `[sim]` sections of the profile's mods, in `mod_index` order
     /// (PR 5.1).
     pub sim_modes: Vec<SimModeSpec>,
@@ -108,6 +117,80 @@ pub struct Hooks {
         std::collections::BTreeMap<u32, (String, Box<dyn sim_core::cold_cx::SaveUpgradeHook>)>,
     /// Authority-only `ModEventBus` subscribers dispatched in `Stage::ModEvents` (PR 4.5).
     pub event_hooks: Vec<sim_core::events::EventSubscription>,
+    /// The conditions of conversations that a mod answers in the place of the game's script,
+    /// by the script's name in lower case letters.
+    pub conditions: std::collections::BTreeMap<String, sim_core::cold_cx::Condition>,
+    /// The campaign tables that the mods declare (`[tables.<name>]`).
+    pub table_specs: Vec<sim_core::tables::TableSpec>,
+    /// The systems of mods that run at a fixed rate (`[wasm.system]`), in the order of the
+    /// mods.
+    pub systems: Vec<sim_core::systems::System>,
+    /// The groups of creatures that the mods declare (`[encounters.<name>]`).
+    pub encounters: Vec<ModEncounter>,
+    /// The services of the mods and the crates, and those who ask them.
+    pub services: sim_core::services::RpcHub,
+    /// The hooks that change the prices of stores, in the load order of the mods.
+    pub prices: Vec<sim_core::prices::PriceSource>,
+    /// The hooks that change what hits do to crafts, in the load order of the mods.
+    pub craft_damage: Vec<sim_core::craft::ModHook<dyn sim_core::craft::CraftDamageHook>>,
+    /// The functions that work for the parts of vehicles, in the load order of the mods.
+    pub craft_parts: Vec<sim_core::craft::ModHook<dyn sim_core::craft::PartHook>>,
+    /// The functions that plan for AI pilots, in the load order of the mods.
+    pub craft_planners: Vec<sim_core::craft::ModHook<dyn sim_core::craft::PlanHook>>,
+    /// The functions that run in every tick for the characters with a component of the mod, in
+    /// the load order of the mods.
+    pub actors: Vec<sim_core::craft::ModHook<dyn sim_core::interact::ActorHook>>,
+    /// What the project decides about its sessions (`[session]`).
+    pub session: sim_core::campaign::SessionRules,
+    /// How players in different groups stand to each other, when a crate of the project decides it.
+    /// It goes before the key `players` in the rules of the session.
+    pub players: Option<std::sync::Arc<dyn sim_world::native_hooks::PlayersRule>>,
+    /// What counts the costs of each mod's code, by `sim_mod_index`. The simulation never
+    /// reads it.
+    pub costs: std::collections::BTreeMap<u32, std::sync::Arc<sim_core::costs::Meter>>,
+}
+
+/// A group of creatures that a mod can bring into an area (`Request::Encounter`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModEncounter {
+    pub mod_id: String,
+    pub name: String,
+    /// The templates of the creatures, each with a number of creatures.
+    pub creatures: Vec<(String, u8)>,
+    /// How far from the character they can appear, in metres.
+    pub range_m: f32,
+}
+
+/// What a mod answers to the condition `script` of a conversation. `people` are its owner and the
+/// character who talks with it. `None` when no mod answers it. A call that fails counts as "no",
+/// like a script that the game does not have.
+pub(crate) fn condition(
+    hooks: &Hooks,
+    script: &str,
+    people: [SimId; 2],
+    (kv, factions): (&crate::kv::ModKvStore, &dyn sim_core::faction::Factions),
+    moment: sim_core::cold_cx::Moment,
+) -> Option<bool> {
+    if hooks.conditions.is_empty() {
+        return None;
+    }
+    let name = script.to_ascii_lowercase();
+    let of = hooks.conditions.get(&name)?;
+    let mut reader = crate::kv::KvReader { kv, factions };
+    let mut cx =
+        sim_core::cold_cx::ColdCx::new(of.mod_id.as_str(), of.mod_index, 0, true, &mut reader)
+            .at(moment);
+    Some(of.hook.holds(&name, people, &mut cx).unwrap_or(false))
+}
+
+/// The record of a crate in native code that a save keeps. The program itself is its version.
+pub(crate) fn native_record(id: &str, schema_version: u32) -> sim_core::cold_cx::SavedModRecord {
+    sim_core::cold_cx::SavedModRecord {
+        id: id.to_owned(),
+        version: String::new(),
+        schema_version,
+        digest: [0; 32],
+    }
 }
 
 impl Hooks {
@@ -130,6 +213,152 @@ impl Hooks {
         ids.sort();
         ids.dedup();
         ids
+    }
+
+    /// Adds the hooks of a crate in native code. `nth` is its place among the crates with hooks.
+    pub fn add_native(&mut self, nth: u16, native: sim_world::NativeHooks) {
+        use sim_core::craft::ModHook;
+
+        let mod_index = u32::from(sim_world::native_hooks::FIRST_NATIVE + nth);
+        let sim_world::NativeHooks {
+            id: mod_id,
+            priority,
+            damage,
+            status,
+            power,
+            tactic,
+            saber_move,
+            action,
+            component_tick,
+            motion,
+            combat_tick,
+            mode_change,
+            events,
+            conditions,
+            system,
+            prices,
+            craft_damage,
+            craft_parts,
+            craft_planners,
+            actors,
+            components,
+            values,
+            tables,
+            services,
+            asks,
+            schema_version,
+            save_upgrade,
+            players,
+        } = native;
+        self.players = self.players.take().or(players);
+        for (interface, service) in services {
+            (self.services).offer(&interface, (mod_index, &mod_id), service);
+        }
+        if let Some(asks) = asks {
+            asks.connect(self.services.clone(), mod_index);
+        }
+        if schema_version > 0 {
+            self.mod_records
+                .push(native_record(&mod_id, schema_version));
+        }
+        if let Some(hook) = save_upgrade {
+            (self.save_upgrades).insert(mod_index, (mod_id.clone(), hook));
+        }
+        let key = |entry: u32| HookKey {
+            priority,
+            mod_index,
+            entry,
+        };
+        // The number `mod_index` belongs to this crate alone, so no key is there already.
+        macro_rules! add {
+            ($($list:ident),*) => {$(
+                for (entry, hook) in (0..).zip($list) {
+                    let added = self.$list.insert(key(entry), hook);
+                    debug_assert!(added.is_ok(), "a hook of {mod_id} has the key of another one");
+                }
+            )*};
+        }
+        add!(
+            damage,
+            status,
+            power,
+            tactic,
+            saber_move,
+            action,
+            component_tick,
+            motion,
+            combat_tick,
+            mode_change
+        );
+        fn with_mod<T: ?Sized>(
+            (mod_index, mod_id): (u32, &str),
+            hooks: Vec<std::sync::Arc<T>>,
+        ) -> impl Iterator<Item = ModHook<T>> {
+            hooks.into_iter().map(move |hook| ModHook {
+                mod_index,
+                mod_id: mod_id.to_owned(),
+                hook,
+            })
+        }
+        let of = (mod_index, mod_id.as_str());
+        self.craft_damage.extend(with_mod(of, craft_damage));
+        self.craft_parts.extend(with_mod(of, craft_parts));
+        self.craft_planners.extend(with_mod(of, craft_planners));
+        self.actors.extend(with_mod(of, actors));
+        self.prices.extend(
+            prices
+                .into_iter()
+                .map(|hook| sim_core::prices::PriceSource {
+                    mod_index,
+                    mod_id: mod_id.clone(),
+                    hook,
+                }),
+        );
+        let events = (0..).zip(events).map(|(entry, (topic_filter, hook))| {
+            sim_core::events::EventSubscription {
+                key: key(entry),
+                mod_id: mod_id.clone(),
+                topic_filter,
+                hook,
+            }
+        });
+        self.event_hooks.extend(events);
+        self.event_hooks.sort_by_key(|of| of.key);
+        for (script, hook) in conditions {
+            // The mod of a player goes before the crate.
+            let condition = self.conditions.entry(script.to_ascii_lowercase());
+            condition.or_insert_with(|| sim_core::cold_cx::Condition {
+                mod_index,
+                mod_id: mod_id.clone(),
+                hook,
+            });
+        }
+        self.systems
+            .extend(system.map(|system| sim_core::systems::System {
+                mod_index,
+                mod_id: mod_id.clone(),
+                cadence: system.cadence,
+                run_in_dialogue: system.run_in_dialogue,
+                on_time_advance: system.on_time_advance,
+                hook: system.hook,
+            }));
+        for (local_index, component) in (0..).zip(components) {
+            let at = (mod_index, local_index);
+            self.component_lifetimes.insert(at, component.lifetime);
+            self.component_places.insert(at, component.places);
+            self.component_kinds.insert(at, component.on);
+            self.components.push(ComponentDescriptor {
+                mod_id: mod_id.clone(),
+                component_id: component.id,
+                size: component.size,
+                sync: component.sync,
+                mod_index,
+                local_index,
+            });
+        }
+        self.kv_specs.extend(values);
+        self.table_specs.extend(tables);
+        self.mod_ids.insert(mod_index, mod_id);
     }
 
     /// Whether no list has a hook.
@@ -205,8 +434,11 @@ impl Hooks {
                 self.components.retain(|c| c.mod_index != stale);
                 self.component_lifetimes.retain(|&(idx, _), _| idx != stale);
                 self.component_places.retain(|&(idx, _), _| idx != stale);
+                self.component_kinds.retain(|&(idx, _), _| idx != stale);
                 self.pause_actions
                     .retain(|&(idx, _)| u32::from(idx) != stale);
+                self.action_channels
+                    .retain(|&(idx, _), _| u32::from(idx) != stale);
                 self.mod_settings.retain(|s| s.mod_index != stale);
                 modes_changed = true;
             }
@@ -328,6 +560,11 @@ pub trait ModHooks: Send + Sync {
     /// keeps (`Recording::profile`).
     fn digest(&self) -> [u8; 32];
 
+    /// What the project of the profile decides about its sessions, without starting any mod.
+    fn session(&self) -> sim_core::campaign::SessionRules {
+        self.hooks().session
+    }
+
     /// `(mod_index, tag)` pairs of mod actions that run while the party is
     /// paused, in a step in which no time passes.
     fn pause_actions(&self) -> &[(u16, u16)] {
@@ -361,6 +598,12 @@ pub trait ModHooks: Send + Sync {
 
     /// Declared `[settings.<key>]` defaults across mounted mods (PR 5.2).
     fn mod_settings(&self) -> &[ModSettingDefault] {
+        &[]
+    }
+
+    /// The mods of the profile whose code works only while one area is active. A world with
+    /// several areas refuses a profile that has any.
+    fn one_area(&self) -> &[String] {
         &[]
     }
 
@@ -599,6 +842,7 @@ pub fn put_status(
         id,
         at: now,
         third: 0,
+        subtype: Default::default(),
     };
     effects::add(fighter, lasting, now);
 }

@@ -30,7 +30,7 @@ use std::collections::BTreeMap;
 use collision::nav::NavMesh;
 use script_ncs::vm::ObjectId;
 
-use crate::module::{ModuleData, ObjectData, inside_outline};
+use crate::module::{ModuleData, ObjectData, Side, inside_outline};
 use crate::rng::SimRng;
 use crate::script::{State, View};
 use crate::wire::{DecodeError, Reader, Writer};
@@ -624,11 +624,21 @@ pub(crate) fn spawn_of<'a>(state: &'a mut State, id: ObjectId, facts: &Encounter
 /// Whether a character of `faction` is hostile to an encounter of
 /// `encounter_faction`: the encounter's standing toward it under 11 (the
 /// executables' `GetAIStateReputation` of 2), as scripts left the factions.
-fn hostile(view: &View, state: &State, encounter_faction: u8, faction: u8) -> bool {
-    view.module
-        .repute
-        .with(&state.reputation)
-        .hostile(encounter_faction, faction)
+fn hostile(view: &View, state: &State, encounter_faction: u8, who: (ObjectId, u8, bool)) -> bool {
+    let (id, faction, party) = who;
+    let standing = view.module.repute.with(&state.reputation);
+    let own = Side {
+        id: ObjectId::INVALID.0,
+        faction: encounter_faction,
+        party: false,
+    };
+    let other = Side {
+        id: id.0,
+        faction,
+        party,
+    };
+    let is_enemy = standing.hostile(encounter_faction, faction);
+    standing.are_enemies(own, other, is_enemy)
 }
 
 /// Whether `at` (metres) is in `facts`' outline seen from above (the
@@ -670,7 +680,7 @@ fn qualified(
             x >= low && x <= high && (Some(thing.id) == enterer || inside(facts, thing.position));
         alive
             && within
-            && hostile(view, state, facts.faction, c.faction)
+            && hostile(view, state, facts.faction, (thing.id, c.faction, c.party))
             && (!encounter.player_only || c.party)
     })
 }
@@ -710,7 +720,8 @@ pub fn area_points_with_rules(
             let near =
                 x >= x0 - reach_m && x <= x0 + reach_m && y >= y0 - reach_m && y <= y0 + reach_m;
             let alive = thing.hp.is_some_and(|(hp, _)| hp > 0);
-            (near && alive && hostile(view, state, facts.faction, c.faction)).then(|| {
+            let who = (thing.id, c.faction, c.party);
+            (near && alive && hostile(view, state, facts.faction, who)).then(|| {
                 let level = if c.party { c.level } else { c.level >> 1 };
                 points(f32::from(level), fractional)
             })

@@ -1,0 +1,118 @@
+# The factories and the ships that fly between them. Each factory makes one good and needs others,
+# so it stands still when the traders do not come. All of this goes on while no player is near.
+schema = 1
+
+[[records]]
+record = "gatelanes:good/ore"
+[records.fields]
+name = "Ore"
+price = 30
+
+[[records]]
+record = "gatelanes:good/energy"
+[records.fields]
+name = "Energy Cells"
+price = 18
+
+[[records]]
+record = "gatelanes:good/plates"
+[records.fields]
+name = "Hull Plates"
+price = 160
+
+[[records]]
+record = "gatelanes:good/food"
+[records.fields]
+name = "Food"
+price = 24
+
+[[records]]
+record = "gatelanes:market/ore_belt"
+[records.fields]
+at = "gatelanes:station/ore_belt_factory"
+goods.ore = { good = "gatelanes:good/ore", stock = 3_000, most = 4_000, per_hour = 90 }
+goods.energy = { good = "gatelanes:good/energy", stock = 600, most = 3_000, per_hour = -40 }
+goods.food = { good = "gatelanes:good/food", stock = 500, most = 2_000, per_hour = -20 }
+
+[[records]]
+record = "gatelanes:market/foundry"
+[records.fields]
+at = "gatelanes:station/foundry_factory"
+goods.plates = { good = "gatelanes:good/plates", stock = 800, most = 1_500, per_hour = 25 }
+goods.ore = { good = "gatelanes:good/ore", stock = 700, most = 4_000, per_hour = -75 }
+goods.energy = { good = "gatelanes:good/energy", stock = 700, most = 3_000, per_hour = -50 }
+goods.food = { good = "gatelanes:good/food", stock = 400, most = 2_000, per_hour = -20 }
+
+[[records]]
+record = "gatelanes:market/sunfield"
+[records.fields]
+at = "gatelanes:station/sunfield_factory"
+goods.energy = { good = "gatelanes:good/energy", stock = 2_600, most = 3_000, per_hour = 110 }
+goods.plates = { good = "gatelanes:good/plates", stock = 100, most = 1_000, per_hour = -8 }
+goods.food = { good = "gatelanes:good/food", stock = 400, most = 2_000, per_hour = -20 }
+
+[[records]]
+record = "gatelanes:market/harbour"
+[records.fields]
+at = "gatelanes:station/harbour_factory"
+goods.food = { good = "gatelanes:good/food", stock = 1_800, most = 2_000, per_hour = 70 }
+goods.plates = { good = "gatelanes:good/plates", stock = 150, most = 1_500, per_hour = -15 }
+goods.energy = { good = "gatelanes:good/energy", stock = 500, most = 3_000, per_hour = -20 }
+
+[[records]]
+record = "gatelanes:traffic/traders"
+[records.fields]
+name = "Trader"
+does = "trade"
+fleets = 60
+ship = "kjk.vehicles:vehicle/freighter"
+pilot = "kjk.vehicles:pilot/trader"
+faction = 5
+hold = 60
+credits = 20_000
+stay_s = 90
+again_s = 3_600
+always = true
+places = [
+    "gatelanes:station/ore_belt_factory",
+    "gatelanes:station/foundry_factory",
+    "gatelanes:station/sunfield_factory",
+    "gatelanes:station/harbour_factory",
+]
+
+# Three carriers fly from gate to gate in the sectors Foundry and Harbour.
+[[records]]
+record = "gatelanes:traffic/patrols"
+[records.fields]
+name = "Patrol"
+does = "patrol"
+fleets = 3
+ship = "gatelanes:vehicle/carrier"
+pilot = "kjk.vehicles:pilot/captain"
+faction = 5
+always = true
+places = [
+    "gatelanes:station/foundry_to_harbour",
+    "gatelanes:station/foundry_to_ore_belt",
+    "gatelanes:station/harbour_to_foundry",
+    "gatelanes:station/harbour_to_sunfield",
+]
+
+[[records]]
+record = "gatelanes:traffic/raiders"
+[records.fields]
+name = "Raider"
+does = "raid"
+fleets = 5
+count = 3
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/raider"
+faction = 1
+meets = 0.4
+again_s = 7_200
+always = true
+places = [
+    "gatelanes:station/ore_belt_to_foundry",
+    "gatelanes:station/foundry_to_sunfield",
+    "gatelanes:station/sunfield_to_harbour",
+]

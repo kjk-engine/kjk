@@ -4,6 +4,7 @@
 import bevy_pbr::render::mesh_view_bindings::{view, globals};
 @if(DEPTH_PREPASS) import bevy_pbr::render::mesh_view_bindings::depth_prepass_texture;
 import kjk::odyssey_bindings::{shadows};
+import kjk::odyssey_doorway::{eye_in_cell, place_in_world, way_in_world};
 import kjk::odyssey_helpers::{ign_noise, view_distance};
 
 // Fast 6-step temporally jittered screen-space contact shadow raymarch using
@@ -15,7 +16,7 @@ fn screen_contact_shadow(
     pixel_xy: vec2<f32>,
 ) -> f32 {
 @if(DEPTH_PREPASS) {
-    let cam_vec = view.world_position - world_pos;
+    let cam_vec = eye_in_cell() - world_pos;
     let cam_dist_sq = dot(cam_vec, cam_vec);
     if cam_dist_sq > 484.0 || dot(surf_normal, light_dir) <= 0.05 {
         return 1.0;
@@ -44,8 +45,8 @@ fn screen_contact_shadow(
     let tex_max = vec2<i32>(textureDimensions(depth_prepass_texture)) - vec2<i32>(1);
     let vp_min_i = clamp(vec2<i32>(vp_origin), vec2<i32>(0), tex_max);
     let vp_max_i = clamp(vec2<i32>(vp_origin + vp_size) - vec2<i32>(1), vp_min_i, tex_max);
-    let clip_origin = view.clip_from_world * vec4<f32>(origin, 1.0);
-    let clip_dir = view.clip_from_world * vec4<f32>(light_dir, 0.0);
+    let clip_origin = view.clip_from_world * vec4<f32>(place_in_world(origin), 1.0);
+    let clip_dir = view.clip_from_world * vec4<f32>(way_in_world(light_dir), 0.0);
     var occluded = 0.0;
 @if(SS_OPT) {
     let is_persp = view.clip_from_view[3][3] < 0.5;

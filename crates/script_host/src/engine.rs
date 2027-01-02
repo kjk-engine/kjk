@@ -8,7 +8,7 @@ use rhai::packages::{
     BasicArrayPackage, BasicMapPackage, BitFieldPackage, CorePackage, LogicPackage,
     MoreStringPackage, Package,
 };
-use rhai::{Dynamic, Engine, OptimizationLevel};
+use rhai::{Dynamic, Engine, EvalAltResult, OptimizationLevel};
 use sim_core::cold_cx::{KvSync, canon_f32};
 
 use crate::bridge;
@@ -16,6 +16,7 @@ use crate::limits::{
     CALL_OPS_BUDGET, MAX_ARRAY_SIZE, MAX_CALL_LEVELS, MAX_DEBUG_LOGS_PER_CALL, MAX_EXPR_DEPTH,
     MAX_MAP_SIZE, MAX_STRING_SIZE,
 };
+use crate::module::ScriptCaps;
 
 /// Shared per-engine execution counters reset before each cold-hook invocation.
 ///
@@ -46,6 +47,10 @@ impl EngineCounters {
     pub fn used(&self) -> u64 {
         self.ops_used.load(Ordering::Relaxed)
     }
+
+    pub fn limit(&self) -> u64 {
+        self.ops_budget.load(Ordering::Relaxed)
+    }
 }
 
 /// Builds a hardened, deterministic Rhai `Engine` following the locked Phase 4.6
@@ -57,8 +62,13 @@ impl EngineCounters {
 /// - Disables `**` (`pow`)
 /// - Pins `OptimizationLevel::Simple`
 /// - Overrides `on_print`/`on_debug` to rate-limited `tracing::debug!`
-/// - Registers portable `collision::trig` + `canon_f32` helpers and `ColdCx` APIs
-pub(crate) fn build_hardened_engine(mod_id: String, counters: &EngineCounters) -> Engine {
+/// - Registers portable `collision::trig` + `canon_f32` helpers and only the
+///   `ColdCx` APIs permitted by `caps`
+pub(crate) fn build_hardened_engine(
+    mod_id: String,
+    counters: &EngineCounters,
+    caps: ScriptCaps,
+) -> Engine {
     let mut engine = Engine::new_raw();
 
     CorePackage::new().register_into_engine(&mut engine);
@@ -118,7 +128,8 @@ pub(crate) fn build_hardened_engine(mod_id: String, counters: &EngineCounters) -
     });
 
     register_deterministic_math(&mut engine);
-    register_cold_cx_api(&mut engine);
+    crate::binary::register(&mut engine);
+    register_cold_cx_api(&mut engine, caps);
     engine
 }
 
@@ -154,6 +165,13 @@ fn register_deterministic_math(engine: &mut Engine) {
     engine.register_fn("clamp_i", |v: i64, lo: i64, hi: i64| -> i64 {
         if lo <= hi { v.clamp(lo, hi) } else { lo }
     });
+    // Services answer with text, so a script needs a way to read a number from it.
+    engine.register_fn(
+        "parse_int",
+        |text: &str| -> Result<i64, Box<EvalAltResult>> {
+            (text.trim().parse()).map_err(|_| format!("{text:?} is not a whole number").into())
+        },
+    );
     engine.register_fn("abs_f", |v: f32| -> f32 {
         f32::from_bits(canon_f32(v.abs()))
     });
@@ -199,37 +217,56 @@ fn register_deterministic_math(engine: &mut Engine) {
     });
 }
 
-fn register_cold_cx_api(engine: &mut Engine) {
-    engine.register_fn("kv_get", |key: &str| {
-        bridge::host_kv_get(KvSync::AuthorityOnly, key)
-    });
-    engine.register_fn("kv_get_synced", |key: &str| {
-        bridge::host_kv_get(KvSync::AllPeers, key)
-    });
-    engine.register_fn("kv_read_exported", |target_mod: &str, key: &str| {
-        bridge::host_kv_read_exported(target_mod, KvSync::AuthorityOnly, key)
-    });
-    engine.register_fn("kv_read_exported_synced", |target_mod: &str, key: &str| {
-        bridge::host_kv_read_exported(target_mod, KvSync::AllPeers, key)
-    });
-    engine.register_fn("kv_set", |key: &str, val: Dynamic| {
-        bridge::host_kv_set(KvSync::AuthorityOnly, key, val)
-    });
-    engine.register_fn("kv_set_synced", |key: &str, val: Dynamic| {
-        bridge::host_kv_set(KvSync::AllPeers, key, val)
-    });
-    engine.register_fn("kv_remove", |key: &str| {
-        bridge::host_kv_remove(KvSync::AuthorityOnly, key)
-    });
-    engine.register_fn("kv_remove_synced", |key: &str| {
-        bridge::host_kv_remove(KvSync::AllPeers, key)
-    });
+fn register_cold_cx_api(engine: &mut Engine, caps: ScriptCaps) {
+    if caps.kv {
+        engine.register_fn("kv_get", |key: &str| {
+            bridge::host_kv_get(KvSync::AuthorityOnly, key)
+        });
+        engine.register_fn("kv_get_synced", |key: &str| {
+            bridge::host_kv_get(KvSync::AllPeers, key)
+        });
+        engine.register_fn("kv_read_exported", |target_mod: &str, key: &str| {
+            bridge::host_kv_read_exported(target_mod, KvSync::AuthorityOnly, key)
+        });
+        engine.register_fn("kv_read_exported_synced", |target_mod: &str, key: &str| {
+            bridge::host_kv_read_exported(target_mod, KvSync::AllPeers, key)
+        });
+        engine.register_fn("kv_set", |key: &str, val: Dynamic| {
+            bridge::host_kv_set(KvSync::AuthorityOnly, key, val)
+        });
+        engine.register_fn("kv_set_synced", |key: &str, val: Dynamic| {
+            bridge::host_kv_set(KvSync::AllPeers, key, val)
+        });
+        engine.register_fn("kv_remove", |key: &str| {
+            bridge::host_kv_remove(KvSync::AuthorityOnly, key)
+        });
+        engine.register_fn("kv_remove_synced", |key: &str| {
+            bridge::host_kv_remove(KvSync::AllPeers, key)
+        });
+    }
     engine.register_fn("rng_u32", bridge::host_rng_u32);
-    engine.register_fn("emit_event", bridge::host_emit_event);
-    engine.register_fn("emit_notice", bridge::host_emit_notice);
-    engine.register_fn("service_has", bridge::host_service_has);
-    engine.register_fn("service_call", bridge::host_service_call);
+    if caps.interop {
+        engine.register_fn("emit_event", |topic: &str, payload: Dynamic| {
+            bridge::host_emit_event(topic, payload, [None, None])
+        });
+        engine.register_fn(
+            "emit_event",
+            |topic: &str, payload: Dynamic, first: Dynamic, second: Dynamic| {
+                let actors = [bridge::actor(&first)?, bridge::actor(&second)?];
+                bridge::host_emit_event(topic, payload, actors)
+            },
+        );
+        engine.register_fn("emit_notice", bridge::host_emit_notice);
+        engine.register_fn("permanent_id", bridge::host_permanent_id);
+        engine.register_fn("entity_of", bridge::host_entity_of);
+        engine.register_fn("service_has", bridge::host_service_has);
+        engine.register_fn("service_call", bridge::host_service_call);
+    }
     engine.register_fn("record_get", bridge::host_record_get);
+    crate::campaign::register(engine, caps);
+    crate::factions::register(engine, caps);
+    crate::interact::register(engine, caps);
+    crate::screens::register(engine, caps);
 
     // Sim ABI v7 deterministic read queries + validated SimCmd helpers.
     engine.register_fn(

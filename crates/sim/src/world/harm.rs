@@ -4,6 +4,9 @@
 use super::*;
 use crate::combat::force::{Flow, HoldKind, HoldSave};
 
+/// How long nobody hears a character shout after a silent blow, in seconds.
+const HUSHED_S: u64 = rules::world::interactions::HUSHED;
+
 /// The step's hits, in order, through the damage pipeline
 /// (`combat::damage`: `assess`, then `apply`), on the authority and in
 /// replays; prediction shows no damage (I22 C20) and drops them. A hit
@@ -35,6 +38,7 @@ pub(super) fn hurt(
         hooks,
         mut mod_components,
         sim_modes,
+        mut helped,
     ): (
         Res<scene::Held>,
         Res<Talking>,
@@ -45,6 +49,7 @@ pub(super) fn hurt(
         Res<crate::hooks::Hooks>,
         ResMut<crate::components::ModComponentTables>,
         Res<super::modes::ActiveSimModes>,
+        ResMut<sim_world::Helped>,
     ),
     mut states_ended: ResMut<scripts::StatesEnded>,
     // A benched character is out of the area in TSL (`Away`): found here too.
@@ -263,6 +268,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(fighter, lasting, now, rulebook);
                     } else if kind != HoldKind::Story
@@ -318,12 +324,21 @@ pub(super) fn hurt(
                         }
                         None => centi,
                     };
-                    heals.push((target, centi));
+                    heals.push(Heal {
+                        by,
+                        to: target,
+                        amount: centi,
+                    });
                 }
                 ScriptEffect::HealForcePoints(amount) | ScriptEffect::DamageForcePoints(amount) => {
                     let gain = matches!(leaf, ScriptEffect::HealForcePoints(_));
                     let delta = i32::from(*amount) * 100 * if gain { 1 } else { -1 };
-                    if let Some(at) = at {
+                    let changed = &scripts.state.reputation;
+                    let is_refused = gain && !changed.lets_help(by.0, target.0);
+                    if gain && by != target && !is_refused && changed.allegiances.is_some() {
+                        helped.0.push((by, target));
+                    }
+                    if let Some(at) = at.filter(|_| !is_refused) {
                         let (.., object, sheet, _, fighting) = &mut actors[at];
                         let delta = if channelled {
                             fighting.0.force.stream(by, Flow::Pool, delta, slices, pace)
@@ -363,7 +378,7 @@ pub(super) fn hurt(
                             // had kept for its end, the actions it had cleared.
                             effects::Modifies::Faction => {
                                 let factions =
-                                    level.0.module.as_ref().map_or(0, |m| m.repute.rows.len());
+                                    level.0.repute().map_or(0, |repute| repute.rows.len());
                                 let npc =
                                     usize::try_from(*amount).is_ok_and(|f| f > 0 && f < factions);
                                 if avatar.is_some() || !npc || !fighter.alive() {
@@ -385,6 +400,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(fighter, lasting, now, rulebook);
                     }
@@ -408,6 +424,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third,
+                            subtype: applied.effect.subtype(),
                         };
                         effects::add_with_rules(&mut actors[at].5.0, lasting, now, rulebook);
                     }
@@ -439,6 +456,7 @@ pub(super) fn hurt(
                                 id: applied.id,
                                 at: now,
                                 third: 0,
+                                subtype: applied.effect.subtype(),
                             };
                             effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
@@ -469,6 +487,7 @@ pub(super) fn hurt(
                             id: applied.id,
                             at: now,
                             third: 0,
+                            subtype: applied.effect.subtype(),
                         };
                         Some(effects::add_with_rules(
                             &mut actors[at].5.0,
@@ -588,7 +607,7 @@ pub(super) fn hurt(
                         .map(|them| actors[them].4.0.origin);
                     if let (Some(at), Some(dest_origin)) = (at, dest_origin) {
                         let (.., player, fighting) = &mut actors[at];
-                        if fighting.0.alive() && fighting.0.grapple.is_none() {
+                        if fighting.0.alive() && !fighting.0.is_held() {
                             let mut delta = math::sub(dest_origin, player.0.origin);
                             delta[2] = 0.0;
                             let distance = math::normalize(&mut delta);
@@ -631,6 +650,7 @@ pub(super) fn hurt(
                                 id: applied.id,
                                 at: now,
                                 third: 0,
+                                subtype: applied.effect.subtype(),
                             };
                             effects::add_with_rules(fighter, lasting, now, rulebook);
                         }
@@ -680,7 +700,7 @@ pub(super) fn hurt(
     // perceives within √10 m that is not in stealth; then what ended or
     // took hold on everyone is settled (`settle_effects`).
     let adjusted = scripts.state.reputation.clone();
-    let repute = (level.0.module.as_ref()).map(|module| module.repute.with(&adjusted));
+    let repute = level.0.standing(&adjusted);
     let side = |at: usize| {
         let (id, avatar, object, sheet, _, fighting) = &actors[at];
         side_of(id.0, *avatar, &fighting.0, &sheet_of(*sheet, *object))
@@ -810,7 +830,11 @@ pub(super) fn hurt(
                         direction: None,
                     });
                 }
-                Flow::Heal => heals.push((id.0, slice)),
+                Flow::Heal => heals.push(Heal {
+                    by,
+                    to: id.0,
+                    amount: slice,
+                }),
                 Flow::Pool => {
                     let worn = sheet_of(*sheet, *object);
                     let most = i32::from(
@@ -822,9 +846,14 @@ pub(super) fn hurt(
             }
         }
     }
-    // Heals from others, up to each one's maximum.
-    for (target, centi) in heals {
-        if let Some(at) = find(&actors, target) {
+    // Heals from others, up to each one's maximum. The rules of a duel or a war can refuse the
+    // help of others.
+    for Heal { by, to, amount } in heals {
+        let changed = &scripts.state.reputation;
+        if !changed.lets_help(by.0, to.0) {
+            continue;
+        }
+        if let Some(at) = find(&actors, to) {
             let (.., object, sheet, _, fighting) = &mut actors[at];
             let worn = sheet_of(*sheet, *object);
             let max = i32::from(
@@ -832,7 +861,10 @@ pub(super) fn hurt(
             ) * 100;
             let hp = fighting.0.hp;
             if fighting.0.alive() {
-                fighting.0.hp = (hp + centi).min(max).max(hp);
+                fighting.0.hp = (hp + amount).min(max).max(hp);
+                if by != to && changed.allegiances.is_some() {
+                    helped.0.push((by, to));
+                }
             }
         }
     }
@@ -993,8 +1025,17 @@ pub(super) fn hurt(
             Some(by) => {
                 damage::strike_relation(repute, who[by].1, actors[by].5.0.target, target_side)
             }
+            // The guns of a vehicle and the traps of nobody are no characters.
+            None if scripts
+                .state
+                .reputation
+                .protects(hit.attacker.0, hit.target.0) =>
+            {
+                Relation::Protected
+            }
             None => Relation::Outsider { aimed: true },
         };
+        let relation = hit.source.relation(relation);
         let delivery = |at: usize| held(&who[at].0, &actors[at].5.0).delivery;
         let attacker_delivery = attacker.map(delivery);
         let attacker_saber = matches!(attacker_delivery, Some(Delivery::Saber(_)));
@@ -1029,7 +1070,7 @@ pub(super) fn hurt(
         // a turret) is pushed by no blow: KOTOR moves it not at all.
         // Nor is one in a grab: a grapple finisher holds both where it put
         // them (`world::grapples`).
-        let immobile = super::immobile(actors[at].2) || actors[at].5.0.grapple.is_some();
+        let immobile = super::immobile(actors[at].2) || actors[at].5.0.is_held();
         // An attacker is unseen when it is invisible (`Modifies::Invisibility`)
         // and its target does not see invisible creatures. The target loses
         // its Dexterity bonus to Defense against every hit from an unseen
@@ -1088,10 +1129,18 @@ pub(super) fn hurt(
         // The dead take nothing more; the downed nothing but the story's
         // death of a companion.
         let death = hit.source.is_death();
-        if !fighting.0.alive() && !(death && fighting.0.downed() && member.dies_of_death()) {
+        let can_be_hit = fighting.0.alive() || fighting.0.unconscious();
+        if !can_be_hit && !(death && fighting.0.downed() && member.dies_of_death()) {
             continue;
         }
-        let was_down = fighting.0.downed();
+        // In a move of a mod only the other character of it can hurt somebody whom the mod keeps
+        // safe. The story's death goes on.
+        let lock = fighting.0.lock;
+        let is_partner = lock.is_some_and(|lock| lock.partner == Some(hit.attacker));
+        if lock.is_some_and(|lock| lock.is_safe()) && !is_partner && !death {
+            continue;
+        }
+        let was_down = fighting.0.downed() || fighting.0.unconscious();
         // A sneak attack: a weapon's hit on one who cannot answer it. A
         // `[sim]` mod's blow (`Source::PreResolved`) rolled its own.
         let sneak = match (hit.source.weapon().is_some(), attacker, attacker_origin) {
@@ -1199,7 +1248,7 @@ pub(super) fn hurt(
         fighting.0.mind.aware_at = fighting.0.mind.aware_at.min(clock.time_ms);
         let saved = assessed.saved;
         let mut assessed = assessed;
-        // A blade turns a beast's attack (`StagePlugin::strike_block`): no
+        // A blade turns a beast's attack (`CombatStageExt::strike_block`): no
         // damage, no push, and the attacker hears it was parried.
         if let (true, Some(by), Some(from), Some(weapon)) =
             (strike, attacker, attacker_origin, hit.source.weapon())
@@ -1220,7 +1269,7 @@ pub(super) fn hurt(
                     rulebook,
                 ),
             };
-            if stage_plugins.iter().any(|plugin| {
+            if sim_world::combat_stages(&stage_plugins).any(|plugin| {
                 plugin.strike_block(
                     (rules, played),
                     &mut fighting.0,
@@ -1551,8 +1600,26 @@ pub(super) fn hurt(
         // A neutral creature the player's blade passes through takes no
         // harm and stays out of combat. Its end-of-round script never runs
         // (Zhar's sets the Jedi trials to their end on Dantooine, #341).
-        if resolved.attacked {
+        if resolved.attacked && !fighting.0.unconscious() {
             fighting.0.combat_until = clock.time_ms + rulebook.combat.timing.combat_ms;
+        }
+        // Damage can end a move of a mod and wake the unconscious (`world::mod_interact`).
+        if resolved.damage > 0 {
+            let is_third = !is_partner && hit.attacker != hit.target;
+            if let Some(lock) = fighting.0.lock.as_mut().filter(|lock| lock.breaks())
+                && is_third
+            {
+                lock.until_ms = 0;
+            }
+            if let Some(faint) = fighting.0.faint.as_mut().filter(|of| of.wakes_on_damage) {
+                faint.until_ms = Some(0);
+            }
+        }
+        let is_silent = hit.source.is_silent();
+        if is_silent {
+            let until = u32::try_from(clock.time_ms / 1000 + HUSHED_S).unwrap_or(u32::MAX);
+            let key = (hit.target.0, crate::script::last::HUSHED);
+            scripts.state.last.insert(key, until);
         }
         // The damage's types and what it took (`GetDamageDealtByType`):
         // both executables' `OnApplyDamage` keep, for each damage type, the
@@ -1639,8 +1706,8 @@ pub(super) fn hurt(
             fighting.0.acting = Some(death::dying(clock.time_ms));
         }
         // A fall plays a death; a downed body that dies already lies.
-        let skip_ja_flinch =
-            sim_modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, scene_held.world);
+        let skip_ja_flinch = fighting.0.lock.is_some()
+            || sim_modes.replaced_now(crate::hooks::ModeCaps::COMBAT_ACTION, scene_held.world);
         if resolved.downed || (resolved.died && !was_down) {
             ps.flags |= motion::motion_flags::DEAD;
             let equivalent = resolved.damage / i32::from(target_sheet.max_hp.max(1));
@@ -1742,8 +1809,8 @@ pub(super) fn hurt(
         }
         if let Some(by) = attacker {
             let theirs = &mut actors[by].5.0;
-            // The story's death is no fight of its giver's.
-            if !death {
+            // The story's death is no fight of its giver's, and a silent blow is none either.
+            if !death && !is_silent {
                 theirs.combat_until = clock.time_ms + COMBAT_MS;
             }
             // A normal invisibility ends as its bearer attacks.
@@ -1795,7 +1862,10 @@ pub(super) fn hurt(
 pub(super) fn clear_actions(id: SimId, fighter: &mut Fighter, state: &mut crate::script::State) {
     let none = script_ncs::vm::ObjectId::INVALID;
     state.clear_queue(script_ncs::vm::ObjectId(id.0), [none; 2]);
-    fighter.acting = None;
+    // A move of a mod goes on, and an unconscious creature goes on lying there.
+    if fighter.lock.is_none() && !fighter.unconscious() {
+        fighter.acting = None;
+    }
     fighter.mind.last_seen = None;
     fighter.mind.walker = None;
 }
@@ -1915,7 +1985,7 @@ fn hold_kind(
     if hold == Hold::Choke || until == u64::MAX {
         return None;
     }
-    let repute = (level.0.module.as_ref()).map(|module| module.repute.with(&scripts.reputation));
+    let repute = level.0.standing(&scripts.reputation);
     let side = |at: usize| {
         let (id, avatar, object, sheet, _, fighting) = &actors[at];
         side_of(id.0, *avatar, &fighting.0, &sheet_of(*sheet, *object))
@@ -1993,7 +2063,7 @@ pub(super) fn break_fragile(fighter: &mut Fighter, now: u64) -> bool {
 /// weapon whose enhancement is below its power. A limit is drained by the
 /// whole blow first, whatever its power: one the blow spends ends the
 /// effect, and takes off only what was left of it.
-pub(super) fn reduced(
+pub fn reduced(
     fighter: &mut Fighter,
     damage: i32,
     (row, enhancement): (Option<u8>, u8),
@@ -2028,11 +2098,7 @@ pub(super) fn reduced(
 /// points and its bonus (`rules::force_effects::damage_shield`), of its
 /// damage type's row (the highest flag set; none past the rows).
 #[cfg(feature = "probes")]
-pub(super) fn shield_blow(
-    shield: &effects::Lasting,
-    hit: Hit,
-    rng: &mut crate::rng::SimRng,
-) -> Hit {
+pub fn shield_blow(shield: &effects::Lasting, hit: Hit, rng: &mut crate::rng::SimRng) -> Hit {
     shield_blow_with_rules(shield, hit, rng, &rules::DEFAULTS)
 }
 

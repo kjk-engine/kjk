@@ -5,8 +5,13 @@ Authority only; the state (queues, who did what last, trigger occupants)
 travels in saves and recordings (`script::State`).
 
 ## Events (`world::scripts`)
-- **Install**: on a module's first install each creature's `ScriptSpawn`
-  in the module's order; then `Mod_OnModLoad`; per player by seat
+- **Install**: on a module's first install, in KOTOR 2, the area's
+  `OnEnter` for each creature placed in it (entering: that creature).
+  An area that a save or a second visit brings back raises none of these.
+  K1 raises them too, but kjk does not do it there (QUIRKS.md Q-0790).
+  Then each creature's `ScriptSpawn` in the module's order, and right
+  behind it that creature's first heartbeat, in both games. A creature
+  that a script makes later runs these two as well. Then `Mod_OnModLoad`; per player by seat
   `Mod_OnClientEntr` and the area's `OnEnter` (entering: the player). What
   the left module had waiting is dropped.
 - **Leaving**: as the party goes (the ready check's ask through an exit,
@@ -14,7 +19,7 @@ travels in saves and recordings (`script::State`).
   `Mod_OnClientLeav` (`GetExitingObject`: the player), in the step it
   goes, while its module is still there (as xoreos leaves an area; `script::
   leaving`). An ask asked again runs them once.
-- **Heartbeat** every 6 s: area and module at the period's start, each
+- **Heartbeat** after the first one, every 6 s: area and module at the period's start, each
   object at its own moment (by id), not the dead.
 - **Triggers**: any living character coming into or leaving one runs
   `ScriptOnEnter` / `ScriptOnExit`; a trigger that leads out runs no enter.
@@ -176,6 +181,19 @@ travels in saves and recordings (`script::State`).
   adds an event with no delay, and every due event runs before any
   creature works through its action list. So a jump that a script queues
   and then clears with a later ClearAllActions never happens.
+- `JumpToObject` and `JumpToLocation` put their jump at the front of the
+  caller's queue in both games. kjk makes the jump at the end of the step,
+  and a clear of that queue later in the same step calls it off
+  (`Change::Jump`).
+- An event that a script signals (`SignalEvent`) waits in the same queue as
+  the assigned code. It runs after the code that was assigned before it, and
+  before the code assigned after it (`Pending::after`).
+- Saedhe on Dantooine (601DAN) shows all of these rules together. The area's
+  `k_enter_dan` assigns Saedhe a jump to the place where they stand later in
+  the story, whoever enters. Saedhe's first heartbeat signals them user event
+  1001. The script of that event calls `PlayAnimation`, which clears the jump
+  before Saedhe makes it. So Saedhe stays at the crash site until the player
+  has talked to them there.
 - Each step the front action runs and the next starts once it is done
   (16 a step at most): code (`ActionDoCommand`) runs; waits (`ActionWait`,
   `ActionPlayAnimation`'s time, the object playing it meanwhile: SKELETON.md,
@@ -190,7 +208,9 @@ travels in saves and recordings (`script::State`).
   Dark Jedi scene); one of 30 s or more drops the same one queued after it
   (KOTOR compares the clip and its speed, the queue its clip and time
   [verify]). `PlayAnimation` plays at once, its lengths the same, a −1
-  looping until stopped [verify]. A move queued after an animation waits
+  looping until stopped [verify]. With a duration of 0 or more it first
+  clears its caller's queue, if the caller is commandable, as both
+  executables do. With −1 it leaves the queue alone. A move queued after an animation waits
   for it; moves (`ActionMoveTo…`, forced:
   a jump after the timeout) end within range across the floor, meanwhile
   the object's mind routes there (`world::minds`, walking unless run); a

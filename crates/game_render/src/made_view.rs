@@ -18,6 +18,7 @@ impl Plugin for MadeViewPlugin {
             PostUpdate,
             light_mines
                 .run_if(resource_exists::<kjk_game::play_view::View>)
+                .in_set(kjk_game::view_material::MaterialsSwapped)
                 .after(kjk_game::play_view::Drawn)
                 .after(kjk_game::dismemberment::Severed),
         );

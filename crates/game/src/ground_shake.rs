@@ -365,7 +365,7 @@ fn animations(
         if moments.is_empty() {
             continue;
         }
-        for (clip, now) in playing {
+        for (clip, now, _) in playing {
             let was = clips
                 .insert((index, clip.name.clone()), (*now, seconds))
                 .map(|(was, _)| was);

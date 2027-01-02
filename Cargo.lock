@@ -313,6 +313,8 @@ dependencies = [
  "commands",
  "console",
  "edit",
+ "faction_api",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "game",
@@ -324,6 +326,8 @@ dependencies = [
  "glam 0.33.11",
  "image",
  "kjk",
+ "kjk_anim",
+ "kjk_server",
  "level_data",
  "loose",
  "loose_wear",
@@ -357,7 +361,9 @@ dependencies = [
  "shader_lookdev",
  "sim",
  "sim_core",
+ "sim_probes",
  "skrifa",
+ "space_api",
  "store",
  "studio_core",
  "syn 2.0.119",
@@ -366,6 +372,7 @@ dependencies = [
  "ui",
  "ui_probes",
  "universe_host",
+ "vehicle_fixtures",
  "vfs",
  "wasm-encoder",
  "wasm_host",
@@ -614,6 +621,14 @@ dependencies = [
  "log",
  "mach2 0.4.3",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "audit_log"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "sim",
 ]
 
 [[package]]
@@ -2416,8 +2431,6 @@ version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af491d569909a7e4dee0ad7db7f5341fef5c614d5b8ec8cf765732aba3cff681"
 dependencies = [
- "serde",
- "termcolor",
  "unicode-width",
 ]
 
@@ -2641,6 +2654,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1aaf9b65849a68662ac6c0810c8893a765c960b907dd7cfab9c4a50bf764fbc"
 dependencies = [
  "const_soft_float",
+]
+
+[[package]]
+name = "content_catalog"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "sim_world",
+ "space_api",
+ "vehicle_api",
+ "vfs",
 ]
 
 [[package]]
@@ -3756,6 +3780,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
+name = "faction_api"
+version = "0.0.0"
+dependencies = [
+ "record_types",
+ "sim_core",
+]
+
+[[package]]
+name = "faction_builtin"
+version = "0.0.0"
+dependencies = [
+ "faction_api",
+ "record",
+ "sim_world",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4028,13 +4069,17 @@ dependencies = [
  "collision_odyssey",
  "commands",
  "console",
+ "content_catalog",
  "crown",
  "dlss_wgpu",
+ "faction_api",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "glam 0.33.11",
  "golden",
  "image",
+ "kjk_anim",
  "level_data",
  "libc",
  "loose",
@@ -4050,6 +4095,7 @@ dependencies = [
  "movie",
  "net",
  "notify",
+ "outln",
  "patcher",
  "perf_job",
  "ragdoll",
@@ -4060,16 +4106,21 @@ dependencies = [
  "script_ncs",
  "serde",
  "serde_json",
+ "server_port",
  "session",
  "sim",
+ "sim_core",
  "sp-fidelity",
  "sp-fidelity-wgpu",
+ "space_api",
  "store",
  "sysinfo",
  "toml",
  "toml_edit",
  "ui",
  "universe_host",
+ "vehicle_api",
+ "vehicle_fixtures",
  "vfs",
  "wasm_host",
  "wgpu",
@@ -4094,6 +4145,7 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "sim_probes",
  "ui",
  "vfs",
 ]
@@ -4287,6 +4339,33 @@ dependencies = [
  "console",
  "game",
  "game_render",
+]
+
+[[package]]
+name = "game_space"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "game",
+ "game_render",
+ "sim",
+]
+
+[[package]]
+name = "game_vehicles"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "bevy",
+ "collision",
+ "game",
+ "rules",
+ "sim",
+ "ui",
+ "vehicle_api",
+ "vehicle_fixtures",
+ "vfs",
 ]
 
 [[package]]
@@ -4674,6 +4753,25 @@ dependencies = [
  "foldhash 0.2.0",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "headless_verbs"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "fmt_ja",
+ "fmt_odyssey",
+ "image",
+ "map_build",
+ "mod_abi",
+ "mod_manager",
+ "outln",
+ "record",
+ "rules",
+ "serde_json",
+ "sim",
+ "vfs",
 ]
 
 [[package]]
@@ -5120,6 +5218,7 @@ version = "0.0.0"
 dependencies = [
  "asset_ja",
  "asset_odyssey",
+ "audit_log",
  "bevy",
  "blake3",
  "clap",
@@ -5130,15 +5229,21 @@ dependencies = [
  "combat_rtwp_types",
  "commands",
  "console",
+ "content_catalog",
  "distance",
+ "faction_api",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "game",
  "game_action_hud",
  "game_render",
  "game_rtwp_hud",
+ "game_vehicles",
  "golden",
+ "headless_verbs",
  "image",
+ "kjk_anim",
  "level_data",
  "loose_wear",
  "lz4_flex",
@@ -5150,26 +5255,76 @@ dependencies = [
  "net",
  "odyssey_mdl",
  "original_hook",
+ "outln",
  "patcher",
  "record",
+ "record_types",
  "reflink-copy",
  "rules",
  "saves",
  "script_ncs",
  "serde",
  "serde_json",
+ "server_port",
  "session",
  "sha2",
  "sim",
+ "sim_probes",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
  "store",
  "studio_core",
  "toml",
  "ui",
  "ui_probes",
  "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vehicle_probes",
  "vfs",
  "wgpu",
  "zip",
+]
+
+[[package]]
+name = "kjk_anim"
+version = "0.0.0"
+dependencies = [
+ "record_types",
+]
+
+[[package]]
+name = "kjk_server"
+version = "0.0.0"
+dependencies = [
+ "audit_log",
+ "blake3",
+ "clap",
+ "collision",
+ "combat_builtin",
+ "content_catalog",
+ "ctrlc",
+ "faction_builtin",
+ "getrandom 0.4.3",
+ "level_data",
+ "net",
+ "record",
+ "rules",
+ "server_port",
+ "session",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
+ "sysinfo",
+ "toml_edit",
+ "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vfs",
 ]
 
 [[package]]
@@ -5186,6 +5341,7 @@ dependencies = [
  "collision_odyssey",
  "combat_builtin",
  "console",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "fonts",
@@ -5197,17 +5353,24 @@ dependencies = [
  "map_build",
  "mod_manager",
  "notify",
+ "record",
+ "record_types",
  "resvg",
  "rfd",
+ "rules",
  "script_ncs",
  "serde",
  "serde_json",
  "session",
  "sim",
+ "space_builtin",
+ "space_kotor",
  "store",
  "studio_core",
  "toml_edit",
  "transform-gizmo-egui",
+ "vehicle_api",
+ "vehicle_builtin",
  "vfs",
  "windows-sys 0.61.2",
 ]
@@ -5278,6 +5441,7 @@ dependencies = [
  "game_heat",
  "game_impostors",
  "game_sky",
+ "game_space",
  "game_water",
  "kjk",
 ]
@@ -5523,9 +5687,6 @@ name = "lz4_flex"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ecbdfe44b1bd960b68170b417450a628c43f7cf56bb3c5317e61cb230ee7f226"
-dependencies = [
- "twox-hash",
-]
 
 [[package]]
 name = "lzma-rust2"
@@ -5834,7 +5995,7 @@ version = "0.0.0"
 dependencies = [
  "blake3",
  "chacha20poly1305",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
  "libc",
  "lz4_flex",
  "record",
@@ -5844,6 +6005,7 @@ dependencies = [
  "serde_json",
  "session",
  "sim",
+ "space_api",
  "steamworks",
  "tungstenite",
  "ureq",
@@ -6542,6 +6704,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "outln"
+version = "0.0.0"
+
+[[package]]
 name = "owned_ttf_parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7104,15 +7270,25 @@ dependencies = [
  "blake3",
  "ed25519-dalek",
  "fmt_odyssey",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "kjk_anim",
  "level_data",
  "mod_abi",
  "mod_assets",
+ "record_types",
  "rules",
  "script_ncs",
  "serde",
+ "serde_json",
  "toml_edit",
  "vfs",
+]
+
+[[package]]
+name = "record_types"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
 ]
 
 [[package]]
@@ -7705,6 +7881,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "server_port"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "blake3",
+ "collision",
+ "content_catalog",
+ "faction_api",
+ "faction_builtin",
+ "fmt_odyssey",
+ "kjk_anim",
+ "level_data",
+ "net",
+ "record",
+ "session",
+ "sim",
+ "sim_core",
+ "space_api",
+ "universe_host",
+ "vehicle_api",
+ "vfs",
+]
+
+[[package]]
 name = "session"
 version = "0.0.0"
 dependencies = [
@@ -7714,17 +7914,39 @@ dependencies = [
  "collision",
  "collision_odyssey",
  "combat_api",
+ "combat_builtin",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
+ "kjk_anim",
  "level_data",
  "lz4_flex",
+ "mod_abi",
  "record",
  "rules",
  "script_host",
  "script_ncs",
  "sim",
+ "sim_core",
+ "sim_probes",
+ "sim_world",
+ "space_api",
  "store",
+ "vehicle_api",
  "wasm_host",
+]
+
+[[package]]
+name = "settlers_host"
+version = "0.0.0"
+dependencies = [
+ "ctrlc",
+ "kjk_server",
+ "record",
+ "rules",
+ "session",
+ "sim",
+ "sim_core",
 ]
 
 [[package]]
@@ -7805,12 +8027,16 @@ dependencies = [
  "combat_action",
  "combat_api",
  "combat_rules",
+ "faction_api",
  "fmt_odyssey",
+ "kjk_anim",
  "lz4_flex",
  "rules",
  "script_ncs",
  "sim_core",
  "sim_world",
+ "space_api",
+ "vehicle_api",
 ]
 
 [[package]]
@@ -7826,6 +8052,25 @@ version = "0.0.0"
 dependencies = [
  "combat_builtin",
  "sim",
+]
+
+[[package]]
+name = "sim_probes"
+version = "0.0.0"
+dependencies = [
+ "bevy_ecs",
+ "blake3",
+ "collision",
+ "combat_action",
+ "faction_api",
+ "fmt_odyssey",
+ "rules",
+ "script_ncs",
+ "serde_json",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
 ]
 
 [[package]]
@@ -8023,6 +8268,56 @@ dependencies = [
 ]
 
 [[package]]
+name = "space_api"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "record_types",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_builtin"
+version = "0.0.0"
+dependencies = [
+ "content_catalog",
+ "record",
+ "serde_json",
+ "sim_world",
+ "space_api",
+ "space_core",
+]
+
+[[package]]
+name = "space_core"
+version = "0.0.0"
+dependencies = [
+ "sim_core",
+ "space_api",
+ "vehicle_api",
+]
+
+[[package]]
+name = "space_kotor"
+version = "0.0.0"
+dependencies = [
+ "record",
+ "sim_world",
+ "vfs",
+]
+
+[[package]]
+name = "space_lab"
+version = "0.0.0"
+dependencies = [
+ "blake3",
+ "collision",
+ "sim_core",
+]
+
+[[package]]
 name = "spade"
 version = "2.15.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8144,6 +8439,7 @@ dependencies = [
  "game_heat",
  "game_impostors",
  "game_sky",
+ "game_space",
  "game_water",
  "kjk_studio",
  "libc",
@@ -8158,14 +8454,20 @@ dependencies = [
  "asset_odyssey",
  "collision",
  "collision_odyssey",
+ "content_catalog",
+ "faction_builtin",
  "fmt_ja",
  "fmt_odyssey",
  "level_data",
  "record",
+ "record_types",
  "script_ncs",
  "serde_json",
+ "sim_core",
+ "sim_world",
  "store",
  "toml_edit",
+ "vehicle_api",
  "vfs",
 ]
 
@@ -8900,9 +9202,12 @@ dependencies = [
 name = "universe_host"
 version = "0.0.0"
 dependencies = [
+ "blake3",
  "collision",
+ "combat_builtin",
  "net",
  "sim",
+ "sim_core",
 ]
 
 [[package]]
@@ -9036,6 +9341,110 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1bddf1187be692e79c5ffeab891132dfb0f236ed36a43c7ed39f1165ee20191"
 
 [[package]]
+name = "vehicle_ai"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "rules",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "vehicle_api"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "record_types",
+ "rules",
+ "sim_core",
+ "sim_world",
+]
+
+[[package]]
+name = "vehicle_builtin"
+version = "0.0.0"
+dependencies = [
+ "content_catalog",
+ "record",
+ "sim_world",
+ "vehicle_ai",
+ "vehicle_api",
+ "vehicle_handling",
+]
+
+[[package]]
+name = "vehicle_fixtures"
+version = "0.0.0"
+dependencies = [
+ "collision",
+ "combat_builtin",
+ "content_catalog",
+ "record",
+ "rules",
+ "script_ncs",
+ "sim",
+ "sim_core",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
+ "universe_host",
+ "vehicle_api",
+ "vfs",
+]
+
+[[package]]
+name = "vehicle_handling"
+version = "0.0.0"
+dependencies = [
+ "rules",
+ "sim_core",
+ "sim_world",
+ "vehicle_api",
+]
+
+[[package]]
+name = "vehicle_probes"
+version = "0.0.0"
+dependencies = [
+ "asset_odyssey",
+ "blake3",
+ "collision",
+ "collision_odyssey",
+ "combat_builtin",
+ "content_catalog",
+ "faction_builtin",
+ "fmt_odyssey",
+ "level_data",
+ "mod_abi",
+ "net",
+ "odyssey_mdl",
+ "record",
+ "rules",
+ "script_ncs",
+ "serde_json",
+ "session",
+ "sim",
+ "sim_core",
+ "sim_probes",
+ "sim_world",
+ "space_api",
+ "space_builtin",
+ "space_kotor",
+ "studio_core",
+ "toml_edit",
+ "ui",
+ "universe_host",
+ "vehicle_api",
+ "vehicle_builtin",
+ "vehicle_fixtures",
+ "vehicle_handling",
+ "vfs",
+]
+
+[[package]]
 name = "vello_common"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9102,6 +9511,7 @@ dependencies = [
  "blake3",
  "fmt_ja",
  "fmt_odyssey",
+ "kjk_anim",
  "lz4_flex",
  "miniz_oxide 0.9.1",
  "rules",
@@ -9664,7 +10074,6 @@ dependencies = [
  "hashbrown 0.17.1",
  "js-sys",
  "log",
- "naga",
  "portable-atomic",
  "profiling",
  "raw-window-handle",

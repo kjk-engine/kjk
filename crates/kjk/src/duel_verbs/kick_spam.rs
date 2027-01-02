@@ -17,8 +17,9 @@
 //!   its foe when it is down, and seat 1 never kicks. Each duel ends at a
 //!   death or the time cap.
 
+use ::sim_probes::combat::saber::duel::tap;
 use serde_json::{Value, json};
-use sim::combat::saber::duel::{meter, tap};
+use sim::combat::saber::duel::meter;
 use sim::combat::saber::{SaberRules, Style};
 use sim::combat::sheet::Sheet;
 use sim::{Level, SimId, holds};

@@ -694,7 +694,7 @@ impl Step<'_, '_> {
         let free = arms.kit.bare
             && fighter.hand == 0
             && fighter.weapon_wait_ms <= 0
-            && fighter.grapple.is_none()
+            && !fighter.is_held()
             && !(is_kick(legs) || is_kick(torso) || anim::is_grapple(torso))
             && saber.lock_until <= self.time_ms
             && !saber.floored()

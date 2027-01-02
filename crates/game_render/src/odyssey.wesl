@@ -110,6 +110,10 @@ import kjk::odyssey_cloud_shade::{first_sun, second_sun};
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
 };
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
+import kjk::odyssey_doorway::{eye_in_cell, place_in_cell, way_in_world};
+@if(DOORWAY) import kjk::odyssey_doorway::{through_doorway};
+@if(EXTERIOR_SUN) import kjk::odyssey_exterior_sun::{sun_through_windows};
+@if(EXTERIOR_SUN) import kjk::odyssey_shadows::{SUN_RADIUS};
 import kjk::odyssey_water::{water_shine};
 @if(FALL_SHEET) import kjk::odyssey_water_fall::{fall_flow_texel, fall_sheet};
 @if(WATER_SURFACE && RIVER_SURFACE && FALL_FEET) import kjk::odyssey_water_fall::{foot_foam};
@@ -308,7 +312,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u)
     {
 @if(MATERIAL_WEATHER) {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_range = fog_range_now();
         let fog_amount = fog_share(vec4<f32>(fog_range, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         if fog_amount > 0.0 {
@@ -322,7 +326,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
         }
 } @else {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_amount = fog_share(vec4<f32>(params.fog_range.xy, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         if fog_amount > 0.0 {
             if linear_output {
@@ -461,7 +465,7 @@ fn finish_surface(
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
     if fog_active {
 @if(MATERIAL_WEATHER) {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_range = fog_range_now();
         var fog_amount = fog_share(vec4<f32>(fog_range, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         // How much of the light over 1 the fog keeps: a look file's fog of
@@ -496,7 +500,7 @@ fn finish_surface(
             }
         }
 } @else {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_amount = fog_share(vec4<f32>(params.fog_range.xy, select(vec2<f32>(0.0), params.fog_range.zw, enhanced)), params.fog_color.w, fog_dist);
         if fog_amount > 0.0 {
             if linear_output {
@@ -812,7 +816,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
 }
         let face = safe_normalize(in.world_normal, vec3<f32>(0.0, 1.0, 0.0));
-        let eye = safe_normalize(view.world_position - in.world_position.xyz, face);
+        let eye = safe_normalize(eye_in_cell() - in.world_position.xyz, face);
         // A rock wall binds its own rock params (`wall`) alongside the area's
         // ground (`ground`), so the soil bank at its foot runs the exact same
         // ground shader as the floor.
@@ -824,7 +828,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(VERTEX_TANGENTS && BARK) {
         // A tree's tangent carries its bark's scale and its height over the
         // tree's foot (`surface_bark`).
-        contact = bark_frame(in.world_tangent, uv, length(view.world_position - in.world_position.xyz));
+        contact = bark_frame(in.world_tangent, uv, length(eye_in_cell() - in.world_position.xyz));
 }
 @if(OWN_SURFACE) {
         // A stone, slab or root of the ground's pieces (`ground_stones`):
@@ -882,7 +886,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(BARK) {
         rock_film_sky_glint = 0.45;
 } @else {
-        rock_film_sky_glint = rock_film_glint_at(length(view.world_position - in.world_position.xyz));
+        rock_film_sky_glint = rock_film_glint_at(length(eye_in_cell() - in.world_position.xyz));
 }
         rock_film_glint = ROCK_FILM_LAMP_GLINT * rock_film_sky_glint;
 }
@@ -1212,7 +1216,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let wide = textureSampleLevel(bump_normal_texture, base_sampler, uv, soft_level);
             // Light that spreads in the skin softens its paint as well as its relief.
             // Even hide seen at a slant is squeezed into short strokes, like fur. So its fine wrinkles and marks fade there.
-            let slant = 1.0 - smoothstep(0.12, 0.64, dot(geom_normal, normalize(view.world_position - in.world_position.xyz)));
+            let slant = 1.0 - smoothstep(0.12, 0.64, dot(geom_normal, normalize(eye_in_cell() - in.world_position.xyz)));
             hide_paint = mix(vec3<f32>(1.0), (textureSampleLevel(base_texture, base_sampler, uv, soft_level).rgb + 0.02)
                 / (textureSampleBias(base_texture, base_sampler, uv, view.mip_bias).rgb + 0.02), mix(hide_look.soft.z, 1.0, slant));
             // The light that spreads under a bump fills its dark side.
@@ -1247,7 +1251,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
     }
 }
-    let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
+    let view_dir = safe_normalize(eye_in_cell() - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
 } @else {
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
 }
@@ -1335,7 +1339,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         }
 }
         var cached_rain_exp = -1.0;
-        let cam_d_rain = length(view.world_position - in.world_position.xyz);
+        let cam_d_rain = length(eye_in_cell() - in.world_position.xyz);
         if weather.area.x > 0.001 && (params.flags & ROOM) != 0u && geom_normal.y > 0.85 {
             // A look file can keep puddles near the walkable floor's
             // height (`look_file::AreaLook::puddle_band`), so none forms
@@ -2140,7 +2144,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // Endar Spire's storage box: the owner's screenshot reads (61, 71,
         // 98), this rule (56, 65, 89), a cut-off at the radius from each
         // fragment (143, 148, 171).)
-        let origin = get_world_from_local(in.instance_index)[3].xyz;
+        let origin = place_in_cell(get_world_from_local(in.instance_index)[3].xyz);
         // The characters whose shadows fall here, leaving out the mesh's
         // own character.
 @if(!TRANSPARENT_SURFACE && !COMPUTE_SHADOW_RAYS) {
@@ -2234,6 +2238,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                         kept = light_visibility(i, light, position, surface_normal, near);
                     }
 }
+@if(EXTERIOR_SUN) {
+                    if facing > 0.0 && radius >= SUN_RADIUS {
+                        kept = kept * sun_through_windows(position, direction);
+                    }
+}
                     if character || skin_on || eye_on {
 @if(HIDE_SURFACE) {
                         strength *= hide_own_shadow(position, geom_normal, direction, in.position.xy);
@@ -2307,6 +2316,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 } else if skin_on {
                     // The shadow rays leave out the lights behind a face, which skin takes.
                     kept = light_visibility(i, light, position, surface_normal, near);
+                }
+}
+@if(EXTERIOR_SUN) {
+                if facing > 0.0 && radius >= SUN_RADIUS {
+                    kept = kept * sun_through_windows(position, direction);
                 }
 }
                 if character || skin_on || eye_on {
@@ -2764,7 +2778,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             let incident = (decode_22(baked) + baked_linear_hdr) * unshadowed * fitted_kept;
             // The broad glints dissolve when many wet grains project onto
             // a single pixel. Keep their aggregate out of the distant haze.
-            let nearby = 1.0 - smoothstep(4.0, 13.0, length(view.world_position - in.world_position.xyz));
+            let nearby = 1.0 - smoothstep(4.0, 13.0, length(eye_in_cell() - in.world_position.xyz));
             // Resolve the wet facets of the soil scan up close. Use the
             // original roughness before the continuous rain film smooths it.
             let slick = 1.0 - smoothstep(0.36, 0.77, ground_px.roughness);
@@ -2781,7 +2795,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             // packed screen normal cannot resolve the moving crest.
             if deep_soil > 0.0 {
                 let crest = max(0.0, dot(ring_slope, view_dir.xz));
-                let mid = smoothstep(2.0, 8.0, length(view.world_position - in.world_position.xyz));
+                let mid = smoothstep(2.0, 8.0, length(eye_in_cell() - in.world_position.xyz));
                 let rim = min(0.62, (5.6 * crest + 2.7 * length(ring_slope)) * (1.0 + mid));
                 // Smooth wet ridges and ring crests reflect a wider patch of
                 // sky than shaded grit. Preserve the trough between crests.
@@ -2940,7 +2954,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // down. The base texture's alpha masks the shine (one minus it
         // weighs the cube's colour, added to the lit texel): an opaque
         // texel has none.
-        let incident = safe_normalize(in.world_position.xyz - view.world_position, vec3<f32>(0.0, 0.0, -1.0));
+        let incident = safe_normalize(in.world_position.xyz - eye_in_cell(), vec3<f32>(0.0, 0.0, -1.0));
         let reflect_n = select(geom_normal, shade_normal, pbr_on && raw_has_normal);
         let mirrored = reflect(incident, reflect_n);
         // Bevy's world (y up) back to the game's (z up).
@@ -2955,7 +2969,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 view.view_from_world[1].xyz,
                 view.view_from_world[2].xyz
             );
-            let r = eye * mirrored;
+            let r = eye * way_in_world(mirrored);
             let m = 2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0));
             let at = r.xy / max(m, 1e-4) + vec2<f32>(0.5);
             shine = textureSample(sphere_texture, sphere_sampler, at).rgb;
@@ -3064,7 +3078,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         && raw_has_normal && !is_room_emissive
     {
 @if(SS_OPT) {
-        let cs_cam_vec = view.world_position - in.world_position.xyz;
+        let cs_cam_vec = eye_in_cell() - in.world_position.xyz;
         let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
         if dot(cs_cam_vec, cs_cam_vec) < 484.0 && tex_glow_keep > 0.01 {
             var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
@@ -3586,7 +3600,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(SAND_RELIEF) {
             // Low, forward-scattered light from airborne fines. Each sun
             // contributes only where visible from the grain bed.
-            let distance_m = distance(in.world_position.xyz,view.world_position.xyz);
+            let distance_m = distance(in.world_position.xyz,eye_in_cell());
             let across_sky = normalize(view_dir.xz + vec2<f32>(0.00001));
             let beam1 = pow(max(0.0,-dot(across_sky,normalize(probe_list.sun_way.xz+vec2<f32>(0.00001)))),20.0);
             let beam2 = pow(max(0.0,-dot(across_sky,normalize(probe_list.sun2_way.xz+vec2<f32>(0.00001)))),24.0);
@@ -3888,7 +3902,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     var swash_lip_foam = 0.0;
                     if water_cover > 0.002 || lip_band > 0.002 {
                         let shore_w = water_modern_core(in, uv, dp1, dp2, duv1, duv2, true, lit_shore, true, true, sdf, true, warp_m);
-                        let cam_dist_s = length(view.world_position - in.world_position.xyz);
+                        let cam_dist_s = length(eye_in_cell() - in.world_position.xyz);
                         if water_cover > 0.002 {
                             let beach_trans = exp(-swash_depth * vec3<f32>(1.15, 0.42, 0.20));
                             let caus_vis = smoothstep(0.02, 0.18, swash_depth) * exp(-swash_depth * 0.95);
@@ -4037,7 +4051,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     // `h + (1 - h) z` over its mean on a level surface, `h + (1 - h) 2/3`,
     // with z the height of the way over the horizon and h `sky_light.w`.
     if weather.sky_light.w > 0.0 && linear_output {
-        let toward = safe_normalize(in.world_position.xyz - view.world_position, vec3<f32>(0.0, 1.0, 0.0));
+        let toward = safe_normalize(in.world_position.xyz - eye_in_cell(), vec3<f32>(0.0, 1.0, 0.0));
         let h = weather.sky_light.w;
         let shine = (h + (1.0 - h) * clamp(toward.y, 0.0, 1.0)) / (h + (1.0 - h) * 2.0 / 3.0);
         let mean = dot(decode_22(textureSampleLevel(base_texture, base_sampler, uv, 16.0).rgb), LUMA);
@@ -4303,26 +4317,17 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 
 @if(LEGACY_BLEND) {
-@if(HALF_SIZE_PARTICLES) {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
-    return shade(in, is_front);
-}
+@if(DOORWAY) {
+    let value = shade(through_doorway(in), is_front);
 } @else {
-struct FragmentOut {
-    @location(0) accum: vec4<f32>,
-    @location(1) trans: vec4<f32>,
-}
-
-@fragment
-fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOut {
     let value = shade(in, is_front);
-@if(LEGACY_MODULATE) {
-    let modulated = vec4<f32>(value.rgb * 2.0, 1.0);
-    return FragmentOut(modulated, modulated);
-} @else {
-    return FragmentOut(value, value);
 }
+@if(LEGACY_MODULATE) {
+    return vec4<f32>(value.rgb * 2.0, 1.0);
+} @else {
+    return value;
 }
 }
 } @else {
@@ -4335,7 +4340,7 @@ struct FragmentOut {
 // `detail_normal` folded onto an octahedron around the up axis, or
 // `UNWRITTEN` (`detail_normals.rs`) without one.
 fn encode_detail_normal() -> vec2<f32> {
-    let n = detail_normal;
+    let n = way_in_world(detail_normal);
     let sum = abs(n.x) + abs(n.y) + abs(n.z);
     // A normal that is zero or not a number is not written.
     if !(sum >= 1e-4 && sum < 1e10) {
@@ -4355,7 +4360,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool, @if(MOVING_
 @if(MOVING_BUILT) {
     built_place = moved;
 }
-    let value = with_ground_map(in, shade(in, is_front));
+@if(DOORWAY) {
+    let seen = through_doorway(in);
+} @else {
+    let seen = in;
+}
+    let value = with_ground_map(seen, shade(seen, is_front));
     return FragmentOut(value, encode_detail_normal());
 }
 }
@@ -4492,7 +4502,12 @@ struct SandOut {
 }
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> SandOut {
-    let hit = sand_seen(in);
+@if(DOORWAY) {
+    let seen = through_doorway(in);
+} @else {
+    let seen = in;
+}
+    let hit = sand_seen(seen);
     if sand_hidden {
         return SandOut(vec4<f32>(0.0), vec2<f32>(0.0), 0.0);
     }
@@ -4505,7 +4520,12 @@ struct SandOut {
 }
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> SandOut {
-    let hit = sand_seen(in);
+@if(DOORWAY) {
+    let seen = through_doorway(in);
+} @else {
+    let seen = in;
+}
+    let hit = sand_seen(seen);
     if sand_hidden {
         return SandOut(vec4<f32>(0.0), 0.0);
     }
@@ -4519,7 +4539,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool, @if(MOVING_
 @if(MOVING_BUILT) {
     built_place = moved;
 }
-    return with_ground_map(in, shade(in, is_front));
+@if(DOORWAY) {
+    let seen = through_doorway(in);
+} @else {
+    let seen = in;
+}
+    return with_ground_map(seen, shade(seen, is_front));
 }
 }
 }

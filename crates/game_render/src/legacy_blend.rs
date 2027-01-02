@@ -1,4 +1,4 @@
-//! Two-texture legacy blending for Single-Sample Linear HDR (`LinearLegacyBlend`).
+//! Legacy blending for Single-Sample Linear HDR (`LinearLegacyBlend`).
 //!
 //! Classic KOTOR / Jedi Academy transparent surfaces (`Blend`, `BlendVertex`,
 //! `Additive`, `AddOne`, `Lighten`, `Modulate`, `Hologram`, glows, and shells)
@@ -9,28 +9,34 @@
 //!
 //! When `LinearLegacyBlend` is on a scene camera (`LightingMode::enhanced()`
 //! and `Msaa::Off`), legacy non-depth-writing transparents are held out of
-//! `Transparent3d` before `main_transparent_pass_3d`, rendered into two
-//! `Rgba16Float` targets:
-//! - `@location(0) accum_colour` (cleared to `0`)
-//! - `@location(1) transmittance` (cleared to `1`)
+//! `Transparent3d` before `main_transparent_pass_3d` and rendered into one
+//! `Rgba16Float` texture. Its colour is the light that the items add (`accum`),
+//! and its alpha is how much of the frame shows through them (`trans`). Every
+//! legacy blend except `Modulate` dims the three channels by the same number,
+//! so the alpha is enough. `Modulate` adds no light and dims each channel on
+//! its own. Modulated items therefore have runs of their own, in which the
+//! texture's colour is `trans` and `accum` is 0.
 //!
-//! Then one fullscreen pass composites them onto the linear HDR `ViewTarget`
-//! while preserving linear background radiance above `1.0`:
+//! Then one fullscreen pass composites the texture onto the linear HDR
+//! `ViewTarget` while preserving linear background radiance above `1.0`:
 //! `decode_22(trans * encode_22(clamp(bg, 0, 1)) + accum) + max(bg - 1, 0) * trans`.
 //! From the first legacy item on, the sorted phase is split into consecutive
-//! runs of legacy and other items (physical HDR glows and modern water). Each
-//! legacy run clears the two targets, draws and composites on its own, and each
-//! other run draws straight into the linear `ViewTarget`, so back-to-front order
-//! holds between the two kinds.
+//! runs of legacy, modulated and other items (physical HDR glows and modern
+//! water). Each legacy or modulated run clears the texture, draws and
+//! composites on its own, and each other run draws straight into the linear
+//! `ViewTarget`, so the items stay in back-to-front order between the kinds.
+//!
+//! Up to v0.26.1, `accum` and `trans` were two textures drawn in one pass.
+//! Under Vulkan, AMD cards then drew broken squares of 16x16 pixels in smoke,
+//! shields and blade glow. wgpu had recorded every wait that Vulkan asks for,
+//! so the cause is not known. Do not draw a run into two textures again
+//! without a test on an AMD card.
 //!
 //! At Effects Quality Low (`HalfSizeParticles`) the emitters' particles are
 //! drawn at half the frame's width and height, as `effects_quality` draws
 //! them under MSAA. A run of such particles is a half run. It is drawn into
-//! one `Rgba16Float` texture of half size: its colour holds the particles'
-//! gamma-encoded light and its alpha how much of the frame shows through.
-//! Every blend a particle can have keeps that alpha as one number for the
-//! three channels, so one texture holds what the two full-size targets
-//! hold. The half-size texture is laid over the frame with the depth-aware
+//! a texture of half size with the same colour and alpha as the full-size
+//! one. The half-size texture is laid over the frame with the depth-aware
 //! upsampling of `effects_quality.wesl` and the same gamma-preserving blend
 //! (`composite_legacy`). Modulated particles (`2 * src * dst`), particles
 //! drawn on top of everything, and the quads of `quad_list` stay full size.
@@ -113,11 +119,22 @@ impl Plugin for LegacyBlendPlugin {
     }
 }
 
-/// Maps a single-target legacy blend state into `(accum, transmittance, is_modulate)`
-/// blend states for two `Rgba16Float` targets.
+/// What a run's texture is cleared to, so that it adds no light and all of the
+/// frame shows through (see the module docs). `clear_run` in
+/// `legacy_blend.wesl` has the same two colours.
+fn cleared(modulated: bool) -> LinearRgba {
+    if modulated {
+        LinearRgba::WHITE
+    } else {
+        LinearRgba::BLACK
+    }
+}
+
+/// The blend of a legacy item in its run's texture (see the module docs), for
+/// the `original` blend that it has in the frame, and the kind of its run.
 ///
 /// Returns `None` for blend modes outside the supported legacy transparent set.
-fn mrt_blend(original: BlendState) -> Option<(BlendState, BlendState, bool)> {
+fn run_blend(original: BlendState) -> Option<(BlendState, Kind)> {
     if original.color.operation != BlendOperation::Add {
         return None;
     }
@@ -125,18 +142,10 @@ fn mrt_blend(original: BlendState) -> Option<(BlendState, BlendState, bool)> {
         && original.color.dst_factor == BlendFactor::Src
     {
         let multiply = BlendState {
-            color: BlendComponent {
-                src_factor: BlendFactor::Zero,
-                dst_factor: BlendFactor::Src,
-                operation: BlendOperation::Add,
-            },
-            alpha: BlendComponent {
-                src_factor: BlendFactor::Zero,
-                dst_factor: BlendFactor::One,
-                operation: BlendOperation::Add,
-            },
+            color: dimmed_by(BlendFactor::Src),
+            alpha: dimmed_by(BlendFactor::One),
         };
-        return Some((multiply, multiply, true));
+        return Some((multiply, Kind::Modulate));
     }
     let valid_src = matches!(
         original.color.src_factor,
@@ -152,24 +161,20 @@ fn mrt_blend(original: BlendState) -> Option<(BlendState, BlendState, bool)> {
     if !valid_src || !valid_dst {
         return None;
     }
-    let keep_alpha = BlendComponent {
-        src_factor: BlendFactor::Zero,
-        dst_factor: BlendFactor::One,
-        operation: BlendOperation::Add,
-    };
-    let accum = BlendState {
+    let legacy = BlendState {
         color: original.color,
-        alpha: keep_alpha,
+        alpha: dimmed_by(original.color.dst_factor),
     };
-    let trans = BlendState {
-        color: BlendComponent {
-            src_factor: BlendFactor::Zero,
-            dst_factor: original.color.dst_factor,
-            operation: BlendOperation::Add,
-        },
-        alpha: keep_alpha,
-    };
-    Some((accum, trans, false))
+    Some((legacy, Kind::Legacy))
+}
+
+/// A blend that adds nothing and multiplies what is there by `factor`.
+fn dimmed_by(factor: BlendFactor) -> BlendComponent {
+    BlendComponent {
+        src_factor: BlendFactor::Zero,
+        dst_factor: factor,
+        operation: BlendOperation::Add,
+    }
 }
 
 /// The blend of TSL's hologram pass, `GL_ONE, GL_SRC_ALPHA`: the
@@ -194,7 +199,7 @@ pub fn hologram_blend() -> BlendState {
 static COPIED: std::sync::RwLock<Vec<AssetId<Shader>>> = std::sync::RwLock::new(Vec::new());
 
 /// Copies the blended draws of the fragment shader `shader` into the legacy
-/// blend's two targets, as the main material's are. A rendering system's
+/// blend's texture, as the main material's are. A rendering system's
 /// plugin calls it for a shader whose draws blend like KOTOR's (the glow
 /// shells do).
 pub fn copy_blends_of(shader: &Handle<Shader>) {
@@ -214,9 +219,10 @@ fn copied(id: AssetId<Shader>) -> bool {
         .contains(&id)
 }
 
-/// Builds a two-target (`accum_colour`, `transmittance`) variant of `original`
-/// when `original` represents a legacy non-depth-writing transparent draw.
-fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescriptor> {
+/// The copy of `original` that draws into its run's texture, and the kind of
+/// that run, when `original` represents a legacy non-depth-writing transparent
+/// draw.
+fn run_copy(original: &RenderPipelineDescriptor) -> Option<(RenderPipelineDescriptor, Kind)> {
     let fragment = original.fragment.as_ref()?;
     let sid = fragment.shader.id();
     let known_shader = sid == crate::material::SHADER.id()
@@ -242,38 +248,29 @@ fn mrt_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescrip
         return None;
     }
     let target = fragment.targets.first().and_then(|t| t.as_ref())?;
-    let (accum_blend, trans_blend, is_modulate) = mrt_blend(target.blend?)?;
+    let (blend, kind) = run_blend(target.blend?)?;
 
     let mut copy = original.clone();
-    copy.label = Some("legacy_blend_mrt".into());
+    copy.label = Some("legacy_blend_run".into());
     copy.multisample = MultisampleState::default();
     let copy_fragment = copy.fragment.as_mut()?;
     copy_fragment.shader_defs.push("LEGACY_BLEND".into());
-    if is_modulate {
+    if kind == Kind::Modulate {
         copy_fragment.shader_defs.push("LEGACY_MODULATE".into());
     }
-    copy_fragment.targets = vec![
-        Some(ColorTargetState {
-            format: TARGET_FORMAT,
-            blend: Some(accum_blend),
-            write_mask: ColorWrites::ALL,
-        }),
-        Some(ColorTargetState {
-            format: TARGET_FORMAT,
-            blend: Some(trans_blend),
-            write_mask: ColorWrites::ALL,
-        }),
-    ];
+    copy_fragment.targets = vec![Some(ColorTargetState {
+        format: TARGET_FORMAT,
+        blend: Some(blend),
+        write_mask: ColorWrites::ALL,
+    })];
     if let Some(depth) = copy.depth_stencil.as_mut() {
         depth.format = CORE_3D_DEPTH_FORMAT;
     }
-    Some(copy)
+    Some((copy, kind))
 }
 
-/// The half-size copy of a legacy particle pipeline (see the module docs):
-/// its two-target copy drawn into one texture, the colour blended as the
-/// first target blends it and the alpha as the second target blends its
-/// colour. `None` for a pipeline that stays full size.
+/// The half-size copy of a legacy particle pipeline (see the module docs).
+/// `None` for a pipeline that stays full size.
 fn half_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescriptor> {
     let particles = original.vertex.shader.id() == crate::material::PARTICLES_SHADER.id();
     let on_top = original
@@ -283,32 +280,15 @@ fn half_copy(original: &RenderPipelineDescriptor) -> Option<RenderPipelineDescri
     if !particles || on_top {
         return None;
     }
-    let mut copy = mrt_copy(original)?;
-    copy.label = Some("legacy_blend_half".into());
-    let fragment = copy.fragment.as_mut()?;
-    if fragment
-        .shader_defs
-        .contains(&ShaderDefVal::from("LEGACY_MODULATE"))
-    {
+    let (mut copy, kind) = run_copy(original)?;
+    if kind == Kind::Modulate {
         return None;
     }
-    fragment
+    copy.label = Some("legacy_blend_half".into());
+    copy.fragment
+        .as_mut()?
         .shader_defs
         .push(crate::effects_quality::HALF_SIZE_DEF.into());
-    let accum = fragment.targets.first().cloned().flatten()?.blend?;
-    let trans = fragment.targets.get(1).cloned().flatten()?.blend?;
-    fragment.targets = vec![Some(ColorTargetState {
-        format: TARGET_FORMAT,
-        blend: Some(BlendState {
-            color: accum.color,
-            alpha: BlendComponent {
-                src_factor: BlendFactor::Zero,
-                dst_factor: trans.color.dst_factor,
-                operation: BlendOperation::Add,
-            },
-        }),
-        write_mask: ColorWrites::ALL,
-    })];
     Some(copy)
 }
 
@@ -385,23 +365,59 @@ fn extract_bounds(
 #[derive(Clone)]
 struct CompositePass {
     layout: BindGroupLayoutDescriptor,
+    legacy: RunPipelines<CachedRenderPipelineId>,
+    modulate: RunPipelines<CachedRenderPipelineId>,
+}
+
+/// The fullscreen pipelines that clear a run's texture and lay it over the
+/// frame.
+#[derive(Clone)]
+struct RunPipelines<P> {
+    composite: P,
+    composite_reactive: P,
+    clear: P,
+    copy_touched: P,
+    inplace: P,
+    inplace_reactive: P,
+}
+
+impl RunPipelines<CachedRenderPipelineId> {
+    /// What `find` returns for each pipeline, or `None` when it has no answer
+    /// for one of them, as while a pipeline is still compiling.
+    fn find<P>(
+        &self,
+        find: impl Fn(CachedRenderPipelineId) -> Option<P>,
+    ) -> Option<RunPipelines<P>> {
+        Some(RunPipelines {
+            composite: find(self.composite)?,
+            composite_reactive: find(self.composite_reactive)?,
+            clear: find(self.clear)?,
+            copy_touched: find(self.copy_touched)?,
+            inplace: find(self.inplace)?,
+            inplace_reactive: find(self.inplace_reactive)?,
+        })
+    }
+}
+
+/// How an item is drawn into its run's texture at full size.
+#[derive(Clone, Copy)]
+struct FullCopy {
     pipeline: CachedRenderPipelineId,
-    pipeline_reactive: CachedRenderPipelineId,
-    clear_mrt: CachedRenderPipelineId,
-    copy_touched: CachedRenderPipelineId,
-    inplace: CachedRenderPipelineId,
-    inplace_reactive: CachedRenderPipelineId,
+    /// `Kind::Legacy` or `Kind::Modulate`.
+    kind: Kind,
+    is_particle: bool,
 }
 
 #[derive(Resource, Default)]
 struct Variants {
-    /// Original pipeline -> `Some((mrt_id, is_particle))` for legacy transparents,
-    /// `None` for HDR glows / depth-writing / non-legacy pipelines.
-    mrt: HashMap<CachedRenderPipelineId, Option<(CachedRenderPipelineId, bool)>>,
+    /// Original pipeline -> its full-size copy (`run_copy`) for legacy
+    /// transparents, `None` for HDR glows / depth-writing / non-legacy
+    /// pipelines.
+    full: HashMap<CachedRenderPipelineId, Option<FullCopy>>,
     /// Original pipeline -> its half-size copy (`half_copy`), `None` for a
     /// pipeline that stays full size.
     half: HashMap<CachedRenderPipelineId, Option<CachedRenderPipelineId>>,
-    /// MRT or half-size pipeline -> original pipeline (to restore `Transparent3d`).
+    /// Full-size or half-size copy -> original pipeline (to restore `Transparent3d`).
     original: HashMap<CachedRenderPipelineId, CachedRenderPipelineId>,
     /// Composite fullscreen pipelines per `ViewTarget` format.
     composites: HashMap<TextureFormat, CompositePass>,
@@ -424,16 +440,12 @@ fn failed(cache: &PipelineCache, id: CachedRenderPipelineId) -> Option<&ShaderCa
 }
 
 impl Variants {
-    fn mrt(
-        &mut self,
-        cache: &PipelineCache,
-        id: CachedRenderPipelineId,
-    ) -> Option<(CachedRenderPipelineId, bool)> {
-        if let Some(cached) = self.mrt.get_mut(&id) {
-            // A two-target copy that failed to compile is forgotten here, so its
-            // items fall back to their original pipeline instead of staying hidden.
-            if let Some((mrt_id, _)) = *cached
-                && let Some(err) = failed(cache, mrt_id)
+    fn full(&mut self, cache: &PipelineCache, id: CachedRenderPipelineId) -> Option<FullCopy> {
+        if let Some(cached) = self.full.get_mut(&id) {
+            // A copy that failed to compile is forgotten here, so its items
+            // fall back to their original pipeline instead of staying hidden.
+            if let Some(copy) = *cached
+                && let Some(err) = failed(cache, copy.pipeline)
             {
                 error!("legacy blend pipeline failed, drawing its items unblended: {err}");
                 *cached = None;
@@ -449,12 +461,35 @@ impl Variants {
                 )
             })
         });
-        let built = mrt_copy(desc).map(|copy| (cache.queue_render_pipeline(copy), is_particle));
-        self.mrt.insert(id, built);
-        if let Some((mrt_id, _)) = built {
-            self.original.insert(mrt_id, id);
+        let built = run_copy(desc).map(|(copy, kind)| FullCopy {
+            pipeline: cache.queue_render_pipeline(copy),
+            kind,
+            is_particle,
+        });
+        self.full.insert(id, built);
+        if let Some(copy) = built {
+            self.original.insert(copy.pipeline, id);
         }
         built
+    }
+
+    /// The pipeline that draws the items of `original` in a run of `kind`, or
+    /// `None` when they keep `original`.
+    fn drawn_with(
+        &self,
+        kind: Kind,
+        original: CachedRenderPipelineId,
+    ) -> Option<CachedRenderPipelineId> {
+        match kind {
+            Kind::Other => None,
+            Kind::Legacy | Kind::Modulate => self
+                .full
+                .get(&original)
+                .copied()
+                .flatten()
+                .map(|copy| copy.pipeline),
+            Kind::Half => self.half.get(&original).copied().flatten(),
+        }
     }
 
     /// The half-size copy of `id` when it is compiled, asked for the first
@@ -538,129 +573,95 @@ fn make_composite(
             (
                 texture_2d(TextureSampleType::Float { filterable: false }),
                 texture_2d(TextureSampleType::Float { filterable: false }),
-                texture_2d(TextureSampleType::Float { filterable: false }),
                 uniform_buffer::<UVec4>(false),
             ),
         ),
     );
-    let make = |label: &'static str, entry: &'static str, target_format: TextureFormat| {
-        cache.queue_render_pipeline(RenderPipelineDescriptor {
-            label: Some(label.into()),
-            layout: vec![layout.clone()],
-            vertex: fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: SHADER,
-                entry_point: Some(entry.into()),
-                targets: vec![Some(ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                })],
-                ..default()
-            }),
-            ..default()
-        })
+    let max_blend = BlendComponent {
+        src_factor: BlendFactor::One,
+        dst_factor: BlendFactor::One,
+        operation: BlendOperation::Max,
     };
-    let make_reactive = |label: &'static str, entry: &'static str, target_format: TextureFormat| {
-        let max_blend = BlendState {
-            color: BlendComponent {
-                src_factor: BlendFactor::One,
-                dst_factor: BlendFactor::One,
-                operation: BlendOperation::Max,
-            },
-            alpha: BlendComponent {
-                src_factor: BlendFactor::One,
-                dst_factor: BlendFactor::One,
-                operation: BlendOperation::Max,
-            },
+    let frame = ColorTargetState {
+        format,
+        blend: None,
+        write_mask: ColorWrites::ALL,
+    };
+    let mask = ColorTargetState {
+        format: TextureFormat::R8Unorm,
+        blend: Some(BlendState {
+            color: max_blend,
+            alpha: max_blend,
+        }),
+        write_mask: ColorWrites::RED,
+    };
+    let run = ColorTargetState {
+        format: TARGET_FORMAT,
+        ..frame.clone()
+    };
+    let make = |modulated: bool| {
+        let fullscreen_pass =
+            |label: &'static str, entry: &'static str, targets: &[&ColorTargetState]| {
+                RenderPipelineDescriptor {
+                    label: Some(label.into()),
+                    layout: vec![layout.clone()],
+                    vertex: fullscreen.to_vertex_state(),
+                    fragment: Some(FragmentState {
+                        shader: SHADER,
+                        shader_defs: modulated.then(|| "MODULATED".into()).into_iter().collect(),
+                        entry_point: Some(entry.into()),
+                        targets: targets.iter().map(|&target| Some(target.clone())).collect(),
+                        ..default()
+                    }),
+                    ..default()
+                }
+            };
+        let queue = |label, entry, targets: &[&ColorTargetState]| {
+            cache.queue_render_pipeline(fullscreen_pass(label, entry, targets))
         };
-        cache.queue_render_pipeline(RenderPipelineDescriptor {
-            label: Some(label.into()),
-            layout: vec![layout.clone()],
-            vertex: fullscreen.to_vertex_state(),
-            fragment: Some(FragmentState {
-                shader: SHADER,
-                entry_point: Some(entry.into()),
-                targets: vec![
-                    Some(ColorTargetState {
-                        format: target_format,
-                        blend: None,
-                        write_mask: ColorWrites::ALL,
-                    }),
-                    Some(ColorTargetState {
-                        format: TextureFormat::R8Unorm,
-                        blend: Some(max_blend),
-                        write_mask: ColorWrites::RED,
-                    }),
-                ],
-                ..default()
+        RunPipelines {
+            composite: queue("legacy_blend_composite", "fragment", &[&frame]),
+            composite_reactive: queue(
+                "legacy_blend_composite_reactive",
+                "fragment_reactive",
+                &[&frame, &mask],
+            ),
+            clear: cache.queue_render_pipeline(RenderPipelineDescriptor {
+                layout: vec![],
+                depth_stencil: Some(DepthStencilState {
+                    format: CORE_3D_DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(CompareFunction::Always),
+                    stencil: StencilState::default(),
+                    bias: DepthBiasState::default(),
+                }),
+                ..fullscreen_pass("legacy_blend_clear", "clear_run", &[&run])
             }),
-            ..default()
-        })
+            copy_touched: queue("legacy_blend_copy_touched", "copy_touched", &[&frame]),
+            inplace: queue(
+                "legacy_blend_composite_inplace",
+                "composite_inplace",
+                &[&frame],
+            ),
+            inplace_reactive: queue(
+                "legacy_blend_composite_inplace_reactive",
+                "composite_inplace_reactive",
+                &[&frame, &mask],
+            ),
+        }
     };
-    let pipeline = make("legacy_blend_composite", "fragment", format);
-    let pipeline_reactive = make_reactive(
-        "legacy_blend_composite_reactive",
-        "fragment_reactive",
-        format,
-    );
-    let clear_mrt = cache.queue_render_pipeline(RenderPipelineDescriptor {
-        label: Some("legacy_blend_clear_mrt".into()),
-        layout: vec![],
-        vertex: fullscreen.to_vertex_state(),
-        fragment: Some(FragmentState {
-            shader: SHADER,
-            entry_point: Some("clear_mrt".into()),
-            targets: vec![
-                Some(ColorTargetState {
-                    format: TARGET_FORMAT,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                }),
-                Some(ColorTargetState {
-                    format: TARGET_FORMAT,
-                    blend: None,
-                    write_mask: ColorWrites::ALL,
-                }),
-            ],
-            ..default()
-        }),
-        depth_stencil: Some(DepthStencilState {
-            format: CORE_3D_DEPTH_FORMAT,
-            depth_write_enabled: Some(false),
-            depth_compare: Some(CompareFunction::Always),
-            stencil: StencilState::default(),
-            bias: DepthBiasState::default(),
-        }),
-        ..default()
-    });
-    let copy_touched = make("legacy_blend_copy_touched", "copy_touched", format);
-    let inplace = make(
-        "legacy_blend_composite_inplace",
-        "composite_inplace",
-        format,
-    );
-    let inplace_reactive = make_reactive(
-        "legacy_blend_composite_inplace_reactive",
-        "composite_inplace_reactive",
-        format,
-    );
+    let (legacy, modulate) = (make(false), make(true));
     CompositePass {
         layout,
-        pipeline,
-        pipeline_reactive,
-        clear_mrt,
-        copy_touched,
-        inplace,
-        inplace_reactive,
+        legacy,
+        modulate,
     }
 }
 
 struct LegacyFrame {
-    /// Full-res MRT targets, allocated only when the frame has a full-size
-    /// `Kind::Legacy` run.
-    accum: Option<CachedTexture>,
-    trans: Option<CachedTexture>,
+    /// The full-size runs' texture, allocated only when the frame has a
+    /// `Kind::Legacy` or `Kind::Modulate` run. Each run clears it.
+    run: Option<CachedTexture>,
     bg_copy: CachedTexture,
     reactive: Option<CachedTexture>,
     bounds: [u32; 4],
@@ -670,13 +671,17 @@ struct LegacyFrame {
 }
 
 /// How a held item is drawn.
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum Kind {
     /// Straight into the linear frame (HDR glows, modern water).
     #[default]
     Other,
-    /// Into the two full-size targets.
+    /// Into the full-size texture, with how much of the frame shows through in
+    /// its alpha.
     Legacy,
+    /// Into the full-size texture, with how much of each channel of the frame
+    /// shows through in its colour (`Surface::Modulate`).
+    Modulate,
     /// Into the half-size texture (see the module docs).
     Half,
 }
@@ -691,7 +696,7 @@ struct RunInfo {
 #[derive(Resource, Default)]
 struct Held {
     /// Every item from the first legacy item on, in sorted order. Legacy items
-    /// carry their two-target pipeline.
+    /// carry their run's pipeline.
     items: SortedRenderPhase<Transparent3d>,
     /// Consecutive index ranges of `items`, each marked with whether it is a
     /// run of legacy items and whether it contains particle draws.
@@ -771,22 +776,14 @@ fn hold_back(
     }
     // The composite is asked for whether or not legacy items are in view, so
     // the loading screen waits for it while the scene is held and shows none.
-    // The items' two-target copies are not: they are made only for the items
+    // The items' copies are not: they are made only for the items
     // in view, so the scene must show before they can be asked for.
     let format = target.main_texture_format();
     let composite = variants.composite(&cache, &fullscreen, format).clone();
     let wants_mask = metered_enabled && exposure.as_ref().is_some_and(|frame| frame.reactive_mask);
-    let composite_ready = compiled.render(&cache, composite.pipeline).is_some()
-        && compiled.render(&cache, composite.clear_mrt).is_some()
-        && compiled.render(&cache, composite.copy_touched).is_some()
-        && compiled.render(&cache, composite.inplace).is_some()
-        && (!wants_mask
-            || (compiled
-                .render(&cache, composite.pipeline_reactive)
-                .is_some()
-                && compiled
-                    .render(&cache, composite.inplace_reactive)
-                    .is_some()));
+    let composite_ready = [&composite.legacy, &composite.modulate]
+        .into_iter()
+        .all(|pipelines| pipelines.find(|id| compiled.render(&cache, id)).is_some());
 
     let half_passes = half_view
         .then(|| variants.half_passes(&compiled, &cache, &fullscreen, format, wants_mask))
@@ -797,7 +794,7 @@ fn hold_back(
     let mut first = None;
     let mut last = (Kind::Other, false);
 
-    // An item whose two-target pipeline is still compiling stays legacy. Its
+    // An item whose run's pipeline is still compiling stays legacy. Its
     // draw is skipped by `SetItemPipeline` until the pipeline is ready, which
     // looks better than drawing it unblended into the linear target. A
     // particle whose half-size pipeline is still compiling is drawn full size.
@@ -805,12 +802,12 @@ fn hold_back(
         let kind = if item.batch_range.is_empty() {
             last
         } else {
-            let mapped = match variants.mrt(&cache, item.pipeline) {
+            let mapped = match variants.full(&cache, item.pipeline) {
                 None => (Kind::Other, false),
-                Some((_, is_particle)) => {
+                Some(copy) => {
                     let half =
                         half_passes.is_some() && variants.half(&cache, item.pipeline).is_some();
-                    (if half { Kind::Half } else { Kind::Legacy }, is_particle)
+                    (if half { Kind::Half } else { copy.kind }, copy.is_particle)
                 }
             };
             last = mapped;
@@ -870,7 +867,7 @@ fn hold_back(
         }
     }
 
-    let mut has_legacy = false;
+    let mut has_full = false;
     let mut half_runs = 0;
 
     if legacy_blend_merge_enabled() && units.len() > 1 && units.len() <= 256 {
@@ -881,7 +878,7 @@ fn hold_back(
             * (bounds[3].saturating_sub(bounds[1]) as u64);
         let mut ents: Vec<MainEntity> = Vec::new();
         for unit in &mut units {
-            // Only `Legacy` and `Half` units rely on `legacy_bounds` for scissoring;
+            // Every kind but `Other` relies on `legacy_bounds` for scissoring;
             // keep `Other` (HDR glows, modern water, depth-writing `OpaqueAlpha`)
             // conservative (`Full`) so skinned/vertex-swayed meshes whose `Aabb` may
             // be tighter than their drawn pixels are never reordered out of order.
@@ -968,24 +965,14 @@ fn hold_back(
 
         let mut unit_slots: Vec<Option<BatchUnit>> = units.into_iter().map(Some).collect();
         for (kind, _, idxs) in layers {
-            has_legacy |= kind == Kind::Legacy;
+            has_full |= matches!(kind, Kind::Legacy | Kind::Modulate);
             let start = held.items.items.len();
             let mut layer_particles = false;
             for u in idxs {
                 let unit = unit_slots[u].take().unwrap();
                 layer_particles |= unit.has_particles;
                 for (key, mut item) in unit.items {
-                    let pipeline = match kind {
-                        Kind::Other => None,
-                        Kind::Legacy => variants
-                            .mrt
-                            .get(&item.pipeline)
-                            .copied()
-                            .flatten()
-                            .map(|(mrt, _)| mrt),
-                        Kind::Half => variants.half.get(&item.pipeline).copied().flatten(),
-                    };
-                    if let Some(pipeline) = pipeline {
+                    if let Some(pipeline) = variants.drawn_with(kind, item.pipeline) {
                         item.pipeline = pipeline;
                     }
                     held.items.items.insert(key, item);
@@ -1013,19 +1000,9 @@ fn hold_back(
                 }
             }
             last = kind;
-            has_legacy |= kind == Kind::Legacy;
+            has_full |= matches!(kind, Kind::Legacy | Kind::Modulate);
             for (key, mut item) in unit.items {
-                let pipeline = match kind {
-                    Kind::Other => None,
-                    Kind::Legacy => variants
-                        .mrt
-                        .get(&item.pipeline)
-                        .copied()
-                        .flatten()
-                        .map(|(mrt, _)| mrt),
-                    Kind::Half => variants.half.get(&item.pipeline).copied().flatten(),
-                };
-                if let Some(pipeline) = pipeline {
+                if let Some(pipeline) = variants.drawn_with(kind, item.pipeline) {
                     item.pipeline = pipeline;
                 }
                 let index = held.items.items.len();
@@ -1061,17 +1038,7 @@ fn hold_back(
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
     };
-    let (accum, trans) = if has_legacy {
-        (
-            Some(textures.get(&device, make_tex("legacy_blend_accum", TARGET_FORMAT))),
-            Some(textures.get(
-                &device,
-                make_tex("legacy_blend_transmittance", TARGET_FORMAT),
-            )),
-        )
-    } else {
-        (None, None)
-    };
+    let run = has_full.then(|| textures.get(&device, make_tex("legacy_blend_run", TARGET_FORMAT)));
     let bg_copy = textures.get(&device, make_tex("legacy_blend_bg_copy", format));
     let reactive = wants_mask.then(|| {
         textures.get(
@@ -1093,8 +1060,7 @@ fn hold_back(
     });
 
     held.frame = Some(LegacyFrame {
-        accum,
-        trans,
+        run,
         bg_copy,
         reactive,
         bounds,
@@ -1257,7 +1223,7 @@ struct ViewLegacyBlendCache {
     /// Counts the times the view was drawn.
     now: u64,
     /// Each bind group with its textures and when it was last used (`now`).
-    bind_groups: Vec<([TextureViewId; 3], BindGroup, u64)>,
+    bind_groups: Vec<([TextureViewId; 2], BindGroup, u64)>,
     half_downsample_bgs: Vec<(TextureViewId, BindGroup, u64)>,
     half_composite_bgs: Vec<([TextureViewId; 4], BindGroup, u64)>,
 }
@@ -1328,7 +1294,11 @@ fn get_or_create_half_composite_bg<'a>(
     scene: &bevy::render::render_resource::TextureView,
 ) -> &'a BindGroup {
     let key = [depth.id(), effects.id(), effects_depth.id(), scene.id()];
-    if let Some(pos) = entry.half_composite_bgs.iter().position(|(k, ..)| *k == key) {
+    if let Some(pos) = entry
+        .half_composite_bgs
+        .iter()
+        .position(|(k, ..)| *k == key)
+    {
         let last = entry.half_composite_bgs.len() - 1;
         if pos != last {
             entry.half_composite_bgs.swap(pos, last);
@@ -1363,10 +1333,9 @@ fn get_or_create_bind_group<'a>(
     cache: &PipelineCache,
     layout: &BindGroupLayoutDescriptor,
     scene: &bevy::render::render_resource::TextureView,
-    accum: &bevy::render::render_resource::TextureView,
-    trans: &bevy::render::render_resource::TextureView,
+    run: &bevy::render::render_resource::TextureView,
 ) -> &'a BindGroup {
-    let key = [scene.id(), accum.id(), trans.id()];
+    let key = [scene.id(), run.id()];
     if let Some(pos) = entry.bind_groups.iter().position(|(k, ..)| *k == key) {
         let last = entry.bind_groups.len() - 1;
         if pos != last {
@@ -1383,12 +1352,7 @@ fn get_or_create_bind_group<'a>(
         device.create_bind_group(
             "legacy_blend_composite",
             &cache.get_bind_group_layout(layout),
-            &BindGroupEntries::sequential((
-                scene,
-                accum,
-                trans,
-                entry.bounds_buf.as_entire_binding(),
-            )),
+            &BindGroupEntries::sequential((scene, run, entry.bounds_buf.as_entire_binding())),
         ),
         entry.now,
     ));
@@ -1417,21 +1381,18 @@ fn draw_legacy_blend(
     let Some(frame) = &held.frame else {
         return;
     };
-    let (Some(composite), Some(clear_mrt), Some(copy_touched), Some(inplace)) = (
-        cache.get_render_pipeline(frame.composite.pipeline),
-        cache.get_render_pipeline(frame.composite.clear_mrt),
-        cache.get_render_pipeline(frame.composite.copy_touched),
-        cache.get_render_pipeline(frame.composite.inplace),
+    let (Some(legacy), Some(modulate)) = (
+        frame
+            .composite
+            .legacy
+            .find(|id| cache.get_render_pipeline(id)),
+        frame
+            .composite
+            .modulate
+            .find(|id| cache.get_render_pipeline(id)),
     ) else {
         return;
     };
-    let reactive_pipelines = frame.reactive.as_ref().and_then(|mask_tex| {
-        Some((
-            mask_tex,
-            cache.get_render_pipeline(frame.composite.pipeline_reactive)?,
-            cache.get_render_pipeline(frame.composite.inplace_reactive)?,
-        ))
-    });
     let mut mask_written = false;
     let viewport = Viewport::from_viewport_and_override(camera.viewport.as_ref(), resolution);
     let clip_from_world =
@@ -1563,9 +1524,11 @@ fn draw_legacy_blend(
             continue;
         }
 
-        let (Some(accum_tex), Some(trans_tex)) = (&frame.accum, &frame.trans) else {
+        let Some(run_texture) = &frame.run else {
             continue;
         };
+        let modulated = run.kind == Kind::Modulate;
+        let pipelines = if modulated { &modulate } else { &legacy };
 
         let scissor = match rect() {
             RunRect::Empty => continue,
@@ -1589,36 +1552,22 @@ fn draw_legacy_blend(
         let scissored_clear = if !use_full_ping_pong { scissor } else { None };
 
         {
-            let (accum_load, trans_load) = if scissored_clear.is_some() {
-                (LoadOp::Load, LoadOp::Load)
+            let load = if scissored_clear.is_some() {
+                LoadOp::Load
             } else {
-                (
-                    LoadOp::Clear(LinearRgba::BLACK.into()),
-                    LoadOp::Clear(LinearRgba::WHITE.into()),
-                )
+                LoadOp::Clear(cleared(modulated).into())
             };
             let mut pass = ctx.begin_tracked_render_pass(RenderPassDescriptor {
-                label: Some("legacy_blend_mrt"),
-                color_attachments: &[
-                    Some(RenderPassColorAttachment {
-                        view: &accum_tex.default_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: accum_load,
-                            store: StoreOp::Store,
-                        },
-                    }),
-                    Some(RenderPassColorAttachment {
-                        view: &trans_tex.default_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: Operations {
-                            load: trans_load,
-                            store: StoreOp::Store,
-                        },
-                    }),
-                ],
+                label: Some("legacy_blend_run"),
+                color_attachments: &[Some(RenderPassColorAttachment {
+                    view: &run_texture.default_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Operations {
+                        load,
+                        store: StoreOp::Store,
+                    },
+                })],
                 depth_stencil_attachment: Some(depth.get_attachment(StoreOp::Store)),
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -1629,7 +1578,7 @@ fn draw_legacy_blend(
             }
             if let Some([sx0, sy0, sx1, sy1]) = scissored_clear {
                 pass.set_scissor_rect(sx0, sy0, sx1 - sx0, sy1 - sy0);
-                pass.set_render_pipeline(clear_mrt);
+                pass.set_render_pipeline(pipelines.clear);
                 pass.draw(0..3, 0..1);
             }
             if let Err(err) =
@@ -1648,8 +1597,7 @@ fn draw_legacy_blend(
                 &cache,
                 &frame.composite.layout,
                 post.source,
-                &accum_tex.default_view,
-                &trans_tex.default_view,
+                &run_texture.default_view,
             );
             let main_attachment = Some(RenderPassColorAttachment {
                 view: post.destination,
@@ -1657,7 +1605,7 @@ fn draw_legacy_blend(
                 resolve_target: None,
                 ops: Operations::default(),
             });
-            if let Some((mask_tex, composite_reactive, _)) = reactive_pipelines {
+            if let Some(mask_tex) = &frame.reactive {
                 let mask_load = if mask_written {
                     LoadOp::Load
                 } else {
@@ -1685,7 +1633,7 @@ fn draw_legacy_blend(
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                pass.set_pipeline(composite_reactive);
+                pass.set_pipeline(pipelines.composite_reactive);
                 pass.set_bind_group(0, bindings, &[]);
                 pass.draw(0..3, 0..1);
             } else {
@@ -1699,7 +1647,7 @@ fn draw_legacy_blend(
                         occlusion_query_set: None,
                         multiview_mask: None,
                     });
-                pass.set_pipeline(composite);
+                pass.set_pipeline(pipelines.composite);
                 pass.set_bind_group(0, bindings, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -1715,8 +1663,7 @@ fn draw_legacy_blend(
                     &cache,
                     &frame.composite.layout,
                     main_view,
-                    &accum_tex.default_view,
-                    &trans_tex.default_view,
+                    &run_texture.default_view,
                 );
                 let mut pass = ctx
                     .command_encoder()
@@ -1737,7 +1684,7 @@ fn draw_legacy_blend(
                         multiview_mask: None,
                     });
                 pass.set_scissor_rect(sx0, sy0, sw, sh);
-                pass.set_pipeline(copy_touched);
+                pass.set_pipeline(pipelines.copy_touched);
                 pass.set_bind_group(0, copy_bindings, &[]);
                 pass.draw(0..3, 0..1);
             }
@@ -1748,8 +1695,7 @@ fn draw_legacy_blend(
                     &cache,
                     &frame.composite.layout,
                     &frame.bg_copy.default_view,
-                    &accum_tex.default_view,
-                    &trans_tex.default_view,
+                    &run_texture.default_view,
                 );
                 let main_attachment = Some(RenderPassColorAttachment {
                     view: main_view,
@@ -1760,7 +1706,7 @@ fn draw_legacy_blend(
                         store: StoreOp::Store,
                     },
                 });
-                if let Some((mask_tex, _, inplace_reactive)) = reactive_pipelines {
+                if let Some(mask_tex) = &frame.reactive {
                     let mask_load = if mask_written {
                         LoadOp::Load
                     } else {
@@ -1789,7 +1735,7 @@ fn draw_legacy_blend(
                             multiview_mask: None,
                         });
                     pass.set_scissor_rect(sx0, sy0, sw, sh);
-                    pass.set_pipeline(inplace_reactive);
+                    pass.set_pipeline(pipelines.inplace_reactive);
                     pass.set_bind_group(0, comp_bindings, &[]);
                     pass.draw(0..3, 0..1);
                 } else {
@@ -1804,7 +1750,7 @@ fn draw_legacy_blend(
                             multiview_mask: None,
                         });
                     pass.set_scissor_rect(sx0, sy0, sw, sh);
-                    pass.set_pipeline(inplace);
+                    pass.set_pipeline(pipelines.inplace);
                     pass.set_bind_group(0, comp_bindings, &[]);
                     pass.draw(0..3, 0..1);
                 }
@@ -2063,83 +2009,63 @@ fn give_back(
 pub fn probes() -> sim::probe::Checks {
     use sim::probe::check;
 
-    let blend_ok = mrt_blend(BlendState::ALPHA_BLENDING).is_some_and(|(accum, trans, modulate)| {
-        !modulate
-            && accum.color.src_factor == BlendFactor::SrcAlpha
-            && accum.color.dst_factor == BlendFactor::OneMinusSrcAlpha
-            && trans.color.src_factor == BlendFactor::Zero
-            && trans.color.dst_factor == BlendFactor::OneMinusSrcAlpha
-    });
-
-    let additive = BlendState {
+    let blend = |src_factor: BlendFactor, dst_factor: BlendFactor| BlendState {
         color: BlendComponent {
-            src_factor: BlendFactor::SrcAlpha,
-            dst_factor: BlendFactor::One,
+            src_factor,
+            dst_factor,
             operation: BlendOperation::Add,
         },
         alpha: BlendComponent::OVER,
     };
-    let additive_ok = mrt_blend(additive).is_some_and(|(accum, trans, modulate)| {
-        !modulate
-            && accum.color.src_factor == BlendFactor::SrcAlpha
-            && accum.color.dst_factor == BlendFactor::One
-            && trans.color.src_factor == BlendFactor::Zero
-            && trans.color.dst_factor == BlendFactor::One
-    });
+    let additive = blend(BlendFactor::SrcAlpha, BlendFactor::One);
+    let modulate = blend(BlendFactor::Dst, BlendFactor::Src);
+    // Each blend with its run's kind, and with what it multiplies the
+    // texture's alpha by. A legacy item's colour is blended as in the frame.
+    let wrong: Vec<&str> = [
+        (
+            "alpha",
+            BlendState::ALPHA_BLENDING,
+            Kind::Legacy,
+            BlendFactor::OneMinusSrcAlpha,
+        ),
+        ("additive", additive, Kind::Legacy, BlendFactor::One),
+        (
+            "add one",
+            blend(BlendFactor::One, BlendFactor::One),
+            Kind::Legacy,
+            BlendFactor::One,
+        ),
+        (
+            "hologram",
+            hologram_blend(),
+            Kind::Legacy,
+            BlendFactor::SrcAlpha,
+        ),
+        ("modulate", modulate, Kind::Modulate, BlendFactor::One),
+    ]
+    .into_iter()
+    .filter(|&(_, original, kind, through)| {
+        let colour = match kind {
+            Kind::Modulate => dimmed_by(BlendFactor::Src),
+            _ => original.color,
+        };
+        let wanted = BlendState {
+            color: colour,
+            alpha: dimmed_by(through),
+        };
+        run_blend(original) != Some((wanted, kind))
+    })
+    .map(|(name, ..)| name)
+    .collect();
 
-    let add_one = BlendState {
-        color: BlendComponent {
-            src_factor: BlendFactor::One,
-            dst_factor: BlendFactor::One,
-            operation: BlendOperation::Add,
-        },
-        alpha: BlendComponent::OVER,
-    };
-    let add_one_ok = mrt_blend(add_one).is_some_and(|(accum, trans, modulate)| {
-        !modulate
-            && accum.color.src_factor == BlendFactor::One
-            && trans.color.dst_factor == BlendFactor::One
-    });
-
-    let hologram = hologram_blend();
-    let hologram_ok = mrt_blend(hologram).is_some_and(|(accum, trans, modulate)| {
-        !modulate
-            && accum.color.src_factor == BlendFactor::One
-            && accum.color.dst_factor == BlendFactor::SrcAlpha
-            && trans.color.src_factor == BlendFactor::Zero
-            && trans.color.dst_factor == BlendFactor::SrcAlpha
-    });
-
-    let mod_state = BlendState {
-        color: BlendComponent {
-            src_factor: BlendFactor::Dst,
-            dst_factor: BlendFactor::Src,
-            operation: BlendOperation::Add,
-        },
-        alpha: BlendComponent::OVER,
-    };
-    let modulate_ok = mrt_blend(mod_state).is_some_and(|(accum, trans, modulate)| {
-        modulate
-            && accum.color.src_factor == BlendFactor::Zero
-            && accum.color.dst_factor == BlendFactor::Src
-            && trans.color.src_factor == BlendFactor::Zero
-            && trans.color.dst_factor == BlendFactor::Src
-    });
-
-    let ok = blend_ok && additive_ok && add_one_ok && hologram_ok && modulate_ok;
     vec![
         (
-            "mrt_blend_maps_all_legacy_modes",
-            check(
-                ok,
-                format!(
-                    "blend={blend_ok} additive={additive_ok} add_one={add_one_ok} hologram={hologram_ok} modulate={modulate_ok}"
-                ),
-            ),
+            "run_blend_maps_all_legacy_modes",
+            check(wrong.is_empty(), format!("wrong blends: {wrong:?}")),
         ),
         (
             "half_copy_routes_particles_only",
-            half_copy_probe(BlendState::ALPHA_BLENDING, additive, mod_state),
+            half_copy_probe(BlendState::ALPHA_BLENDING, additive, modulate),
         ),
         (
             "emitter_covered_clips_quads",

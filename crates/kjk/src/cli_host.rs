@@ -148,7 +148,7 @@ fn parse_guests(text: &str) -> Result<sim::Guests, String> {
 /// module, a player each on the course, the duel floor and the ring.
 fn guests_on(stage: &str) -> sim::Guests {
     match stage {
-        "course" | "duel" | "ring" => sim::Guests::Avatars,
+        "course" | "duel" | "ring" | "space" => sim::Guests::Avatars,
         _ => sim::Guests::Companions,
     }
 }
@@ -257,6 +257,8 @@ pub(crate) fn run(
         aim: args.aim.as_deref(),
         sim_blades: args.sim_blades,
         save: saved.as_ref().map(|(save, _)| save),
+        save_id: args.load.as_deref(),
+        has_settings: !args.headless,
         party: ByHandParty {
             followers: &args.followers,
             gold: args.gold,
@@ -280,6 +282,7 @@ pub(crate) fn run(
         force_stand_in: false,
     };
     let (lobby, id, port) = (args.lobby, args.load.clone(), args.port);
+    let flies = kjk_game::own_host::has_travel(stage) && spec.moves.is_none() && spec.aim.is_none();
     launch(
         args.cmds.as_deref().unwrap_or(""),
         args.headless,
@@ -303,7 +306,7 @@ pub(crate) fn run(
                 host_session(
                     &discovery,
                     HostSpec {
-                        seats: session::lobby::SLOTS as u8,
+                        seats: kjk_game::lobby_host::seats_of(spec.profile.as_deref()),
                         guests: sim::Guests::Companions,
                         save: started.save.as_ref(),
                         made: started.character.as_ref(),
@@ -313,6 +316,41 @@ pub(crate) fn run(
                         ..spec
                     },
                 )
+            }
+            _ if flies => {
+                use kjk_game::own_host::{Joins, Spec};
+                let own = Spec {
+                    joins: Joins::Players {
+                        seats: spec.seats,
+                        address: spec.address,
+                        password: spec.password,
+                        steam: spec.steam,
+                        relay: spec.relay,
+                        relay_url: spec.relay_url,
+                        allow_client_mods: spec.allow_client_mods,
+                        hides_ships: kjk_game::own_host::hides_ships(),
+                    },
+                    sheet: spec.sheet,
+                    conditions: spec.conditions,
+                    profile: spec.profile.as_ref(),
+                    combat_modes: &spec.combat_modes,
+                    status: &|_| {},
+                };
+                let view = kjk_game::OwnView {
+                    sim_blades: spec.sim_blades,
+                    trace: None,
+                    made: None,
+                    outfit: by_hand::Outfit {
+                        globals: spec.party.globals,
+                        quests: &[],
+                        gold: spec.party.gold,
+                        xp: spec.party.xp,
+                        items: spec.party.items,
+                        equip: &[],
+                    },
+                    bake: spec.bake.clone(),
+                };
+                kjk_game::own_host_session(&discover(), &own, view, &|_| {})
             }
             _ => host_session(&discover(), spec),
         },

@@ -21,7 +21,8 @@ use sim::SimId;
 use sim::combat::sheet::Sheet;
 
 use crate::armory::Rearm;
-use crate::weapons::{Armed, Hands, Hide, Owner, Place, Wielded, place};
+use crate::viewer::LoadedScene;
+use crate::weapons::{Armed, Carried, Hands, Hide, Owner, Place, Wielded, place};
 
 /// Weapons never held: despawned, their blades' indices returned to retire
 /// (`scene::RetiredBlades`).
@@ -60,6 +61,17 @@ impl Holdings {
             self.seeded = true;
             self.free.extend(composed);
         }
+    }
+
+    /// [`Holdings::seed`] with the weapons of the scene `loaded`. `models` are
+    /// its models by index, each with its root and its nodes.
+    pub fn seed_from(&mut self, loaded: &LoadedScene, models: &[Option<(Entity, Vec<Entity>)>]) {
+        self.seed(loaded.arms.iter().map(|(&owner, arms)| {
+            let armed = arms
+                .each_ref()
+                .map(|held| held.as_ref().and_then(|held| held.armed(models)));
+            (owner, armed)
+        }));
     }
 
     /// Hangs `owner`'s free weapons in character `id`'s `hands` (none for
@@ -180,6 +192,13 @@ impl Holdings {
             retired.extend(old.map_or_else(Vec::new, |old| retire(old, commands)));
         }
         retired
+    }
+
+    /// How each character's weapons are drawn now.
+    pub fn carried(&self) -> BTreeMap<SimId, Carried> {
+        let held = self.held.iter();
+        held.map(|(id, holder)| (*id, holder.wielded.carried()))
+            .collect()
     }
 
     /// Character `id` lets go of what it holds: free again for its owner's

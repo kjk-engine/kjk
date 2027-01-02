@@ -1,0 +1,69 @@
+[mod]
+id = "wayfarers"
+name = "Wayfarers (Sample Project)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 2
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "The stars, the ships and the story of a game in which each player has a character, a ship and a purse. It has no rules for its sessions. One of the three small mods in the folder `rules` adds them."
+
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1", "kjk.economy@1", "kjk.vehicle@1", "kjk.space@1", "kjk.view_tables@1"]
+
+[capabilities]
+scripts = true
+records = true
+kv = true
+ui = true
+inputs = true
+
+# Which places somebody has found already.
+[kv]
+max_bytes = 256
+max_keys = 8
+all_peers_max_bytes = 0
+
+# The ship of each character. Both are permanent numbers.
+[tables.ships]
+key = "u64"
+value = "var:24"
+max_rows = 1_024
+
+# The place that a ship tries at the moment, for each character who has called one.
+[tables.calls]
+key = "u64"
+value = "var:1"
+max_rows = 1_024
+
+# The wrecks that somebody has entered already.
+[tables.wrecks]
+key = "u64"
+value = "var:1"
+max_rows = 4_096
+
+# The key that opens the screen on which a player calls the own ship.
+[inputs.garage]
+name = "My ship"
+default_key = "Shift+KeyG"
+kind = "action"
+tag = 1
+
+[scripts]
+entry = "scripts/wayfarers.rhai"
+priority = 0
+
+[events.subscribe]
+"screen.*" = true
+"vehicle.created" = true
+"vehicle.disabled" = true
+"change.refused" = true
+"space.dock.granted" = true
+"space.travel.ended" = true
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

@@ -13,12 +13,14 @@ use sim::interest::AddedInterest;
 use sim::notice::{Explosion, Sound};
 use sim::{CellId, Seat, SimId, Universe};
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use super::Session;
 use super::rig::{Rig, Setup, begins};
 use super::sessions::{A, B, C, two_and_one};
 use crate::host::HostEvent;
+use crate::view::{Asks, Viewer};
 
 /// Every session of this file with its name.
 pub const SESSIONS: &[Session] = &[
@@ -27,6 +29,7 @@ pub const SESSIONS: &[Session] = &[
     ("a host without room for another cell", full_host),
     ("a client that stays in the classic form", stays_classic),
     ("cells with too many creatures", too_many),
+    ("a cell with many doorways", many_doorways),
     ("a slow link in a break with actions", slow_in_a_break),
     ("a player who leaves in a break", leaves_in_a_break),
     ("new gates in a quiet cell", new_gates),
@@ -210,6 +213,54 @@ fn too_many(probes: &mut Probes) {
         "one with 201 creatures is refused when it begins to run, and one that gets them later is still sent after its portals changed",
         is_refused && more > 30,
         &format!("refused: {refused:?}; {more} snapshots of the own cell in a second"),
+    );
+}
+
+fn many_doorways(probes: &mut Probes) {
+    let setup = clean(two_and_one(1, [2; 3], AddedInterest::default()));
+    let mut rig = Rig::new(setup, |_| {});
+    rig.gather(1);
+    rig.wait_live(0, B);
+    let (all, told) = rig.change(|universe| {
+        let way = universe.portals()[0].spec.clone();
+        for nth in 0..12_u8 {
+            // Closed doorways, one behind the other, and all of them far from the player.
+            let mut spec = way.clone();
+            (spec.id, spec.open) = (100 + u32::from(nth), false);
+            for place in [
+                &mut spec.a_to_b_min_units,
+                &mut spec.a_to_b_max_units,
+                &mut spec.b_to_a_min_units,
+                &mut spec.b_to_a_max_units,
+            ] {
+                place[1] += 1_000.0 + 300.0 * f32::from(nth);
+            }
+            universe.add_portal(spec).expect("it is allowed");
+        }
+        let cells = universe.active_cell_ids().into_iter();
+        let snapshots: BTreeMap<_, _> = cells
+            .filter_map(|cell| Some((cell, Arc::new(universe.cell_mut(cell)?.snapshot()))))
+            .collect();
+        let asks = Asks {
+            seats: vec![Seat(0)],
+            ..Asks::default()
+        };
+        let view = Viewer::default().look(universe, &snapshots, false, &asks);
+        let told: Vec<u32> = view.portals.iter().map(|portal| portal.spec.id).collect();
+        (universe.portals().len(), told)
+    });
+    rig.run(1.0);
+    let is_refused =
+        (rig.server_events.iter()).any(|event| matches!(event, ServerEvent::CellRefused { .. }));
+    rig.walk(0, B);
+    rig.walk(0, A);
+    let closest: Vec<u32> = [1].into_iter().chain(100..107).collect();
+    rig.end(
+        probes,
+        "a cell with many doorways",
+        "the player is told the 8 that are closest to the character, and goes through the doorway as before",
+        all == 13 && told == closest && !is_refused,
+        &format!("the cell has {all} doorways, and the player is told {told:?}; the cell was refused: {is_refused}"),
     );
 }
 

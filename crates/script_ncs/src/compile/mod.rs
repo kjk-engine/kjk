@@ -63,6 +63,11 @@ fn load(
                 if include == "nwscript" || !seen.insert(include.clone()) {
                     continue;
                 }
+                // The routines that kjk adds are no file. The program finds them by this item.
+                if include == crate::kjk::INCLUDE {
+                    out.push((name.to_string(), parse::Item::Include(line, include)));
+                    continue;
+                }
                 let bytes = read(&include).ok_or_else(|| Error {
                     file: name.to_string(),
                     line,

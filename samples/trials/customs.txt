@@ -1,0 +1,57 @@
+wait world
+await /launch/marks/4/ms > 0 120s
+wait 1s
+givecredits 2000
+giveitem contra_codes 3
+seat pilot
+await /vehicles/seated/seat == 0 20s
+await /loot/gold == 2000 20s
+wait 1s
+screenshot 1-on-the-pad
+voyage launch
+await /net/cells/entered >= 1 120s
+await /vehicles/seated/travel == null 60s
+voyage cruise cinder
+wait 16s
+voyage stop
+await /vehicles/seated/travel == null 60s
+await /vehicles/crafts/0/speed_m_s < 1 60s
+screenshot 2-away-from-halvane
+dump 2-away-from-halvane
+voyage jump corsin
+wait 15s
+screenshot 3-in-hyperspace
+await /vehicles/seated/travel == null 120s
+wait 3s
+screenshot 4-in-corsin
+dump 4-in-corsin
+await /vehicles/crafts/1/id == null 1s
+voyage cruise checkpoint
+wait 5s
+await /vehicles/seated/travel == null 300s
+wait 2s
+screenshot 5-at-the-checkpoint
+dump 5-at-the-checkpoint
+ui keys hold KeyW
+await /vehicles/crafts/1/id >= 0 120s
+wait 1s
+screenshot 6-the-patrol-is-there
+dump 6-the-patrol-is-there
+await /vehicles/crafts/1/speed_m_s > 10 120s
+ui keys up KeyW
+helm course 20
+await /vehicles/crafts/1/speed_m_s > 150 60s
+screenshot 7-the-patrol-comes
+await /vehicles/crafts/1/speed_m_s < 60 120s
+wait 2s
+screenshot 8-has-to-stop
+dump 8-has-to-stop
+helm off
+await /loot/gold == 1250 60s
+wait 1s
+screenshot 9-has-stopped
+dump 9-has-stopped
+ui open inventory
+wait 1s
+screenshot 10-inventory
+quit

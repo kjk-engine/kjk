@@ -137,11 +137,12 @@ fn collision_probes() {
 /// list of large faces, bytes that are not a grid refused, and the cells
 /// near a long edge), a mesh stored in the format before refused, and a
 /// floor whose edges run diagonally for 5.5 km (`diagonal_edge_nav`) were
-/// proposed and approved 2026-12-22.
+/// proposed and approved 2026-12-22. A room's mesh from a damaged file, left
+/// out of the level (`damaged_mesh_left_out`), was proposed and approved 2026-12-29.
 #[test]
 fn surface_probes() {
     approved_tests::init_stage_plugins();
-    probed("surfaces", &collision_odyssey::probes::probes(), 26);
+    probed("surfaces", &collision_odyssey::probes::probes(), 27);
 }
 
 /// `audio::probes`: a stereo signal through the code that fills the sound
@@ -248,7 +249,7 @@ fn loose_parts() {
 #[test]
 fn movement_measures() {
     approved_tests::init_stage_plugins();
-    let m = sim::measure::measure(&sim::motion::AnimTable::stand_in());
+    let m = sim_probes::measure::measure(&sim::motion::AnimTable::stand_in());
 
     // Speeds, units/s: the mean over the last second held. Walking, JA's
     // client sends 64 of 127.
@@ -387,6 +388,22 @@ fn weapon_holdings() {
     }
 }
 
+/// The movement of a body in the animations of mods, on a body that the check makes
+/// (`kjk_game::mod_anim_probes::probes`). Needs `--features rig` (the game's library, Bevy), and
+/// no game files.
+#[test]
+fn animations_of_mods() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("animations_of_mods skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "animations of mods",
+        &kjk_game::mod_anim_probes::probes(),
+        7,
+    );
+}
+
 /// Humanoid feet planted on slopes, ledges, drawn floors, and while walking up
 /// and down a ramp (`kjk_game::foot_plant_probes::probes`). Needs `--features
 /// rig` (the game's library, Bevy); install-free checks run without game files.
@@ -401,18 +418,21 @@ fn foot_planting() {
 
 /// 3D head and neck look toward speakers and nearby players
 /// (`kjk_game::head_look_probes::probes`). Needs `--features rig`;
-/// install-free checks run without game files.
+/// install-free checks run without game files. The check that a conversation
+/// with a `StuntList` stops the talking animation and the head's look only
+/// for a body that the shown line poses on a stunt clip
+/// (`stunt_lines`, Kreia in the Peragus morgue) was approved 2026-12-29.
 #[test]
 fn head_looking() {
     approved_tests::init_stage_plugins();
     #[cfg(not(feature = "rig"))]
     println!("head_looking skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("head look", &kjk_game::head_look_probes::probes(), 15);
+    probed("head look", &kjk_game::head_look_probes::probes(), 16);
 }
 
-/// Gait catch-up, scripted fade-in/out blending, and conversation root turns
-/// (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
+/// Gait catch-up, scripted fade-in/out blending, still poses, and conversation
+/// root turns (`kjk_game::transition_probes::probes`). Needs `--features rig`; install-free
 /// checks run without game files.
 #[test]
 fn transition_blends() {
@@ -423,7 +443,7 @@ fn transition_blends() {
     probed(
         "transition snaps",
         &kjk_game::transition_probes::probes(),
-        12,
+        13,
     );
 }
 
@@ -481,7 +501,11 @@ fn disruptor_beams() {
     #[cfg(not(feature = "rig"))]
     println!("disruptor_beams skipped: run with --features rig (builds the game's library)");
     #[cfg(feature = "rig")]
-    probed("disruptor beams", &kjk_game::shot_fx::probes(), 1);
+    probed(
+        "disruptor beams",
+        &kjk_game::shot_fx::probes(sim_probes::drivers::led_party()),
+        1,
+    );
 }
 
 /// A texture the graphics card has no memory for (`kjk_game::video_memory::probes`).
@@ -635,6 +659,22 @@ fn input_devices() {
     probed("input devices", &kjk_game::input_devices::probes(), 7);
 }
 
+/// The draw or holster key (`kjk_game::holster_view::probes`, also `kjk sim
+/// probes --only "holster key"`). A tap asks for the low ready, holding the
+/// key puts the weapon away, and a press with the weapon away draws it. The
+/// same holds in a fight, both in the 8 seconds after a blow and with a
+/// target. There a tap leaves the weapon in the low ready for every frame of
+/// the next second, the next tap takes it out, and an attack ends it. The low
+/// ready had ended on every frame of a fight, so a lightsaber did not turn
+/// off. Needs `--features rig`; no installs (proposed and approved 2026-12-29).
+#[test]
+fn holster_key() {
+    #[cfg(not(feature = "rig"))]
+    println!("holster_key skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed("holster key", &kjk_game::holster_view::probes(), 2);
+}
+
 /// The movement keys with Always Face Forward off
 /// (`kjk_game::camera_tune::orbit_probes`). The player turns the camera
 /// around the standing character, then picks an object and the character
@@ -653,6 +693,27 @@ fn orbit_after_walk() {
         "orbit after a walk",
         &kjk_game::camera_tune::orbit_probes(),
         3,
+    );
+}
+
+/// The mouse in a turret game and a swoop race with Always Face Forward off
+/// (`kjk_game::camera_tune::minigame_probes`). The mouse aims the turret
+/// while no key is held, and it turns no camera around the character. A
+/// held movement key reaches the minigame unchanged. A camera that turned
+/// around the character on the frame before the minigame does not take the
+/// mouse either. Outside a minigame the same mouse still turns the camera
+/// around the standing character. The test needs `--features rig` and no
+/// game installs (proposed 2026-12-29, approved 2026-12-29).
+#[test]
+fn minigame_mouse() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("minigame_mouse skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "minigame mouse",
+        &kjk_game::camera_tune::minigame_probes(),
+        4,
     );
 }
 
@@ -699,6 +760,32 @@ fn double_blades_sharing_a_name() {
     probed("saber blades", &kjk_game::weapons::blade_probes(), 6);
 }
 
+/// Lightsaber blades of mods with a texture that is not added to the picture
+/// (`kjk_game::weapons::modded_blade_probes`,
+/// `game_render::spawn::blade_plane_probes`; issue 1409). kjk drew a blade
+/// with a black core as a solid white one. A made-up hilt with a dark core
+/// and a halo is drawn as its own planes, the halo first and the core over
+/// it, for each way that a texture's TXI can say that it covers what is
+/// behind it. The blade is as long as its vertices when its box is empty. A
+/// black blade casts no light. With the games installed, every lightsaber of
+/// theirs keeps its look. Needs `--features rig`, no graphics card (proposed
+/// 2026-12-28, approved 2026-12-29).
+#[test]
+fn modded_saber_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("modded_saber_blades skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    {
+        probed(
+            "modded blades",
+            &kjk_game::weapons::modded_blade_probes(),
+            3,
+        );
+        probed("blade planes", &game_render::spawn::blade_plane_probes(), 1);
+    }
+}
+
 /// How a holstered lightsaber hangs from its belt loop
 /// (`kjk_game::hilt_stow::probes`, also `kjk sim probes --only hilt_stow`).
 /// The nearest a segment comes to a tapered capsule is within 1 mm of a
@@ -735,7 +822,7 @@ fn hilt_stow() {
     probed("hilt stow", &kjk_game::hilt_stow::probes(), 18);
 }
 
-/// A walker at a dung heap (`sim::motion::prop_step_probes::heap_probes`).
+/// A walker at a dung heap (`sim_probes::motion::prop_step_probes::heap_probes`).
 /// From the ground, the heap's non-walkable flank is an upright wall,
 /// though it rises gently with no step. A walker run straight at it stops
 /// at its foot, one run slantwise slides along the foot, and one standing
@@ -746,12 +833,12 @@ fn heap_flank_stops_a_walker() {
     approved_tests::init_stage_plugins();
     probed(
         "heap flank",
-        &sim::motion::prop_step_probes::heap_probes(),
+        &sim_probes::motion::prop_step_probes::heap_probes(),
         3,
     );
 }
 
-/// A body freed from inside the level (`sim::motion::unbury_probes`). The
+/// A body freed from inside the level (`sim_probes::motion::unbury_probes`). The
 /// level is a corridor drawn as triangles, with a hollow between it and
 /// the hull. A body whose head is a tenth of a unit into the corridor's
 /// ceiling falls to the floor. Before, it hung there for good (the Ebon
@@ -764,7 +851,7 @@ fn heap_flank_stops_a_walker() {
 #[test]
 fn unbury_keeps_a_body_on_its_side() {
     approved_tests::init_stage_plugins();
-    probed("unbury", &sim::motion::unbury_probes::probes(), 3);
+    probed("unbury", &sim_probes::motion::unbury_probes::probes(), 3);
 }
 
 /// Which bolt hits leave a burn (`kjk_game::bolt_hits::probes`). A bolt
@@ -1044,7 +1131,7 @@ fn statuses_after_reload_in_place() {
     #[cfg(feature = "rig")]
     probed(
         "status summary after a load",
-        &kjk_game::progress::reload_probes(),
+        &kjk_game::progress::reload_probes(sim_probes::coop_talk::fall_and_reload()),
         1,
     );
 }
@@ -1263,6 +1350,22 @@ fn undrawn_creature_named() {
         &kjk::probes::undrawn_creature(),
         2,
     );
+}
+
+/// The order see-through surfaces are drawn in (`kjk::probes::draw_order`),
+/// on materials made in the test. A room's see-through surfaces, such as
+/// water and glass, come after everything solid and before every other
+/// see-through surface, such as a lightsaber's blade and smoke, however near
+/// the middle of the room's mesh is. Before the fix a pool was drawn over the
+/// blades in front of it. Needs `--features rig`; no installs.
+/// (proposed 2026-12-28, approved 2026-12-29)
+#[test]
+fn rooms_drawn_before_blades() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("rooms_drawn_before_blades skipped: run with --features rig (builds kjk's library)");
+    #[cfg(feature = "rig")]
+    probed("draw order", &kjk::probes::draw_order(), 3);
 }
 
 /// The rooms a fight's light reaches (`kjk::probes::fight_rooms`), on rooms
@@ -4717,14 +4820,17 @@ fn probed<N: AsRef<str>>(what: &str, checks: &[(N, Result<String, String>)], at_
 
 /// The formats conversations read, from bytes made here: a DLG written as
 /// a GFF and read back, a LIP's shapes held and blended, a PCM WAV's and
-/// KOTOR's MP3-behind-a-RIFF voice file's lengths.
+/// KOTOR's MP3-behind-a-RIFF voice file's lengths. Samples that start like
+/// an MP3 frame stay samples (`wav_samples_like_mp3`), and an MP3 behind a
+/// RIFF that declares its length stays an MP3 (`wav_mp3_with_length`), both
+/// proposed 2026-12-27 and awaiting approval.
 #[test]
 fn dialogue_formats() {
     approved_tests::init_stage_plugins();
     passed(
         "dialogue format",
-        &sim::script::dialogue_probes::formats(),
-        4,
+        &sim_probes::script::dialogue_probes::formats(),
+        6,
     );
 }
 
@@ -4741,7 +4847,11 @@ fn dialogue_formats() {
 #[test]
 fn talk_lines_digest() {
     approved_tests::init_stage_plugins();
-    passed("talk lines", &sim::script::dialogue_probes::talk(), 3);
+    passed(
+        "talk lines",
+        &sim_probes::script::dialogue_probes::talk(),
+        3,
+    );
 }
 
 /// What conversations keep: answer bytes (a count that moves, so a repeated
@@ -4750,10 +4860,14 @@ fn talk_lines_digest() {
 #[test]
 fn dialogue_state() {
     approved_tests::init_stage_plugins();
-    passed("dialogue state", &sim::script::dialogue_probes::kept(), 4);
+    passed(
+        "dialogue state",
+        &sim_probes::script::dialogue_probes::kept(),
+        4,
+    );
 }
 
-/// K1's Sandral and Matale quarrel (`sim::persuade_roll_probes`, also
+/// K1's Sandral and Matale quarrel (`sim_probes::persuade_roll_probes`, also
 /// `kjk sim probes --only "persuade roll"`, `QUIRKS.md` Q-0764), on the
 /// proving ground with a conversation shaped as `dan14_cutscene` is. With
 /// the persuade roll set to fail, `dan14_cutscene` shows "[Failure]" and
@@ -4765,11 +4879,15 @@ fn dialogue_state() {
 #[test]
 fn persuade_roll() {
     approved_tests::init_stage_plugins();
-    probed("persuade roll", &sim::persuade_roll_probes::probes(), 5);
+    probed(
+        "persuade roll",
+        &sim_probes::persuade_roll_probes::probes(),
+        5,
+    );
 }
 
 /// TSL's Handmaiden at the door of the Telos academy
-/// (`sim::academy_surrender_probes`, also `kjk sim probes --only "academy
+/// (`sim_probes::academy_surrender_probes`, also `kjk sim probes --only "academy
 /// surrender"`, `QUIRKS.md` "The Handmaiden's surrender reply leads to the
 /// imprisonment"), on the proving ground with a conversation shaped as
 /// `handmaiden` is. In `handmaiden`, the reply "All right - we mean no
@@ -4783,7 +4901,7 @@ fn academy_surrender() {
     approved_tests::init_stage_plugins();
     probed(
         "academy surrender",
-        &sim::academy_surrender_probes::probes(),
+        &sim_probes::academy_surrender_probes::probes(),
         3,
     );
 }
@@ -4795,8 +4913,12 @@ fn academy_surrender() {
 #[test]
 fn reconcile_numbers() {
     approved_tests::init_stage_plugins();
-    passed("reconcile", &sim::reconcile_probes::checks(), 15);
-    passed("reconcile at load", &sim::reconcile_probes::loads(), 17);
+    passed("reconcile", &sim_probes::reconcile_probes::checks(), 15);
+    passed(
+        "reconcile at load",
+        &sim_probes::reconcile_probes::loads(),
+        17,
+    );
 }
 
 /// K1's Endar Spire, headless, answering through seat 0's command as
@@ -5094,7 +5216,7 @@ fn carried_story_items_named() {
 }
 
 /// Containers (I21's loot): two seats at one container and one out of
-/// reach (`sim::containers::probes`): the contested first item goes to
+/// reach (`sim_probes::containers::probes`): the contested first item goes to
 /// the lower seat and the other is told it is gone, taking everything left
 /// works once, out of reach and closed are refused, what a script gave a
 /// container is shown with its own items while it is held open, a save
@@ -5103,10 +5225,10 @@ fn carried_story_items_named() {
 #[test]
 fn ui_loot() {
     approved_tests::init_stage_plugins();
-    probed("loot", &sim::containers::probes(), 5);
+    probed("loot", &sim_probes::containers::probes(), 5);
 }
 
-/// TSL's party rules (`sim::tsl_probes`): natural healing and its hold,
+/// TSL's party rules (`sim_probes::tsl_probes`): natural healing and its hold,
 /// influence, puppets, forfeits, the puppet's follow, Bao-Dur met and the
 /// lines it names, alignment following influence, and a companion spawned
 /// twice in one script standing once (`spawned_twice_is_one`, Bao-Dur
@@ -5150,11 +5272,11 @@ fn ui_loot() {
 #[test]
 fn tsl_party_rules() {
     approved_tests::init_stage_plugins();
-    probed("tsl", &sim::tsl_probes::probes(), 35);
+    probed("tsl", &sim_probes::tsl_probes::probes(), 35);
 }
 
 /// The routines override mods call that the games' own scripts rarely do
-/// (`sim::routine_probes`): the maths routines' bits as both executables'
+/// (`sim_probes::routine_probes`): the maths routines' bits as both executables'
 /// handler gives them (degrees, `f32` steps, zeros out of a domain), the
 /// string routines as `CExoString` and `atof` work them, and in a world of
 /// three creatures the faction walk, leader and change, the sheet getters,
@@ -5171,10 +5293,10 @@ fn tsl_party_rules() {
 #[test]
 fn mod_routines() {
     approved_tests::init_stage_plugins();
-    probed("mod routines", &sim::routine_probes::probes(), 26);
+    probed("mod routines", &sim_probes::routine_probes::probes(), 26);
 }
 
-/// The dead's remains (KOTOR's body bags; `sim::remains::probes`), owner
+/// The dead's remains (KOTOR's body bags; `sim_probes::remains::probes`), owner
 /// 2026-10-05: on the proving ground a creature holding droppable items and
 /// gold is killed, its body taken away after its appearance's delay and
 /// fade (a script's destroy mid-fade leaving the fade to run: approved
@@ -5189,11 +5311,11 @@ fn mod_routines() {
 #[test]
 fn corpse_remains() {
     approved_tests::init_stage_plugins();
-    probed("remains", &sim::remains::probes(), 11);
+    probed("remains", &sim_probes::remains::probes(), 11);
 }
 
 /// Items a module gives a resref of its own, and what a creature joining
-/// brings (`sim::own_item_probes`), approved 2026-11-08: two modules'
+/// brings (`sim_probes::own_item_probes`), approved 2026-11-08: two modules'
 /// `g_i_datapad002` (Calo Nord's journal, the Sith base's log) are two
 /// items, each read as its own module's, never one stack; two of one
 /// module's still stack; a companion joining puts what it carries in the
@@ -5207,10 +5329,10 @@ fn corpse_remains() {
 #[test]
 fn own_items() {
     approved_tests::init_stage_plugins();
-    probed("own items", &sim::own_item_probes::probes(), 4);
+    probed("own items", &sim_probes::own_item_probes::probes(), 4);
 }
 
-/// `DestroyObject` as K1's engine takes it (`sim::destroys::probes`),
+/// `DestroyObject` as K1's engine takes it (`sim_probes::destroys::probes`),
 /// approved 2026-10-10: on the proving ground a destroyed thing leaves the
 /// world at its delay and is drawn departing after: `bNoFade` takes a
 /// creature away at once, unfaded; the defaults fade one out over a
@@ -5226,7 +5348,7 @@ fn own_items() {
 #[test]
 fn destroy_fades() {
     approved_tests::init_stage_plugins();
-    probed("destroys", &sim::destroys::probes(), 14);
+    probed("destroys", &sim_probes::destroys::probes(), 14);
 }
 
 /// Using an object (`docs/UI.md`): a seat's
@@ -5253,7 +5375,7 @@ fn destroy_fades() {
 #[test]
 fn use_actions() {
     approved_tests::init_stage_plugins();
-    probed("use", &sim::uses::probes(), 44);
+    probed("use", &sim_probes::uses::probes(), 44);
 }
 
 /// The crosshair on a placeable used from its action point (proposed
@@ -5267,7 +5389,7 @@ fn crosshair_action_points() {
     approved_tests::init_stage_plugins();
     probed(
         "crosshair action point",
-        &sim::target::action_point_probes(),
+        &sim_probes::target::action_point_probes(),
         3,
     );
 }
@@ -5282,7 +5404,7 @@ fn crosshair_action_points() {
 #[test]
 fn crosshair_into_cages() {
     approved_tests::init_stage_plugins();
-    probed("crosshair cage", &sim::target::cage_probes(), 5);
+    probed("crosshair cage", &sim_probes::target::cage_probes(), 5);
 }
 
 /// The crosshair on placeables' drawn meshes (proposed 2026-11-26, the
@@ -5295,7 +5417,7 @@ fn crosshair_into_cages() {
 #[test]
 fn crosshair_drawn_meshes() {
     approved_tests::init_stage_plugins();
-    probed("crosshair drawn", &sim::target::drawn_probes(), 5);
+    probed("crosshair drawn", &sim_probes::target::drawn_probes(), 5);
 }
 
 /// Bashing (`docs/COMBAT.md`): on the proving ground
@@ -5326,7 +5448,7 @@ fn crosshair_drawn_meshes() {
 #[test]
 fn bash_doors() {
     approved_tests::init_stage_plugins();
-    probed("bash", &sim::objects::probes(), 27);
+    probed("bash", &sim_probes::objects::probes(), 27);
 }
 
 /// Placeables' looks and the visuals on objects (proposed 2026-10-06, the
@@ -5340,7 +5462,7 @@ fn bash_doors() {
 #[test]
 fn placeable_looks() {
     approved_tests::init_stage_plugins();
-    probed("placeable looks", &sim::visuals::probes(), 8);
+    probed("placeable looks", &sim_probes::visuals::probes(), 8);
 }
 
 /// The area's map in the sim (`docs/UI.md`): on
@@ -5354,7 +5476,7 @@ fn placeable_looks() {
 #[test]
 fn map_fog() {
     approved_tests::init_stage_plugins();
-    probed("map", &sim::charting::probes(), 11);
+    probed("map", &sim_probes::charting::probes(), 11);
 }
 
 /// The games' scripts using objects (`docs/UI.md`):
@@ -5374,7 +5496,7 @@ fn map_fog() {
 #[test]
 fn use_scripts() {
     approved_tests::init_stage_plugins();
-    probed("script use", &sim::uses::script_probes(), 3);
+    probed("script use", &sim_probes::uses::script_probes(), 3);
 }
 
 /// Walking to a target (`docs/UI.md`): on the
@@ -5390,7 +5512,7 @@ fn use_scripts() {
 #[test]
 fn use_walk() {
     approved_tests::init_stage_plugins();
-    probed("walk", &sim::uses::walk_probes(), 10);
+    probed("walk", &sim_probes::uses::walk_probes(), 10);
 }
 
 /// Security in one press (owner's playtest, 2026-10-25: "Security
@@ -5402,7 +5524,11 @@ fn use_walk() {
 #[test]
 fn security_walk() {
     approved_tests::init_stage_plugins();
-    probed("security walk", &sim::uses::security_walk_probes(), 7);
+    probed(
+        "security walk",
+        &sim_probes::uses::security_walk_probes(),
+        7,
+    );
 }
 
 /// Traps and mines (`docs/COMBAT.md`), owner
@@ -5415,7 +5541,7 @@ fn security_walk() {
 #[test]
 fn traps_lifecycle() {
     approved_tests::init_stage_plugins();
-    probed("traps", &sim::traps::probes(), 20);
+    probed("traps", &sim_probes::traps::probes(), 20);
 }
 
 /// Disarming a mine in one choice (owner's playtest, 2026-10-30: "fiddly
@@ -5427,7 +5553,7 @@ fn traps_lifecycle() {
 #[test]
 fn mine_walk() {
     approved_tests::init_stage_plugins();
-    probed("mine walk", &sim::traps::walk_probes(), 5);
+    probed("mine walk", &sim_probes::traps::walk_probes(), 5);
 }
 
 /// Stealth and Awareness (`docs/COMBAT.md`),
@@ -5438,7 +5564,7 @@ fn mine_walk() {
 #[test]
 fn stealth_spot() {
     approved_tests::init_stage_plugins();
-    probed("stealth", &sim::stealth::probes(), 20);
+    probed("stealth", &sim_probes::stealth::probes(), 20);
 }
 
 /// A beast's attack (docs/COMBAT.md, "Beasts"): on the proving ground a
@@ -5451,7 +5577,7 @@ fn stealth_spot() {
 #[test]
 fn beast_strikes() {
     approved_tests::init_stage_plugins();
-    probed("strike", &sim::strikes::probes(), 8);
+    probed("strike", &sim_probes::strikes::probes(), 8);
 }
 
 /// A fight through a hold (docs/EVENTS.md, "End of round"): on the proving
@@ -5466,7 +5592,7 @@ fn beast_strikes() {
 #[test]
 fn fight_through_a_hold() {
     approved_tests::init_stage_plugins();
-    probed("hold", &sim::strikes::hold_probes(), 3);
+    probed("hold", &sim_probes::strikes::hold_probes(), 3);
 }
 
 /// Fists (docs/COMBAT.md, "Fists"): on the proving ground a player with
@@ -5477,7 +5603,7 @@ fn fight_through_a_hold() {
 #[test]
 fn fists_brawl() {
     approved_tests::init_stage_plugins();
-    let mut checks = sim::strikes::fist_probes();
+    let mut checks = sim_probes::strikes::fist_probes();
     let at = checks.len().saturating_sub(1);
     checks.insert(at, combat_action::strikes::doorway_punch_probe());
     probed("fists", &checks, 8);
@@ -5493,7 +5619,7 @@ fn fists_brawl() {
 #[test]
 fn baton_swings() {
     approved_tests::init_stage_plugins();
-    let mut checks = sim::strikes::baton_probes();
+    let mut checks = sim_probes::strikes::baton_probes();
     let at = checks.len().min(3);
     checks.insert(at, combat_action::strikes::baton_cadence_probe());
     probed("baton", &checks, 7);
@@ -5508,7 +5634,7 @@ fn baton_swings() {
 #[test]
 fn blows_on_a_bystander() {
     approved_tests::init_stage_plugins();
-    probed("bystander", &sim::strikes::bystander_probes(), 3);
+    probed("bystander", &sim_probes::strikes::bystander_probes(), 3);
 }
 
 /// Weapons out and away (docs/COMBAT.md, "Weapons out and away"): on the
@@ -5518,11 +5644,14 @@ fn blows_on_a_bystander() {
 /// as the swing ends; an attack lights it again; a weapon taken out is out;
 /// a saber a script holds lit stays lit; a foe's saber is lit as it closes
 /// in; a gun away is raised before it fires; the action reads back; two runs end the same. The sim alone.
+/// With every kind of weapon, the legs step as soon as the character moves
+/// off, also when the weapon was still being drawn or put away (added
+/// 2026-12-29, approved 2026-12-29).
 /// (approved 2026-10-11)
 #[test]
 fn holster_weapon() {
     approved_tests::init_stage_plugins();
-    probed("sheath", &sim::strikes::sheath_probes(), 12);
+    probed("sheath", &sim_probes::strikes::sheath_probes(), 24);
 }
 
 /// A pistol in each hand (KOTOR's two pistols, `combat::pair`): the guns
@@ -5536,14 +5665,17 @@ fn holster_weapon() {
 /// the feats only fires plain shots with [Feat attack]; a hostile creature with a pair fires
 /// both, oftener than with one; the pair's state comes back whole from a
 /// snapshot mid-burst; two runs end the same. The sim alone.
+/// With one pistol, two pistols, and one left of two, a character who has
+/// used a Force power stands ready with the gun again (added 2026-12-29,
+/// approved 2026-12-29).
 /// (approved 2026-10-25)
 #[test]
 fn dual_pistols() {
     approved_tests::init_stage_plugins();
-    probed("dual pistols", &sim::pair_probes::probes(), 18);
+    probed("dual pistols", &sim_probes::pair_probes::probes(), 21);
 }
 
-/// Hold to aim (`sim::aim_probes`). A player's shots go where the middle of
+/// Hold to aim (`sim_probes::aim_probes`). A player's shots go where the middle of
 /// the screen looks, whatever the camera. Holding [Aim] raises the gun
 /// fully after `weapons.aim.in_ms`, and letting go lowers it fully after
 /// `weapons.aim.out_ms`. The aim and a Sniper Shot's steadying come back
@@ -5583,7 +5715,7 @@ fn dual_pistols() {
 #[test]
 fn aim() {
     approved_tests::init_stage_plugins();
-    probed("aim", &sim::aim_probes::probes(), 40);
+    probed("aim", &sim_probes::aim_probes::probes(), 40);
 }
 
 /// Every pistol is held in one hand, by its `baseitems.2da` row's
@@ -5659,7 +5791,7 @@ fn pistols_in_one_hand() {
 #[test]
 fn feat_picks() {
     approved_tests::init_stage_plugins();
-    probed("feat picks", &sim::picks_probes::probes(), 8);
+    probed("feat picks", &sim_probes::picks_probes::probes(), 8);
 }
 
 /// The action bar on the sheet (`combat::bar`). A content put in a slot
@@ -5693,7 +5825,7 @@ fn feat_picks() {
 #[test]
 fn action_bar_state() {
     approved_tests::init_stage_plugins();
-    probed("action bar", &sim::combat::bar_probes::probes(), 28);
+    probed("action bar", &sim_probes::combat::bar_probes::probes(), 28);
 }
 
 /// The Force powers and feat attacks that the action bar and the power
@@ -5709,7 +5841,7 @@ fn power_and_feat_cycle() {
     approved_tests::init_stage_plugins();
     probed(
         "power and feat cycle",
-        &sim::power_cycle_probes::probes(),
+        &sim_probes::power_cycle_probes::probes(),
         4,
     );
 }
@@ -5724,7 +5856,11 @@ fn power_and_feat_cycle() {
 #[test]
 fn armour_bars_powers() {
     approved_tests::init_stage_plugins();
-    probed("armour bars powers", &sim::armour_force_probes::probes(), 4);
+    probed(
+        "armour bars powers",
+        &sim_probes::armour_force_probes::probes(),
+        4,
+    );
 }
 
 /// The duel rules (`kjk sim probes --only "duel rules"`): duels played from
@@ -5735,22 +5871,22 @@ fn armour_bars_powers() {
 #[test]
 fn duel_rules() {
     approved_tests::init_stage_plugins();
-    let mut checks = sim::trace::duel_probes::probes();
+    let mut checks = sim_probes::trace::duel_probes::probes();
     checks.extend(combat_action::sabers::probes::duel_probes());
     probed("duel rules", &checks, 73);
 }
 
 /// TSL's Force rules (`kjk sim probes --only "tsl force"`): the Forms, a
 /// power's cost by alignment and the room's Force rating, Force point
-/// regeneration, and the powers each class is granted. Five checks of the
+/// regeneration, and the powers each class is granted. Six checks of the
 /// Force rebalance's powers join them: single lightning and drain strikes,
-/// one charge for a scripted grip, the ranges, Speed's damage and a scripted
-/// Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
+/// one charge for a scripted grip, the ranges, Speed's damage, Speed beside
+/// Force Enlightenment and a scripted Force Armor. The sim alone (proposed 2026-11-17, awaiting approval; the
 /// rebalance's checks proposed 2026-11-29).
 #[test]
 fn tsl_force() {
     approved_tests::init_stage_plugins();
-    probed("tsl force", &sim::force_probes::probes(), 24);
+    probed("tsl force", &sim_probes::force_probes::probes(), 25);
 }
 
 /// Force powers in Classic combat (`kjk sim probes --only "classic force"`).
@@ -5766,7 +5902,11 @@ fn tsl_force() {
 #[test]
 fn classic_force_powers() {
     approved_tests::init_stage_plugins();
-    probed("classic force", &sim::force_probes::classic::probes(), 15);
+    probed(
+        "classic force",
+        &sim_probes::force_probes::classic::probes(),
+        15,
+    );
     // A merge folds the bump file into the number of the recordings. Until
     // then the number written by hand has to be the one the file will get.
     let root = approved_tests::workspace();
@@ -5866,7 +6006,7 @@ fn classic_knockdown_clips() {
 #[test]
 fn force_scream_ears() {
     approved_tests::init_stage_plugins();
-    probed("force scream", &sim::scream_probes::probes(), 5);
+    probed("force scream", &sim_probes::scream_probes::probes(), 5);
 }
 
 /// C11's holds (`kjk sim probes --only holds`): a stun, stasis, fear, sleep
@@ -5879,7 +6019,7 @@ fn force_scream_ears() {
 #[test]
 fn crowd_holds() {
     approved_tests::init_stage_plugins();
-    probed("holds", &sim::hold_probes::probes(), 22);
+    probed("holds", &sim_probes::hold_probes::probes(), 22);
 }
 
 /// The powers only their impact scripts cast (`kjk sim probes --only
@@ -5893,7 +6033,7 @@ fn crowd_holds() {
 #[test]
 fn power_rows() {
     approved_tests::init_stage_plugins();
-    probed("power rows", &sim::power_rows_probes::probes(), 8);
+    probed("power rows", &sim_probes::power_rows_probes::probes(), 8);
 }
 
 /// The talents a companion's combat script queues (`kjk sim probes --only
@@ -5910,7 +6050,7 @@ fn companion_talents() {
     approved_tests::init_stage_plugins();
     probed(
         "companion talents",
-        &sim::companion_talent_probes::probes(),
+        &sim_probes::companion_talent_probes::probes(),
         10,
     );
 }
@@ -5942,7 +6082,7 @@ fn enemy_talents() {
     approved_tests::init_stage_plugins();
     probed(
         "enemy talents",
-        &sim::companion_talent_probes::enemy_probes(),
+        &sim_probes::companion_talent_probes::enemy_probes(),
         17,
     );
 }
@@ -5963,7 +6103,11 @@ fn enemy_talents() {
 #[test]
 fn companion_choices() {
     approved_tests::init_stage_plugins();
-    probed("companion choices", &sim::choice_probes::probes(), 22);
+    probed(
+        "companion choices",
+        &sim_probes::choice_probes::probes(),
+        22,
+    );
 }
 
 /// The Force powers, items and grenades an enemy chooses itself (`kjk sim
@@ -5980,7 +6124,11 @@ fn companion_choices() {
 #[test]
 fn enemy_choices() {
     approved_tests::init_stage_plugins();
-    probed("enemy choices", &sim::enemy_choice_probes::probes(), 9);
+    probed(
+        "enemy choices",
+        &sim_probes::enemy_choice_probes::probes(),
+        9,
+    );
 }
 
 /// The waits that the characters of one side keep for each other
@@ -6025,12 +6173,12 @@ fn choice_side_waits() {
     assert_eq!(side_kind(Choice::Item(ITEM_ABILITY_ENERGY_SHIELD)), None);
     probed(
         "enemy side waits",
-        &sim::enemy_choice_probes::side_wait_probes(),
+        &sim_probes::enemy_choice_probes::side_wait_probes(),
         1,
     );
     probed(
         "companion side waits",
-        &sim::choice_probes::side_wait_probes(),
+        &sim_probes::choice_probes::side_wait_probes(),
         1,
     );
 }
@@ -6575,7 +6723,7 @@ fn choice_ranks() {
 #[test]
 fn medpac_hits() {
     approved_tests::init_stage_plugins();
-    probed("medpac hits", &sim::medpac_hit_probes::probes(), 4);
+    probed("medpac hits", &sim_probes::medpac_hit_probes::probes(), 4);
 }
 
 /// KOTOR 2's Force powers in KOTOR 1 (`kjk::probes::kotor2_powers`, `kjk
@@ -6583,7 +6731,8 @@ fn medpac_hits() {
 /// 2's costs, names, icons and levels, KOTOR 1's own data and rules unchanged, a
 /// mod's row 132 with KOTOR 2's rows lent after it, and a KOTOR 1 Jedi casting
 /// Force Barrier, Battle Meditation and Force Scream through KOTOR 2's
-/// script. Needs `--features rig` and both installs.
+/// script. A KOTOR 2 Jedi casts Force Enlightenment and Force Speed in every
+/// order and never has more than 2 extra attacks. Needs `--features rig` and both installs.
 /// (proposed 2026-11-17, awaiting approval)
 #[test]
 fn kotor2_powers_in_kotor1() {
@@ -6591,7 +6740,7 @@ fn kotor2_powers_in_kotor1() {
     #[cfg(not(feature = "rig"))]
     println!("kotor2_powers_in_kotor1 skipped: run with --features rig (builds kjk's library)");
     #[cfg(feature = "rig")]
-    probed("kotor2 powers", &kjk::probes::kotor2_powers(), 11);
+    probed("kotor2 powers", &kjk::probes::kotor2_powers(), 12);
 }
 
 /// KOTOR 2's feats in KOTOR 1 (`kjk::probes::kotor2_feats`, `kjk sim
@@ -6764,7 +6913,7 @@ fn saber_styles() {
 #[test]
 fn workbench() {
     approved_tests::init_stage_plugins();
-    probed("workbench", &sim::workshop_probes::probes(), 18);
+    probed("workbench", &sim_probes::workshop_probes::probes(), 18);
 }
 
 /// Saving and loading (I19, the `saves` crate): a world saved into a saves
@@ -6939,7 +7088,7 @@ fn refusals(quiet: &sim::Snapshot, level: &sim::Level) {
     }
 }
 
-/// Guests drive companions (I31): `sim::drivers::probes`, the sim alone.
+/// Guests drive companions (I31): `sim_probes::drivers::probes`, the sim alone.
 /// The `led_own_walked_by_script` check was added and approved on
 /// 2026-11-12. A script's move of the player's own character walks it while
 /// a companion leads, as Hendar's gate in K1's Undercity needs. The
@@ -6952,10 +7101,10 @@ fn refusals(quiet: &sim::Snapshot, level: &sim::Level) {
 #[test]
 fn guests_drive_companions() {
     approved_tests::init_stage_plugins();
-    probed("drivers", &sim::drivers::probes(), 52);
+    probed("drivers", &sim_probes::drivers::probes(), 52);
 }
 
-/// Conversations in co-op (I31): `sim::coop_talk::probes`, every phase's
+/// Conversations in co-op (I31): `sim_probes::coop_talk::probes`, every phase's
 /// cases and the whole scenario run twice ending alike; the sim alone.
 /// The check that a dialogue script nobody spoke to begins no conversation
 /// with `BeginConversation()`, and a click still does
@@ -6974,11 +7123,11 @@ fn guests_drive_companions() {
 #[test]
 fn dialogue_coop() {
     approved_tests::init_stage_plugins();
-    probed("coop talk", &sim::coop_talk::probes(), 175);
+    probed("coop talk", &sim_probes::coop_talk::probes(), 175);
 }
 
 /// Scene mode (`docs/DIALOGUE.md`): the scene probe group,
-/// `sim::scene_probes::all` (`kjk sim probes scene`), each case on the
+/// `sim_probes::scene_probes::all` (`kjk sim probes scene`), each case on the
 /// proving ground with conversations and scripts written there; the sim
 /// alone. Approved by the owner 2026-10-17 (do what you think is best).
 /// The two saber-rules cases (a scene plays alike under JA, MD and MDA)
@@ -7011,12 +7160,17 @@ fn dialogue_coop() {
 /// (`load_fades_in`), both issue 645, await approval. The check that a
 /// looping animation played until stopped outlives a `ClearAllActions` on
 /// its body (`loop_outlives_a_clear`, the broken droid 3CFD on Peragus)
-/// awaits approval. The checks that a creature whose file says
-/// `NotReorienting` does not turn at a line's start until a script calls
-/// `SetOrientOnClick` with TRUE on it, and that `SetOrientOnClick` with
-/// FALSE stops any creature from turning (`not_reorienting_no_turn`,
-/// `orient_on_click_over_file`, `orient_off_without_file`, issue 1003, the
-/// Exile's body on the Ebon Hawk's medbay bed), await approval. The check
+/// awaits approval. The checks that `NotReorienting` in a creature's file
+/// and `SetOrientOnClick` with FALSE leave its turns at the starts of lines
+/// alone (`orient_flag_turns_at_lines`, Kreia, Bao-Dur and the Handmaiden on
+/// the Ebon Hawk), that they stop its full turn to a player who clicks it
+/// (`orient_flag_gates_the_click`), and that a creature that cannot walk, one
+/// that lies down (issue 1003, the Exile's body on the Ebon Hawk's medbay
+/// bed) and the speakers on a computer's screen do not turn
+/// (`still_bodies_no_turn`), await approval. The check that a creature's
+/// first heartbeat can clear a jump which the area's `OnEnter` assigned to it
+/// (`first_heartbeat_clears_a_jump`, Saedhe on Dantooine) awaits approval.
+/// The check
 /// that a walk which reaches its corner during a sidestep walks straight on
 /// (`sidestep_ends_at_the_corner`, a walk west of the elevator in the Sith
 /// base on Taris) awaits approval. The check that a non-player's lines naming
@@ -7027,14 +7181,16 @@ fn dialogue_coop() {
 /// script of that conversation hands the lead back from the companion who
 /// started it, and that the screen the script blacked out clears again
 /// (`lead_handed_back_in_talk`, Canderous in the Taris cantina, issue
-/// 1210), awaits approval.
+/// 1210), awaits approval. The check that a body that slides without walking
+/// plays a script's animation on (`loop_survives_a_slide`) was approved
+/// 2026-12-29.
 #[test]
 fn scene_mode() {
     approved_tests::init_stage_plugins();
-    probed("scene", &sim::scene_probes::all(), 166);
+    probed("scene", &sim_probes::scene_probes::all(), 168);
 }
 
-/// The party's calls (I31): `sim::party::probes`, among them in combat,
+/// The party's calls (I31): `sim_probes::party::probes`, among them in combat,
 /// a break's freeze and the ready check, and what enters a trigger; the sim
 /// alone. The check that the view and the shots agree on whom a player's
 /// shot stops on (`shots_stop_as_drawn`: the hostile, never the neutral,
@@ -7045,7 +7201,7 @@ fn scene_mode() {
 #[test]
 fn party_calls() {
     approved_tests::init_stage_plugins();
-    probed("party", &sim::party::probes(), 21);
+    probed("party", &sim_probes::party::probes(), 21);
 }
 
 /// Which companions a player may choose (`sim::script::party_choice`),
@@ -7066,41 +7222,41 @@ fn coop_lobby() {
     probed("lobby", &session::lobby::probes(), 14);
 }
 
-/// Falling and being revived (I31): `sim::falls::probes`, each on the
+/// Falling and being revived (I31): `sim_probes::falls::probes`, each on the
 /// proving ground; the sim alone. A poison that downed a body is gone
 /// when it gets up (the owner's report of 2026-10-30).
 #[test]
 fn downed_and_revive() {
     approved_tests::init_stage_plugins();
-    probed("falls", &sim::falls::probes(), 19);
+    probed("falls", &sim_probes::falls::probes(), 19);
 }
 
 /// A creature put at a chair, its box buried in it where KOTOR's walker
 /// stands free on the floor, stands there rather than being lifted onto
-/// it: `sim::tucked_probes` (TSL's Jedi Council seated, #277).
+/// it: `sim_probes::tucked_probes` (TSL's Jedi Council seated, #277).
 #[test]
 fn tucked_at_furniture() {
     approved_tests::init_stage_plugins();
-    probed("tucked", &sim::tucked_probes::probes(), 4);
+    probed("tucked", &sim_probes::tucked_probes::probes(), 4);
 }
 
 /// A door's or placeable's facing, as scripts read and set it, is the way
 /// its model's +Y points: its bearing turned a quarter left. A creature
 /// made at a placeable's location faces that way, a placeable made at a
 /// location turns its +Y to the location's facing, and `SetFacing` assigned
-/// to a placeable turns its bearing the same way: `sim::facing_probes`
+/// to a placeable turns its bearing the same way: `sim_probes::facing_probes`
 /// (TSL's Exile lying across the Ebon Hawk's medical bed, the player's
 /// torture cage on the Leviathan turned by `SetFacing(180.0)`, and Ebon
 /// Hawk cockpit skyboxes made at facing 90°).
 #[test]
 fn placeable_facing_is_its_front() {
     approved_tests::init_stage_plugins();
-    probed("facing", &sim::facing_probes::probes(), 4);
+    probed("facing", &sim_probes::facing_probes::probes(), 4);
 }
 
 /// A script makes a waypoint from its template, and a party that leaves the
 /// module and comes back by the waypoint's tag arrives at it, not at the
-/// module's entry: `sim::made_waypoint_probes` (TSLRCM's Red Eclipse scene
+/// module's entry: `sim_probes::made_waypoint_probes` (TSLRCM's Red Eclipse scene
 /// on the Nar Shaddaa landing pad, issue 519). A script also makes a store
 /// from its template, with the template's terms, as Brotherhood of Shadow's
 /// merchants make the stores they open (added 2026-11-21, awaiting
@@ -7108,91 +7264,107 @@ fn placeable_facing_is_its_front() {
 #[test]
 fn made_waypoint_is_an_arrival() {
     approved_tests::init_stage_plugins();
-    probed("made_waypoint", &sim::made_waypoint_probes::probes(), 3);
+    probed(
+        "made_waypoint",
+        &sim_probes::made_waypoint_probes::probes(),
+        3,
+    );
 }
 
 /// A playthrough's character up on a raised floor its walk's goal is not
 /// on steps down where it can walk straight over to, not into a wall on
 /// the goal's side, and onto floor from which a way leads to the goal, not
-/// into a pocket that a placeable shuts in: `sim::step_down_probes`
+/// into a pocket that a placeable shuts in: `sim_probes::step_down_probes`
 /// (Dantooine's Enclave sublevel, the ledge round the dung pit).
 #[test]
 fn steps_down_where_it_can_walk() {
     approved_tests::init_stage_plugins();
-    probed("step down", &sim::step_down_probes::probes(), 2);
+    probed("step down", &sim_probes::step_down_probes::probes(), 2);
 }
 
 /// A route through a doorway whose walkable floor runs on under the wall
 /// beside it keeps every leg one a standing body walks straight along: the
-/// legs are moved sideways off the jamb: `sim::doorway_probes` (Nar
+/// legs are moved sideways off the jamb: `sim_probes::doorway_probes` (Nar
 /// Shaddaa's refugee quad, its upper level's doors).
 #[test]
 fn doorway_legs_pass_the_jamb() {
     approved_tests::init_stage_plugins();
-    probed("doorway", &sim::doorway_probes::probes(), 3);
+    probed("doorway", &sim_probes::doorway_probes::probes(), 3);
 }
 
 /// The player and the companions are solid to each other, as every other
 /// character is, and a character that keeps running into another for a
-/// second walks through it until the two have parted: `sim::jam_probes`
+/// second walks through it until the two have parted: `sim_probes::jam_probes`
 /// (issue 280).
 #[test]
 fn characters_solid_and_unstuck() {
     approved_tests::init_stage_plugins();
-    probed("jam", &sim::jam_probes::probes(), 9);
+    probed("jam", &sim_probes::jam_probes::probes(), 9);
 }
 
 /// Companions fighting round a player standing in their way, the host's
 /// and a guest's, go round it or wait and never shove it:
-/// `sim::push_probes` (Discord report of 2026-11-11; proposed and approved
+/// `sim_probes::push_probes` (Discord report of 2026-11-11; proposed and approved
 /// 2026-11-12).
 #[test]
 fn companions_do_not_shove_players() {
     approved_tests::init_stage_plugins();
-    probed("push", &sim::push_probes::probes(), 3);
+    probed("push", &sim_probes::push_probes::probes(), 3);
 }
 
 /// TSL's Force Deflection and Force Redirection are never cast, and they
 /// let a character without a lightsaber turn blaster bolts, Redirection
-/// back at the shooter: `sim::trace::deflection_probes` (GitHub #425 and
+/// back at the shooter: `sim_probes::trace::deflection_probes` (GitHub #425 and
 /// a Discord report of 2026-11-14; proposed 2026-11-14, approved
 /// on 2026-11-16).
 #[test]
 fn force_deflection_turns_bolts() {
     approved_tests::init_stage_plugins();
-    probed("deflection", &sim::trace::deflection_probes::probes(), 7);
+    probed(
+        "deflection",
+        &sim_probes::trace::deflection_probes::probes(),
+        7,
+    );
 }
 
 /// Under the Advanced rules a kick needs and uses `duel.kicks.uses`
 /// Stamina, a fighter with full Stamina starts no more than 2 kicks in a
 /// row, and a player knocked down by a kick is not knocked down by another
-/// for `duel.kicks.player_guard_ms`: `sim::trace::duel_probes::kick_probes`
+/// for `duel.kicks.player_guard_ms`: `sim_probes::trace::duel_probes::kick_probes`
 /// (proposed 2026-11-17, awaiting the owner's approval).
 #[test]
 fn kick_balance() {
     approved_tests::init_stage_plugins();
-    probed("kick", &sim::trace::duel_probes::kick_probes(), 4);
+    probed("kick", &sim_probes::trace::duel_probes::kick_probes(), 4);
 }
 
 /// The party members nobody plays follow and fight beside the body played:
-/// `sim::party_fights_probes`, owner's request. The foe carries no items
+/// `sim_probes::party_fights_probes`, owner's request. The foe carries no items
 /// (changed 2026-11-19, awaiting approval).
 #[test]
 fn unmanned_party_fights() {
     approved_tests::init_stage_plugins();
-    probed("party fights", &sim::party_fights_probes::probes(), 7);
+    probed(
+        "party fights",
+        &sim_probes::party_fights_probes::probes(),
+        7,
+    );
 }
 
 /// Control passing on from a fallen leader to the next party member
 /// standing, as Tab would pass it, past a guest's companion:
-/// `sim::party_fights_probes::passing`, the owner's report of 2026-10-30.
+/// `sim_probes::party_fights_probes::passing`, the owner's report of 2026-10-30.
 #[test]
 fn downed_leader_passes_control() {
     approved_tests::init_stage_plugins();
-    probed("downed switch", &sim::party_fights_probes::passing(), 3);
+    probed(
+        "downed switch",
+        &sim_probes::party_fights_probes::passing(),
+        3,
+    );
 }
 
-/// Items and levels in co-op (I31): `sim::coop_items::probes`, the
+/// Items and levels in co-op (I31): `sim_probes::coop_items::probes`, the
 /// scenario's checks and two runs ending alike; the sim alone. The
 /// `wrong_class_told_its_guest` check was changed and approved on
 /// 2026-11-12. The notice its guest is told now names the reason, a class
@@ -7200,18 +7372,18 @@ fn downed_leader_passes_control() {
 #[test]
 fn coop_items_and_levels() {
     approved_tests::init_stage_plugins();
-    probed("coop items", &sim::coop_items::probes(), 22);
+    probed("coop items", &sim_probes::coop_items::probes(), 22);
 }
 
 /// Items used and upgraded (the owner's bugs of 2026-10-04):
-/// `sim::item_uses::probes`, a use taken from the goods, the HUD's kinds
+/// `sim_probes::item_uses::probes`, a use taken from the goods, the HUD's kinds
 /// as they have them (those for the user's race), Use Item doing what the
 /// item's button does or refused when nothing would, a droid's worn items,
 /// a lightsaber's crystals fitted and taken out; the sim alone.
 #[test]
 fn item_uses() {
     approved_tests::init_stage_plugins();
-    probed("item uses", &sim::item_uses::probes(), 30);
+    probed("item uses", &sim_probes::item_uses::probes(), 30);
 }
 
 /// Creatures whose both weapon hands are locked (TSL's B4-D4 / Remote)
@@ -7221,7 +7393,7 @@ fn hands_locked_blocks_consumables() {
     approved_tests::init_stage_plugins();
     probed(
         "hands locked consumables",
-        &sim::item_uses::hands_locked_probes(),
+        &sim_probes::item_uses::hands_locked_probes(),
         2,
     );
 }
@@ -8522,7 +8694,11 @@ fn choice_feats() {
 #[test]
 fn choice_feat_picks() {
     approved_tests::init_stage_plugins();
-    probed("feat steering", &sim::picks_probes::steer_probes(), 1);
+    probed(
+        "feat steering",
+        &sim_probes::picks_probes::steer_probes(),
+        1,
+    );
 }
 
 /// The feat line a fighter chooses itself in a fight (`kjk sim probes
@@ -8541,11 +8717,15 @@ fn choice_feat_picks() {
 #[test]
 fn feat_choices() {
     approved_tests::init_stage_plugins();
-    probed("feat choices", &sim::feat_choice_probes::probes(), 11);
+    probed(
+        "feat choices",
+        &sim_probes::feat_choice_probes::probes(),
+        11,
+    );
 }
 
 /// The special saber moves and escapes a fighter starts itself
-/// (`sim::special_choice_probes`). A Mandalorian, Skilled by its tag, starts
+/// (`sim_probes::special_choice_probes`). A Mandalorian, Skilled by its tag, starts
 /// a special move within 40 attacks under both rule sets, and a companion
 /// with a vibroblade does too. A Skilled fighter rolls or cartwheels away
 /// from a grenade that rests beside it within 3 seconds under both rule
@@ -8561,7 +8741,11 @@ fn feat_choices() {
 #[test]
 fn special_choices() {
     approved_tests::init_stage_plugins();
-    probed("special choices", &sim::special_choice_probes::probes(), 15);
+    probed(
+        "special choices",
+        &sim_probes::special_choice_probes::probes(),
+        15,
+    );
 }
 
 /// Whether a fight is intense for the party (`sim::combat::choose`), how
@@ -8620,13 +8804,13 @@ fn intense_fights() {
     // companions, and not with three allies against the player alone.
     probed(
         "enemy intense fights",
-        &sim::enemy_choice_probes::intense_probes(),
+        &sim_probes::enemy_choice_probes::intense_probes(),
         2,
     );
 }
 
 /// An item that the game's data says is equipped and activated works as
-/// an energy shield does (`sim::item_uses::activated_probes`). The 2021
+/// an energy shield does (`sim_probes::item_uses::activated_probes`). The 2021
 /// Schematic Lightsaber Mod for KOTOR 2 makes its schematics datapads that
 /// the player equips in the shield slot and activates, and kjk never
 /// offered to activate them. A UTI made here is such a datapad. Its base
@@ -8722,10 +8906,14 @@ fn worn_items_activate() {
     assert_eq!(facts.slots, arms, "equipped on either arm");
     assert!(facts.shield, "the shields' item type");
     assert_eq!(facts.spell.map(|spell| spell.row), Some(ROW));
-    probed("worn items", &sim::item_uses::activated_probes(facts), 4);
+    probed(
+        "worn items",
+        &sim_probes::item_uses::activated_probes(facts),
+        4,
+    );
 }
 
-/// Item properties beyond combat (`sim::inventory::probes`): an item's
+/// Item properties beyond combat (`sim_probes::inventory::probes`): an item's
 /// best bonus of a kind with its penalties, typed extras and Keen; two
 /// items' scores, skills, saves, dodge defence, defence against a race and
 /// a bonus feat on a sheet, held by the caps, gone when taken off; use
@@ -8738,10 +8926,14 @@ fn worn_items_activate() {
 #[test]
 fn item_properties() {
     approved_tests::init_stage_plugins();
-    probed("item properties", &sim::inventory::probes::probes(), 30);
+    probed(
+        "item properties",
+        &sim_probes::inventory::probes::probes(),
+        30,
+    );
 }
 
-/// `SwitchPlayerCharacter` (K1's Leviathan, TSL's many): `sim::switch::probes`,
+/// `SwitchPlayerCharacter` (K1's Leviathan, TSL's many): `sim_probes::switch::probes`,
 /// a script switching the first seat to a companion made from its
 /// template, or as the party table kept it (its body too: TSL's one-handed
 /// Kreia), the seat walking it, scripts seeing it, a switch back, saves,
@@ -8779,16 +8971,16 @@ fn item_properties() {
 #[test]
 fn switch_player_character() {
     approved_tests::init_stage_plugins();
-    probed("switch", &sim::switch::probes(), 38);
+    probed("switch", &sim_probes::switch::probes(), 38);
 }
 
-/// Encounters count the drivers (I31): `sim::scaling::probes`, and
+/// Encounters count the drivers (I31): `sim_probes::scaling::probes`, and
 /// `session::encounters::probes` (the count a plan is for reaches its
 /// module); no install.
 #[test]
 fn encounters_count_drivers() {
     approved_tests::init_stage_plugins();
-    probed("scaling", &sim::scaling::probes(), 12);
+    probed("scaling", &sim_probes::scaling::probes(), 12);
     probed("encounter count", &session::encounters::probes(), 3);
 }
 
@@ -8805,7 +8997,7 @@ fn kill_xp_tables() {
 }
 
 /// Minigames in co-op (`docs/MINIGAMES.md`):
-/// `sim::minigame::probes`, on courses of our own: a race's run per seat
+/// `sim_probes::minigame::probes`, on courses of our own: a race's run per seat
 /// with its own hooks, globals and finish (the module held for the others,
 /// 20 s at most), the turret's gunner per seat with its own aim and bolts,
 /// fighters scaled per gunner, a gunner's own compass through its lens, a
@@ -8816,11 +9008,11 @@ fn kill_xp_tables() {
 #[test]
 fn minigame_coop() {
     approved_tests::init_stage_plugins();
-    probed("minigame", &sim::minigame::probes::probes(), 16);
+    probed("minigame", &sim_probes::minigame::probes::probes(), 16);
 }
 
 /// A swoop's sideways motion and hits as both executables have them
-/// (`sim::minigame::swoop_probes`, docs/MINIGAMES.md): the drift after a
+/// (`sim_probes::minigame::swoop_probes`, docs/MINIGAMES.md): the drift after a
 /// second of full and half steering, the walls (K1 keeps the drift, TSL
 /// stops a fast one), a pad's reach counting the swoop's height, an accel
 /// pad met over its drawn width (QUIRKS.md Q-0766), a buoy met only by the
@@ -8834,10 +9026,14 @@ fn minigame_coop() {
 #[test]
 fn minigame_swoop() {
     approved_tests::init_stage_plugins();
-    probed("minigame swoop", &sim::minigame::swoop_probes::probes(), 10);
+    probed(
+        "minigame swoop",
+        &sim_probes::minigame::swoop_probes::probes(),
+        10,
+    );
 }
 
-/// The galaxy map and the game's end: `sim::galaxy::probes`, on the
+/// The galaxy map and the game's end: `sim_probes::galaxy::probes`, on the
 /// proving ground with two seats and scripts written here: the map a script
 /// shows reaches both with the planets made available and selectable, K1's
 /// Yavin Station among them as its live content check makes it (TSL none),
@@ -8851,10 +9047,10 @@ fn minigame_swoop() {
 #[test]
 fn galaxy_and_end() {
     approved_tests::init_stage_plugins();
-    probed("galaxy and end", &sim::galaxy::probes(), 9);
+    probed("galaxy and end", &sim_probes::galaxy::probes(), 9);
 }
 
-/// Pazaak (`docs/PAZAAK.md`): `sim::pazaak::probes`, on decks of our own:
+/// Pazaak (`docs/PAZAAK.md`): `sim_probes::pazaak::probes`, on decks of our own:
 /// the cards as `pazaakdecks.2da` and the card items write them, the wager
 /// and side deck checked, the rules on tables set by hand (a bust and its
 /// rescue, 20 and the ninth card standing, a tie replayed and broken, the
@@ -8869,11 +9065,11 @@ fn galaxy_and_end() {
 #[test]
 fn pazaak() {
     approved_tests::init_stage_plugins();
-    probed("pazaak", &sim::pazaak::probes::probes(), 21);
+    probed("pazaak", &sim_probes::pazaak::probes::probes(), 21);
 }
 
 /// Passive feats and feat prerequisites (`combat::passive`, `levels`):
-/// `sim::feats::probes`, on sheets and classes made here: two-weapon
+/// `sim_probes::feats::probes`, on sheets and classes made here: two-weapon
 /// fighting's penalties by tier and a balanced off hand, a double-bladed
 /// weapon, Dueling's to hit and defence, the proficiency penalty and
 /// Proficiency All, the equip gates, Conditioning's saves, Uncanny Dodge
@@ -8907,7 +9103,7 @@ fn pazaak() {
 #[test]
 fn feats() {
     approved_tests::init_stage_plugins();
-    probed("feats", &sim::feats::probes(), 20);
+    probed("feats", &sim_probes::feats::probes(), 20);
 }
 
 /// A host's save kept by a player (I31): `saves::copies::probes` (packed,
@@ -8976,14 +9172,14 @@ fn checkpoint_saves_without_test_aids() {
     probed("checkpoint saves", &saves::checkpoint_probes(), 3);
 }
 
-/// The flight recorder's file (`sim::flight::probes`): the pinned run kept
+/// The flight recorder's file (`sim_probes::flight::probes`): the pinned run kept
 /// by a recorder and the flight side by side replays alike, a file cut
 /// anywhere in its last chunk or bent there keeps the whole chunks, an
 /// empty one is refused, and a replay may skip the data check; no install.
 #[test]
 fn flight_recorder() {
     approved_tests::init_stage_plugins();
-    probed("flight", &sim::flight::probes(), 6);
+    probed("flight", &sim_probes::flight::probes(), 6);
 }
 
 /// A save copy in parts on the wire (I30 P17):
@@ -9701,24 +9897,24 @@ fn session_64p_battle() {
 /// sheet, full hit points, its career in the snapshot, its persona);
 /// scores starting at the class's recommended ones, as a mod's classes.2da
 /// may set them, are taken (added and approved 2026-11-13, issue 370);
-/// `sim::player_probes`, no install.
+/// `sim_probes::player_probes`, no install.
 #[test]
 fn player_creation() {
     approved_tests::init_stage_plugins();
-    probed("creation", &sim::player_probes::creation(), 13);
+    probed("creation", &sim_probes::player_probes::creation(), 13);
 }
 
 /// TSL's player's level as the scripts read it (`G_PC_LEVEL`, set by the
 /// XP the party gains) and `AddMultiClass` on a player (the class taken up
-/// unlevelled, the party given its next level's XP); `sim::player_probes`,
+/// unlevelled, the party given its next level's XP); `sim_probes::player_probes`,
 /// no install.
 #[test]
 fn player_levels_told() {
     approved_tests::init_stage_plugins();
-    probed("levels told", &sim::player_probes::levels_told(), 1);
+    probed("levels told", &sim_probes::player_probes::levels_told(), 1);
     probed(
         "multiclass outside the party",
-        &sim::player_probes::multiclass_outside_party(),
+        &sim_probes::player_probes::multiclass_outside_party(),
         2,
     );
 }
@@ -9726,28 +9922,32 @@ fn player_levels_told() {
 /// A class `AddMultiClass` gives is a script's second class at once, before
 /// its first level (both games' `GetClassByPosition`), and what a script
 /// delays after it shows the upgrade bench waits until the bench closes, as
-/// both games pause under it; `sim::player_probes`, no install (approved
+/// both games pause under it; `sim_probes::player_probes`, no install (approved
 /// 2026-11-12).
 #[test]
 fn multiclass_and_bench_scripts() {
     approved_tests::init_stage_plugins();
-    probed("class at once", &sim::player_probes::class_at_once(), 1);
-    probed("bench holds", &sim::player_probes::bench_holds(), 1);
+    probed(
+        "class at once",
+        &sim_probes::player_probes::class_at_once(),
+        1,
+    );
+    probed("bench holds", &sim_probes::player_probes::bench_holds(), 1);
 }
 
 /// The scripts read a player's persona of its own character (`GetGender`,
 /// `GetName`, `GetAppearanceType` of `GetFirstPC()`): a woman's and a man's,
 /// and a player with none (male, no name); a snapshot and a world made from
-/// it keep the persona. `sim::player_probes`, no install.
+/// it keep the persona. `sim_probes::player_probes`, no install.
 #[test]
 fn player_persona_scripts() {
     approved_tests::init_stage_plugins();
-    probed("persona", &sim::player_probes::persona_scripts(), 4);
+    probed("persona", &sim_probes::player_probes::persona_scripts(), 4);
 }
 
 /// A player's body is dressed by the body armour it wears
 /// (`sim::persona::dressed`): its underclothes, a robe put on, taken off
-/// (`sim::player_probes`). With a K1 install (else that part is skipped),
+/// (`sim_probes::player_probes`). With a K1 install (else that part is skipped),
 /// `appearance.2da` dresses K1's player bodies so: a man's scout build
 /// (row 137) `pmbam` in `pmbama01` bare and `pmbbm` in `pmbbm01` in the
 /// Endar Spire's clothes (`g_a_clothes01`), a woman's (row 92) `pfbam`
@@ -9755,7 +9955,7 @@ fn player_persona_scripts() {
 #[test]
 fn body_dressed_by_armour() {
     approved_tests::init_stage_plugins();
-    probed("dressing", &sim::player_probes::dressing(), 4);
+    probed("dressing", &sim_probes::player_probes::dressing(), 4);
     let discovery = discovery();
     if discovery.get(vfs::Game::Kotor1).is_none() {
         println!("K1's bodies skipped: no KOTOR install (set KJK_KOTOR1 in .env)");
@@ -10898,7 +11098,7 @@ fn dir_index_follows_links() {
 #[test]
 fn stance_sets_sim() {
     approved_tests::init_stage_plugins();
-    let failed: Vec<String> = sim::trace::stance_probes::probes()
+    let failed: Vec<String> = sim_probes::trace::stance_probes::probes()
         .into_iter()
         .chain(combat_action::sabers::probes::stance_probes())
         .filter_map(|(name, found)| found.err().map(|why| format!("{name}: {why}")))
@@ -11428,10 +11628,9 @@ const PREPASS_READS: [&str; 6] = [
     "ViewPrepassTextures",
 ];
 
-/// Proposed 2026-11-18, awaiting approval.
-#[test]
-fn prepass_readers_declared() {
-    approved_tests::init_stage_plugins();
+/// The `src` folders of the game's rendering crates (`game` and `game_*`),
+/// and every Rust and WESL file in them.
+fn game_sources() -> (Vec<std::path::PathBuf>, Vec<std::path::PathBuf>) {
     fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).expect("the game's sources") {
             let path = entry.expect("an entry").path();
@@ -11462,6 +11661,15 @@ fn prepass_readers_declared() {
     for root in &roots {
         walk(root, &mut files);
     }
+    assert!(files.len() > 100, "the game's sources found at {roots:?}");
+    (roots, files)
+}
+
+/// Proposed 2026-11-18, awaiting approval.
+#[test]
+fn prepass_readers_declared() {
+    approved_tests::init_stage_plugins();
+    let (roots, files) = game_sources();
     let mut readers: Vec<String> = files
         .iter()
         .filter(|path| {
@@ -11484,12 +11692,39 @@ fn prepass_readers_declared() {
         .map(|(file, _)| file.to_string())
         .collect();
     listed.sort();
-    assert!(files.len() > 100, "the game's sources found at {roots:?}");
     assert_eq!(
         readers, listed,
         "the files reading a prepass's texture, against PREPASS_READERS"
     );
     println!("{} prepass readers, each declared", readers.len());
+}
+
+/// Proposed 2026-12-29, approved 2026-12-29. No pass of the game attaches a
+/// depth texture read only. wgpu 30 stores such a depth on Vulkan, which is a
+/// write, and its next barrier waits only for reads.
+#[test]
+fn depth_attachments_are_not_read_only() {
+    approved_tests::init_stage_plugins();
+    let (_, files) = game_sources();
+    let mut found = 0;
+    for path in &files {
+        let text = std::fs::read_to_string(path).expect("a source file");
+        for (at, line) in text.lines().enumerate() {
+            let code = line.split("//").next().unwrap_or("");
+            let Some((_, ops)) = code.split_once("depth_ops:") else {
+                continue;
+            };
+            found += 1;
+            assert!(
+                ops.trim_start().starts_with("Some("),
+                "{}:{} attaches its depth read only",
+                path.display(),
+                at + 1
+            );
+        }
+    }
+    assert!(found > 3, "the game's depth attachments, found {found}");
+    println!("{found} depth attachments, none read only");
 }
 
 /// GH #823: TSL's `dialogfont10x10` (used by `mipc28x6_p`'s `LBL_NAME`
@@ -11805,6 +12040,7 @@ fn synthetic_layered_resolver(
         install_modules: Arc::default(),
         power_shapes: Arc::default(),
         saber_styles: Arc::default(),
+        mod_names: Arc::default(),
         provider: None,
         mounted_providers: Vec::new(),
     }
@@ -12865,7 +13101,7 @@ fn airborne_shotgun_spread_stays_fixed() {
     approved_tests::init_stage_plugins();
     probed(
         "airborne shotgun spread",
-        &sim::bloom_shot_probes::airborne_shotgun_spread_probes(),
+        &sim_probes::bloom_shot_probes::airborne_shotgun_spread_probes(),
         1,
     );
 }
@@ -12875,7 +13111,7 @@ fn back_attack_hostile_only() {
     approved_tests::init_stage_plugins();
     probed(
         "back attack hostile only",
-        &sim::talk_end_probes::back_attack_hostile_only_probes(),
+        &sim_probes::talk_end_probes::back_attack_hostile_only_probes(),
         1,
     );
 }
@@ -12885,7 +13121,7 @@ fn blackout_gap_holds_attacks() {
     approved_tests::init_stage_plugins();
     probed(
         "blackout gap holds attacks",
-        &sim::talk_end_probes::blackout_holds_attack_probes(),
+        &sim_probes::talk_end_probes::blackout_holds_attack_probes(),
         1,
     );
 }
@@ -12895,7 +13131,7 @@ fn key_required_unlock_action() {
     approved_tests::init_stage_plugins();
     probed(
         "key required unlock action",
-        &sim::uses::key_required_unlock_action_probes(),
+        &sim_probes::uses::key_required_unlock_action_probes(),
         1,
     );
 }
@@ -12905,7 +13141,7 @@ fn door_opening_blocks_until_clear() {
     approved_tests::init_stage_plugins();
     probed(
         "door opening blocks until clear",
-        &sim::uses::door_opening_blocks_probes(),
+        &sim_probes::uses::door_opening_blocks_probes(),
         1,
     );
 }
@@ -12915,7 +13151,7 @@ fn seen_templates_persist_after_loss() {
     approved_tests::init_stage_plugins();
     probed(
         "seen templates persist after loss",
-        &sim::inventory::probes::seen_templates_probes(),
+        &sim_probes::inventory::probes::seen_templates_probes(),
         1,
     );
 }
@@ -12925,7 +13161,7 @@ fn single_player_pick_records_reply() {
     approved_tests::init_stage_plugins();
     probed(
         "single player pick records reply",
-        &sim::talk_end_probes::single_player_pick_records_reply_probes(),
+        &sim_probes::talk_end_probes::single_player_pick_records_reply_probes(),
         1,
     );
 }
@@ -12935,7 +13171,7 @@ fn picked_reply_survives_recording() {
     approved_tests::init_stage_plugins();
     probed(
         "picked reply survives recording",
-        &sim::talk_end_probes::picked_reply_survives_recording_probes(),
+        &sim_probes::talk_end_probes::picked_reply_survives_recording_probes(),
         2,
     );
 }
@@ -12945,7 +13181,7 @@ fn current_planet_travel_refused() {
     approved_tests::init_stage_plugins();
     probed(
         "current planet travel refused",
-        &sim::galaxy::current_planet_travel_refused_probes(),
+        &sim_probes::galaxy::current_planet_travel_refused_probes(),
         1,
     );
 }
@@ -12955,7 +13191,7 @@ fn scripted_attack_damaged_during_held() {
     approved_tests::init_stage_plugins();
     probed(
         "scripted attack damaged during held",
-        &sim::held_probes::scripted_attack_damaged_during_held_probes(),
+        &sim_probes::held_probes::scripted_attack_damaged_during_held_probes(),
         1,
     );
 }
@@ -12965,7 +13201,7 @@ fn companion_door_walk_during_held() {
     approved_tests::init_stage_plugins();
     probed(
         "companion door walk during held",
-        &sim::uses::companion_door_walk_during_held_probes(),
+        &sim_probes::uses::companion_door_walk_during_held_probes(),
         1,
     );
 }
@@ -12975,7 +13211,7 @@ fn zero_reply_dlg_barks_without_entering_conversation() {
     approved_tests::init_stage_plugins();
     probed(
         "zero reply dlg barks without entering conversation",
-        &sim::talk_end_probes::zero_reply_dlg_barks_without_entering_conversation_probes(),
+        &sim_probes::talk_end_probes::zero_reply_dlg_barks_without_entering_conversation_probes(),
         1,
     );
 }
@@ -12985,7 +13221,7 @@ fn departing_object_dropped_from_stash() {
     approved_tests::init_stage_plugins();
     probed(
         "departing object dropped from stash",
-        &sim::destroys::departing_object_dropped_from_stash_probes(),
+        &sim_probes::destroys::departing_object_dropped_from_stash_probes(),
         1,
     );
 }
@@ -13202,7 +13438,7 @@ fn dual_wield_baton_hits() {
     approved_tests::init_stage_plugins();
     probed(
         "dual wield baton hits",
-        &sim::strikes::dual_wield_baton_probes(),
+        &sim_probes::strikes::dual_wield_baton_probes(),
         2,
     );
 }
@@ -13552,7 +13788,7 @@ fn static_door_leads_out_only_when_open() {
     approved_tests::init_stage_plugins();
     probed(
         "static door leads out only when open",
-        &sim::talk_end_probes::static_door_leads_out_only_when_open_probes(),
+        &sim_probes::talk_end_probes::static_door_leads_out_only_when_open_probes(),
         2,
     );
 }
@@ -13569,7 +13805,7 @@ fn computer_terminal_unvoiced_replies_immediate() {
     approved_tests::init_stage_plugins();
     probed(
         "computer terminal unvoiced replies immediate",
-        &sim::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
+        &sim_probes::talk_end_probes::computer_terminal_unvoiced_replies_immediate_probes(),
         1,
     );
 }
@@ -14733,7 +14969,7 @@ fn saber_combat_overhaul() {
     //      body auto-parry, deterministic JA blade-on-blade clash at 95% hit chance).
     probed(
         "saber combat overhaul",
-        &sim::trace::duel_probes::overhaul_probes(),
+        &sim_probes::trace::duel_probes::overhaul_probes(),
         3,
     );
 }
@@ -14884,6 +15120,7 @@ fn motion_vector_prepasses_use_unjittered_previous_clip_from_world() {
         "game_render/src",
         "game_grass/src",
         "game_effects/src",
+        "game_space/src",
     ] {
         for entry in std::fs::read_dir(crates.join(dir))
             .expect("a crate's shader folder")

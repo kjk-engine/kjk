@@ -92,7 +92,7 @@ pub fn strikes(
         let fighter = &mut fighting.0;
         let sheet = sheet_of(sheet, object);
         let in_hand = damage::held(&sheet, fighter);
-        let grabbing = fighter.grapple.is_some() || motion::is_grapple(player.0.torso.anim);
+        let grabbing = fighter.is_held() || motion::is_grapple(player.0.torso.anim);
         if !fighter.alive()
             || grabbing
             || !matches!(in_hand.delivery, Delivery::Unarmed | Delivery::Baton)
@@ -168,7 +168,11 @@ pub fn strikes(
                 Some(_) => target.filter(|body| beast_in_arc_with_rules(ps, body.round.0, book)),
                 None => {
                     let party = in_party(avatar, fighter) || lent == Some(id.0);
-                    let apart = level.friendly_fire == FriendlyFire::Off && party;
+                    // Two of the party spare each other unless a boarding or a mod parts them.
+                    let spares = |body: &Standing| {
+                        let is_foe = || reputation.0.parts(id.0.0, body.id.0);
+                        level.friendly_fire == FriendlyFire::Off && party && body.party && !is_foe()
+                    };
                     let near: Vec<Standing> = match party {
                         true => (bodies.iter().copied())
                             .chain(bashable.iter().map(|body| nearest(body, ps.origin)))
@@ -180,7 +184,7 @@ pub fn strikes(
                         &near,
                         id.0,
                         target.map(|body| body.id),
-                        |body| within(body) && !(apart && body.party),
+                        |body| within(body) && !spares(body),
                         book,
                     )
                 }

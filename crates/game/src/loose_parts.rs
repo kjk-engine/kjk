@@ -382,6 +382,8 @@ pub(crate) struct Worn {
     pub(crate) floor: Option<f32>,
     /// Whether the body is a player's own character.
     pub(crate) player: bool,
+    /// Whether the character sits in a vehicle, or gets in or out.
+    pub(crate) rides: bool,
     /// The character the body draws, whose stair steps the solvers carry
     /// it through (`Wearing::step`).
     pub(crate) id: sim::SimId,
@@ -398,6 +400,7 @@ struct State {
     tier: Tier,
     /// The game time the body was last posed at (ms).
     posed: Option<f64>,
+    seat: SeatChange,
     /// Whether the solvers stepped it this frame.
     stepped: bool,
     /// Whether the solvers stepped it this frame without going back to
@@ -470,6 +473,34 @@ impl Turned {
     }
 }
 
+/// How long the points of a robe stay on their target pose after its wearer has got into a seat or
+/// out of it (ms of game time). The snapshots tell this up to a few frames before the body is drawn
+/// in its new place.
+const SEAT_JUMP_MS: f64 = 200.0;
+
+/// Whether the wearer of a robe sits in a vehicle, and since when.
+#[derive(Default)]
+struct SeatChange {
+    rides: bool,
+    /// The game time of the last change (ms).
+    at: Option<f64>,
+}
+
+impl SeatChange {
+    /// Whether the body jumps at `ms`, because its character, who now `rides` or does not, has just
+    /// changed places. Getting on a speeder bike moves the body 4 m from one frame to the next. A
+    /// robe that followed this as a movement was torn up around the body like a balloon, and it
+    /// stayed there until the vehicle moved. It starts from its pose in the seat instead.
+    fn jumps(&mut self, rides: bool, ms: f64) -> bool {
+        if rides != self.rides {
+            self.rides = rides;
+            self.at = Some(ms);
+        }
+        // The game time goes back when a game is loaded.
+        self.at.is_some_and(|at| (ms - at).abs() < SEAT_JUMP_MS)
+    }
+}
+
 impl State {
     fn new(wearer: &Wearer) -> State {
         State {
@@ -479,6 +510,7 @@ impl State {
             weight: 0.0,
             tier: Tier::Animated,
             posed: None,
+            seat: SeatChange::default(),
             stepped: false,
             moved: false,
             puffs: Vec::new(),
@@ -515,7 +547,7 @@ impl State {
 
     /// A step to the game time of `worn` in frame `frame`. The points go
     /// back to their target pose after a frame the body was not solved in,
-    /// and on a cut.
+    /// on a cut, and while the character gets into a seat or out of it.
     fn step(
         &mut self,
         worn: &Worn,
@@ -529,8 +561,9 @@ impl State {
         let Ok(placed) = transforms.get(worn.root) else {
             return;
         };
+        let jumps = self.seat.jumps(worn.rides, worn.ms);
         let was = (self.last)
-            .filter(|&(last, _)| last + 1 == frame && !cut)
+            .filter(|&(last, _)| last + 1 == frame && !cut && !jumps)
             .map(|(_, ms)| ms);
         let seconds = was.map(|ms| ((worn.ms - ms) / 1000.0) as f32);
         let risen = was.map_or(0.0, |ms| {

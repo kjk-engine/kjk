@@ -26,14 +26,11 @@ use crate::math::DetFloat as _;
 pub mod actions;
 pub mod calls;
 pub mod dialogue;
-#[cfg(feature = "probes")]
-pub mod dialogue_probes;
 pub mod effects;
-mod engine;
+pub mod engine;
+pub mod factions;
 pub use engine::legacy_local_owner_hash;
-mod force;
-#[cfg(feature = "probes")]
-pub(crate) use force::random_destination;
+pub mod force;
 pub mod hooks;
 pub mod influence;
 pub mod items;
@@ -46,45 +43,37 @@ mod maths;
 /// The string and maths routines' workings, for their probes
 /// (`world::routine_probes`).
 #[cfg(feature = "probes")]
-pub(crate) mod mod_routines {
-    pub(crate) use super::engine::{distance, inserted, leading_float};
+pub mod mod_routines {
+    pub use super::engine::{distance, inserted, leading_float};
 
     /// What maths routine `name` gives for `x` (and `y`); `None`: no such.
-    pub(crate) fn maths(name: &str, x: f32, y: f32) -> Option<f32> {
+    pub fn maths(name: &str, x: f32, y: f32) -> Option<f32> {
         super::maths::Maths::named(name).map(|maths| maths.of(x, y))
     }
 }
-#[cfg(feature = "probes")]
-pub mod flee_probes;
-mod minigame;
-#[cfg(feature = "probes")]
-pub(crate) use minigame::answered_drift;
-mod pazaak;
+pub mod minigame;
+pub mod mods;
+pub mod pazaak;
+pub mod quotes;
 pub(crate) use minigame::commit as commit_race;
-#[cfg(feature = "probes")]
-pub(crate) use pazaak::deal as deal_pazaak;
 pub(crate) use pazaak::{WatchRule, Watcher};
 pub mod party;
 pub mod party_choice;
 pub mod presentation;
 mod rare;
 mod rows;
-mod shapes;
-#[cfg(feature = "probes")]
-pub use shapes::probes as shape_probes;
-mod state;
+pub mod shapes;
+mod sites;
+pub mod state;
 mod stores;
 mod trace_log;
 mod traps;
 pub mod unbound;
+pub mod vehicles;
 pub mod workbench;
 pub mod xp;
 
 pub use actions::DOOR_REACH;
-#[cfg(feature = "probes")]
-pub(crate) use engine::MOVE_TO_LOCATION_RANGE;
-#[cfg(feature = "probes")]
-pub(crate) use engine::chooser_casts;
 pub(crate) use engine::immune_effect;
 pub use engine::{CONVERSATION_RANGE, bound};
 pub use engine::{last, local, local_owner};
@@ -99,6 +88,7 @@ use fmt_odyssey::ncs::Ncs;
 use fmt_odyssey::tlk::Tlk;
 use script_ncs::catalog::Catalog;
 use script_ncs::vm::{self, Deferred, ObjectId, Program, Routines};
+use sim_core::SimId;
 
 pub use state::{
     CampaignScriptState, CellScriptState, Delayed, DoorMine, Galaxy, Hints, Left, Pending,
@@ -293,7 +283,17 @@ fn foe_sees(view: &View, state: &State, party: &[ObjectId]) -> bool {
                     party.contains(&seen)
                         && faction(seen)
                             .zip(faction(observer))
-                            .is_some_and(|(member, foe)| repute.hostile(member, foe))
+                            .is_some_and(|(member, foe)| {
+                                let side = |id: ObjectId, faction, party| crate::module::Side {
+                                    id: id.0,
+                                    faction,
+                                    party,
+                                };
+                                let is_enemy = repute.hostile(member, foe);
+                                let (own, other) =
+                                    (side(seen, member, true), side(observer, foe, false));
+                                repute.are_enemies(own, other, is_enemy)
+                            })
                 })
     })
 }
@@ -363,7 +363,7 @@ pub(super) fn nearest_first(mut found: Vec<(f32, ObjectId)>) -> impl Iterator<It
 
 /// A whole HP or FP in the fighters' points (`combat::Fighter` keeps
 /// hundredths, C3).
-pub(crate) const HUNDREDTHS: i32 = 100;
+pub const HUNDREDTHS: i32 = 100;
 
 /// Twice a weapon's average damage, to stay in whole numbers: its dice,
 /// its bonus dice and its flat bonus.
@@ -780,6 +780,9 @@ pub struct Library {
     dialog_animations: Vec<Option<u16>>,
     /// TSL's `animations.2da` rows as animations (`with_animation_rows`).
     animation_rows: Vec<u16>,
+    /// The animations of `animations.2da` by their names in lower case letters, numbered as
+    /// `animation_rows` are (`with_animation_names`).
+    animation_names: BTreeMap<String, u16>,
     /// Each `appearance.2da` row's `head_arc_h` (degrees): a player's body
     /// reads its head arc here by its persona's appearance (a creature's
     /// rides its template, `module::Body`).
@@ -866,6 +869,8 @@ pub struct Library {
     shapes: crate::combat::force::Shapes,
     /// The lightsaber styles that mods declare (`with_styles`).
     styles: crate::combat::saber::styles::ModStyles,
+    /// Whether one of its scripts calls a routine of `kjk_vehicles`.
+    knows_vehicles: bool,
 }
 
 /// A script library's digest, and the digests of parts of it. A co-op
@@ -899,6 +904,15 @@ pub struct LibraryDigests {
 fn talk_line(talk: &Tlk, strref: u32) -> Option<&[u8]> {
     talk.text(strref)
         .filter(|text| !text.trim_ascii().is_empty())
+}
+
+/// Whether a script calls a routine of `kjk_vehicles`.
+fn calls_vehicles(script: &Ncs) -> bool {
+    use fmt_odyssey::ncs::Op;
+    (script.code.iter()).any(|instruction| match instruction.op {
+        Op::Action { routine, .. } => script_ncs::kjk::place(routine).is_some(),
+        _ => false,
+    })
 }
 
 impl Library {
@@ -954,6 +968,14 @@ impl Library {
         }
         for routine in &catalog.routines {
             hasher.update(routine.to_string().as_bytes());
+        }
+        // Only scripts that use kjk's own routines name them, so a library
+        // of the games' scripts alone keeps its digest.
+        let knows_vehicles = scripts.values().any(calls_vehicles);
+        if knows_vehicles {
+            for routine in &script_ncs::kjk::catalog().routines {
+                hasher.update(routine.to_string().as_bytes());
+            }
         }
         let mut digests = BTreeMap::new();
         for (name, ncs) in &scripts {
@@ -1012,6 +1034,7 @@ impl Library {
             rounds: crate::combat::rounds::Table::default(),
             dialog_animations: Vec::new(),
             animation_rows: Vec::new(),
+            animation_names: BTreeMap::new(),
             head_arcs: Vec::new(),
             move_rates: MoveRates::default(),
             drive_walks: Vec::new(),
@@ -1044,7 +1067,13 @@ impl Library {
             feat_labels: Vec::new(),
             shapes: crate::combat::force::Shapes::new(),
             styles: crate::combat::saber::styles::ModStyles::new(),
+            knows_vehicles,
         }
+    }
+
+    /// Whether one of its scripts calls a routine of `kjk_vehicles`.
+    pub fn knows_vehicles(&self) -> bool {
+        self.knows_vehicles
     }
 
     /// The power shapes that mods give their own `spells.2da` rows, in the
@@ -1378,6 +1407,21 @@ impl Library {
         self.animation_rows = rows;
         self.digest = *hasher.finalize().as_bytes();
         self
+    }
+
+    /// The animations of `animations.2da` by their names, for the moves of mods
+    /// (`world::mod_interact`). The simulation of the game does not read them, so they are not in
+    /// the digest.
+    pub fn with_animation_names(mut self, names: BTreeMap<String, u16>) -> Library {
+        self.animation_names = names;
+        self
+    }
+
+    /// The animation of the game with this name.
+    pub fn animation_named(&self, name: &str) -> Option<u16> {
+        self.animation_names
+            .get(&name.to_ascii_lowercase())
+            .copied()
     }
 
     /// When the bolts of attack `animation` (an `animations.2da` row) leave
@@ -2576,6 +2620,8 @@ pub struct Character {
     pub downed: bool,
     /// Stunned, held or confused (`GetIsDebilitated`).
     pub debilitated: bool,
+    /// Playing a loop that a body lies down in (`combat::gesture::lying`).
+    pub lying: bool,
     /// In a grapple finisher, holding or held (`world::grapples`). Its
     /// weapons stay in its hands until the finisher lets it go.
     pub grappled: bool,
@@ -2666,6 +2712,11 @@ pub struct View<'a> {
     /// Players (by id) travelling from the galaxy map this step, with the
     /// planet picked (`Action::Travel`).
     pub travels: &'a [(ObjectId, u8)],
+    /// Players (by id) travelling from the galaxy map this step to a site of
+    /// the star systems (`Action::TravelTo`).
+    pub trips: &'a [(ObjectId, sim_core::InternId)],
+    /// The star systems of the game and its mods (`Level::with_universe`).
+    pub universe: &'a space_api::UniverseCatalog,
     /// The moves at the pazaak tables this step (`Action::Pazaak`), each
     /// with the body whose match it is.
     pub pazaak: &'a [(ObjectId, crate::pazaak::Move)],
@@ -2700,6 +2751,10 @@ pub struct View<'a> {
     /// Whether a body standing at the first place (soles, metres) walks
     /// straight to the second (`walk::straight`; TSL's `TestDirectLine`).
     pub walks: &'a dyn Fn([f32; 3], [f32; 3]) -> bool,
+    /// What a mod answers to a condition of a conversation (its script's name). The second
+    /// argument is the owner of the conversation and the character who talks with it. `None` when
+    /// no mod answers it, so that the game's script does.
+    pub asks: &'a dyn Fn(&str, [ObjectId; 2]) -> Option<bool>,
     /// The minigame in play and its rules, in a minigame's module.
     pub minigame: Option<(&'a crate::minigame::Course, &'a crate::minigame::Rules)>,
     /// Whether a conversation holds the world this step (S1,
@@ -2721,6 +2776,8 @@ pub struct View<'a> {
     pub cell_id: crate::CellId,
     /// Frozen Step 1 universe entity/party read view (`None` in `SingleCell` fast path).
     pub party_view: Option<&'a sim_world::UniversePartyView>,
+    /// The vehicles of this cell. [`vehicles::NoVehicles`] is for a cell without any.
+    pub vehicles: &'a dyn vehicles::Vehicles,
 }
 
 /// Area-of-effect origin carried by a [`Cast`] so `GetSpellSaveDC` asks the
@@ -2918,9 +2975,21 @@ impl View<'_> {
     /// Where `target` is: metres and facing.
     fn place(&self, target: Target) -> Option<([f32; 3], f32)> {
         match target {
-            Target::Object(id) => self.thing(id).map(|thing| (thing.position, thing.yaw)),
+            Target::Object(id) => (self.thing(id).map(|thing| (thing.position, thing.yaw)))
+                .or_else(|| self.vehicle_place(id)),
             Target::Point(at, yaw) => Some((at, yaw)),
         }
+    }
+
+    /// Where vehicle `id` of this cell is (metres), and where its nose
+    /// points (degrees).
+    fn vehicle_place(&self, id: ObjectId) -> Option<([f32; 3], f32)> {
+        (id != ObjectId::INVALID).then(|| self.vehicles.place(SimId(id.0)))?
+    }
+
+    /// Whether `id` is a vehicle that the scripts of this cell can read.
+    fn is_vehicle(&self, id: ObjectId) -> bool {
+        id != ObjectId::INVALID && self.vehicles.craft(SimId(id.0)).is_some()
     }
 
     /// Whether a player's body `who` stands close enough to strike the door
@@ -2947,6 +3016,10 @@ pub struct Out {
     pub changes: Vec<Change>,
     /// What scripts tell players: one character's, or (none) every one.
     pub notices: Vec<(Option<ObjectId>, crate::notice::Notice)>,
+    /// What the engine tells the mods (`events::announce`).
+    pub told: Vec<crate::events::Told>,
+    /// The screens of mods that scripts open or close (`OpenModScreen`).
+    pub screens: Vec<sim_core::screens::ScreenRequest>,
     /// By object id (units).
     pub goals: BTreeMap<u32, Goal>,
     /// Whom objects fight for their scripts, by object id.
@@ -3121,7 +3194,7 @@ pub struct Made {
     pub yaw: f32,
     /// A companion the party table kept (`make_npc`): made as it was.
     pub kept: Option<party::Kept>,
-    pub(crate) reach: crate::install::Reach,
+    pub reach: crate::install::Reach,
 }
 
 /// What the latest of `changes` that `pick` answers for gives.
@@ -3134,7 +3207,7 @@ pub(crate) fn last_change<T>(
 
 /// The sheet creature `made` stands up with: one a script set on it in the
 /// step, else the one the party table kept for it, else its template's.
-pub(crate) fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Sheet {
+pub fn made_sheet(made: &Made, changes: &[Change]) -> crate::combat::Sheet {
     let set = last_change(changes, |change| match *change {
         Change::Sheet { who, sheet } if who == made.id => Some(sheet),
         _ => None,
@@ -3196,6 +3269,10 @@ pub enum Change {
         who: ObjectId,
         to: [f32; 3],
         yaw: f32,
+        /// Whether a script asked for it (`JumpToObject`, `JumpToLocation`).
+        /// Both games put such a jump at the front of the queue, so clearing
+        /// the queue later in the step calls it off (`Engine::clear_all`).
+        queued: bool,
     },
     /// Show or hide `who` (`EnableRendering`).
     Render { who: ObjectId, enabled: bool },
@@ -3215,6 +3292,14 @@ pub enum Change {
     Trap { object: ObjectId, bits: u8 },
     /// Turn `who` to `yaw` (degrees).
     Face { who: ObjectId, yaw: f32 },
+    /// Put a vehicle next to the player who asked for it.
+    CallVehicle(crate::world::craft_spawn::Called),
+    /// Give the vehicle that a player's character sits in other parts.
+    Refit(crate::world::craft_spawn::Refitted),
+    /// Create, change or command a vehicle (`script::vehicles`). It waits
+    /// for the requests of the mods, which are carried out at the end of the
+    /// step.
+    Craft(sim_core::craft::CraftRequest),
     /// Stop `who` where it stands: what was left of its run is gone, so it
     /// does not slide on (a mine being set, `world::traps`).
     Halt { who: ObjectId },
@@ -3612,6 +3697,24 @@ impl Report {
         program
     }
 
+    /// Keeps only the newest `most` entries of each list.
+    pub(crate) fn keep_newest(&mut self, most: usize) {
+        fn cut<T>(list: &mut Vec<T>, most: usize) {
+            list.drain(..list.len().saturating_sub(most));
+        }
+        for list in [&mut self.faults, &mut self.runaways, &mut self.aborted] {
+            cut(list, most);
+        }
+        cut(&mut self.talk, most);
+        #[cfg(feature = "probes")]
+        {
+            cut(&mut self.jumps, most);
+            cut(&mut self.moves, most);
+            cut(&mut self.directed, most);
+            cut(&mut self.took, most);
+        }
+    }
+
     /// Adds a line of text to the trace.
     pub(crate) fn line(&mut self, text: String) {
         self.trace.text(&text);
@@ -3722,6 +3825,30 @@ struct Step<'a> {
     left_watching: Vec<u8>,
 }
 
+impl<'a> Step<'a> {
+    fn new(
+        (library, view, book): (&'a Library, &'a View<'a>, &'a rules::RuleBook),
+        state: &'a mut State,
+        rng: &'a mut SimRng,
+        report: &'a mut Report,
+        out: &'a mut Out,
+    ) -> Self {
+        Self {
+            library,
+            view,
+            state,
+            rng,
+            report,
+            out,
+            book,
+            iterators: Iterators::new(),
+            runs: 0,
+            first_scripts_wait: false,
+            left_watching: Vec::new(),
+        }
+    }
+}
+
 impl Step<'_> {
     /// `who` was an object and is gone (destroyed): what it had waiting,
     /// its delayed commands and the events sent it, goes with it, as in
@@ -3742,7 +3869,8 @@ impl Step<'_> {
                 || self.out.deleted.contains(&who)
                 || self.view.thing(who).is_none()
                     && !self.state.items.contains_key(&who.0)
-                    && !self.out.made.iter().any(|made| made.id == who))
+                    && !self.out.made.iter().any(|made| made.id == who)
+                    && !self.view.is_vehicle(who))
     }
 
     /// Whether any non-AI story work is still queued to run (delayed commands,
@@ -3914,13 +4042,42 @@ impl Step<'_> {
             .filter(|(_, held)| held.slot.is_none())
             .map(|(item, _)| item)
             .collect();
+        let pack = self.state.leaves_items_to(who.0);
         for item in carried {
-            self.state
-                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+            self.state.carry(self.out, ObjectId(item), pack);
         }
         if self.view.thing(who).is_some() {
             self.out.deleted.push(who);
             self.out.changes.push(Change::destroy(who));
+        }
+    }
+
+    /// Makes the creatures of a mod's encounter, each at a random place around `near`, and
+    /// notes whose they are.
+    fn encounter(&mut self, near: ObjectId, asked: &calls::Encounter) {
+        let Some(from) = self.view.thing(near).map(|thing| thing.position) else {
+            return;
+        };
+        for (template, count) in &asked.creatures {
+            for _ in 0..*count {
+                let at = force::random_destination_with_rules(
+                    from,
+                    asked.range_m as i32,
+                    &mut |below| self.rng.below(below),
+                    (self.view.floor, self.view.walks),
+                    self.book,
+                );
+                // They look at the character that they appear around.
+                let yaw = collision::trig::atan2_deg(from[1] - at[1], from[0] - at[0]);
+                let made = make(self.library, self.state, self.out, template, at, yaw);
+                match made {
+                    Some(made) => {
+                        let of = asked.mod_id.clone();
+                        self.state.mods.made.insert(made.0, of);
+                    }
+                    None => (self.report).line(format!("{}: {template} not made", asked.mod_id)),
+                }
+            }
         }
     }
 
@@ -3949,6 +4106,12 @@ impl Step<'_> {
             self.runs += 1;
             *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
             self.dismiss_member(npc);
+            return None;
+        }
+        if let Some(asked) = calls::encountered(script) {
+            self.runs += 1;
+            *self.report.runs.entry(script.to_string()).or_insert(0) += 1;
+            self.encounter(caller, &asked);
             return None;
         }
         // Calls a tool queued in a save (`calls::QUEUED`): their program
@@ -4014,6 +4177,21 @@ impl Step<'_> {
             self.report.line(line);
         }
         resumes
+    }
+
+    /// Runs the due code that was deferred before `event` was signalled
+    /// (`Pending::after`). The code of an object that is gone stays for the
+    /// step's own pass over the deferred code, which decides whether it still
+    /// runs.
+    fn run_deferred_before(&mut self, event: &Pending) {
+        while self.runs < RUNS_PER_STEP {
+            let waits = |due: &Delayed| due.order < event.after && !self.gone(due.caller);
+            let Some(at) = self.state.due_at(self.view.now_ms, waits) else {
+                return;
+            };
+            let due = self.state.delayed.remove(at);
+            self.run_delayed(&due);
+        }
     }
 
     /// Runs deferred code `due` for its caller, with what its deferral
@@ -4231,7 +4409,12 @@ impl Step<'_> {
                         Some((at, yaw))
                             if force_ms.is_some_and(|ms| now >= started + u64::from(ms)) =>
                         {
-                            self.out.changes.push(Change::Jump { who, to: at, yaw });
+                            self.out.changes.push(Change::Jump {
+                                who,
+                                to: at,
+                                yaw,
+                                queued: false,
+                            });
                             let ended = if thing.character.as_ref().is_some_and(|c| c.walking) {
                                 Ended::TimedOutWalking
                             } else {
@@ -4330,9 +4513,26 @@ impl Step<'_> {
                             false
                         }
                     },
+                    &Action::EnterSeat { vehicle, seat, run } => {
+                        if starting {
+                            self.out.changes.push(Change::Walk { who, anew: true });
+                        }
+                        self.enters(thing, legs_free, started, (vehicle, seat, run))
+                    }
+                    Action::LeaveSeat => {
+                        let who = SimId(who.0);
+                        let request = sim_core::craft::CraftRequest::Unseat { who };
+                        self.out.changes.push(Change::Craft(request));
+                        true
+                    }
                     Action::Jump { to } => {
                         if let Some((at, yaw)) = self.view.place(*to) {
-                            self.out.changes.push(Change::Jump { who, to: at, yaw });
+                            self.out.changes.push(Change::Jump {
+                                who,
+                                to: at,
+                                yaw,
+                                queued: false,
+                            });
                         }
                         true
                     }
@@ -4680,7 +4880,7 @@ impl Step<'_> {
     ) -> bool {
         let who = thing.id;
         let module = self.view.module.name.clone();
-        let holder = items::holder(self.view, &self.state.party, who);
+        let holder = items::holder(self.view, self.state, who);
         let held = self.state.items.get(&item.0).map(|held| held.holder);
         if pick {
             let Some(lying) = self.state.lying(&module, item) else {
@@ -5100,6 +5300,67 @@ impl Step<'_> {
         }
     }
 
+    /// `ActionEnterSeat`: `thing` walks to the seat of a vehicle and sits
+    /// down. It is done at once for a player whose legs are its seat's, and
+    /// when nobody can get in there or no way leads there.
+    fn enters(
+        &mut self,
+        thing: &Thing,
+        legs_free: bool,
+        started: u64,
+        (vehicle, seat, run): (ObjectId, sim_core::InternId, bool),
+    ) -> bool {
+        let (who, craft) = (SimId(thing.id.0), SimId(vehicle.0));
+        let (now, moves) = (self.view.now_ms, &self.book.scripts.moves);
+        let view = self.view;
+        let gives_up = match view.vehicles.way_in(craft, seat, thing.position) {
+            Some(way) if way.is_near && !self.lets_in(way.check, craft, who) => {
+                "the check of the seat does not let it in"
+            }
+            Some(way) if way.is_near => {
+                let request = sim_core::craft::CraftRequest::Seat { craft, who, seat };
+                self.out.changes.push(Change::Craft(request));
+                return true;
+            }
+            None => "nobody can get in there",
+            Some(_) if legs_free => "it is too far away",
+            Some(way) => {
+                // As a move gives up (`Action::Move`).
+                let waited = now.saturating_sub(started);
+                let is_stuck = waited >= moves.grace_ms
+                    && (thing.character.as_ref()).is_some_and(|character| character.stuck);
+                let looks = (moves.grace_ms..moves.grace_ms + moves.check_ms).contains(&waited);
+                let is_cut_off =
+                    looks && !(self.view.leads)(Some(thing.id), thing.position, way.at);
+                if !is_stuck && !is_cut_off {
+                    self.goal(thing.id.0, way.at, moves.arrival_floor, run);
+                    return false;
+                }
+                "no way leads there"
+            }
+        };
+        let seconds = now as f64 / 1000.0;
+        let line = format!(
+            "{seconds:>8.2}s {} does not get into vehicle {}: {gives_up}",
+            who.0, craft.0
+        );
+        self.report.line(line);
+        true
+    }
+
+    /// Whether `who` gets into a seat of `craft` with this `check`, a script. It runs for the
+    /// craft, and `who` is its entering object. A number other than 0 lets `who` in. A seat
+    /// without a check lets everybody in.
+    fn lets_in(&mut self, check: Option<&str>, craft: SimId, who: SimId) -> bool {
+        let Some(check) = check else { return true };
+        let event = Event {
+            entering: Some(ObjectId(who.0)),
+            ..Event::default()
+        };
+        let says = self.run(check, ObjectId(craft.0), event, None);
+        says.is_some_and(|says| says != 0)
+    }
+
     /// Runs the events waiting (`State::pending`), in order, while the
     /// step has runs left.
     fn run_pending(&mut self) {
@@ -5127,8 +5388,13 @@ impl Step<'_> {
                 self.state.pending.push_front(pending);
                 return true;
             }
-            if self.gone(pending.caller) {
+            if self.gone(pending.caller) && !self.view.vehicles.is_last_script(&pending.script) {
                 continue;
+            }
+            self.run_deferred_before(&pending);
+            if self.runs >= RUNS_PER_STEP {
+                self.state.pending.push_front(pending);
+                return false;
             }
             if pending.perception != 0
                 && let Some(perceived) = pending.entering
@@ -5142,6 +5408,15 @@ impl Step<'_> {
             let kind = self.view.thing(pending.caller).and_then(|thing| thing.kind);
             let hooked =
                 |hook| self.view.hook(pending.caller, hook).as_deref() == Some(&pending.script);
+            // A first heartbeat (`world::scripts::first_scripts`) whose
+            // creature is dead, or whose spawn script stopped its heartbeats.
+            if kind == Some(ObjectKind::Creature)
+                && hooked(Hook::Heartbeat)
+                && (self.state.heartless.contains(&pending.caller.0)
+                    || self.view.thing(pending.caller).is_some_and(Thing::dead))
+            {
+                continue;
+            }
             if hooked(Hook::Dialogue) {
                 // Kept as the event runs, not as it is queued: a shout
                 // queued after a click must not give the click its number.
@@ -5354,13 +5629,31 @@ pub(crate) const FLOOR_SEARCH_M: f32 = 1.0;
 
 /// Where a character's origin would be (units) to stand at `at` (soles,
 /// metres): a move's goal.
-pub(crate) fn standing(at: [f32; 3]) -> [f32; 3] {
+pub fn standing(at: [f32; 3]) -> [f32; 3] {
     let mut point = at.map(|v| v / collision::UNIT);
     point[2] -= crate::motion::SOLE_Z;
     point
 }
 
 pub(super) use crate::math::flat_distance as flat;
+
+/// Asks the checks of the seats that somebody wants to sit down in.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn ask_checks(
+    library: &Library,
+    state: &mut State,
+    view: &View,
+    asks: &mut [vehicles::SeatAsk],
+    rng: &mut SimRng,
+    report: &mut Report,
+    out: &mut Out,
+    book: &rules::RuleBook,
+) {
+    let mut step = Step::new((library, view, book), state, rng, report, out);
+    for ask in asks {
+        ask.lets_in = step.lets_in(Some(&ask.check), ask.craft, ask.who);
+    }
+}
 
 /// Runs what is due at `view.now_ms`: events waiting, then deferred code
 /// by when it is due and the order it was deferred in, then each object's
@@ -5402,19 +5695,7 @@ pub fn run_due_with_rules(
 ) {
     // Before any script runs, so that only deferred code holds values.
     state.compact();
-    let mut step = Step {
-        library,
-        view,
-        state,
-        rng,
-        report,
-        out,
-        book,
-        iterators: Iterators::new(),
-        runs: 0,
-        first_scripts_wait: false,
-        left_watching: Vec::new(),
-    };
+    let mut step = Step::new((library, view, book), state, rng, report, out);
     let exit = step.choose_party();
     pazaak::step(&mut step);
     // The attacks that begin now: the attacker plays the animation its
@@ -5579,6 +5860,7 @@ pub fn run_due_with_rules(
     light_cutscene_sabers(view, step.state, step.out);
     step.summary_closed();
     step.level_up_dlg();
+    sites::travel(&mut step);
     // A module a script started: the party leaves it as this step ends,
     // so its leaving's events run now, in the module they belong to.
     if step.out.new_module.is_some() {
@@ -5912,7 +6194,12 @@ fn puppet_joins(
         .filter(|who| view.thing(*who).is_some());
     let who = match here {
         Some(who) => {
-            out.changes.push(Change::Jump { who, to: at, yaw });
+            out.changes.push(Change::Jump {
+                who,
+                to: at,
+                yaw,
+                queued: false,
+            });
             Some(who)
         }
         None => make(library, state, out, &puppet.template, at, yaw),

@@ -21,7 +21,7 @@ use sim::combat::Missile;
 use sim::combat::effects::state;
 use sim::combat::fighter::Fighter;
 use sim::combat::force::{self, ForceState, Power, ja};
-use sim::{SimId, Snapshot};
+use sim::{Rebase, SimId, Snapshot};
 
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 
@@ -103,6 +103,19 @@ impl Blasts {
         if let Some(mut blasts) = world.get_resource_mut::<Blasts>() {
             *blasts = Blasts::default();
         }
+    }
+
+    /// Everything seen from another cell. `way` leads there.
+    fn go_on(&mut self, way: sim::RigidXform) {
+        let by = crate::doorways::affine(way);
+        for blast in &mut self.blasts {
+            blast.centre = by.transform_point3(blast.centre);
+            blast.way = by.transform_vector3(blast.way);
+        }
+        for missile in self.lobs.values_mut() {
+            missile.rebase(way);
+        }
+        self.forget_blades();
     }
 
     pub(crate) fn forget_blades(&mut self) {
@@ -206,10 +219,11 @@ impl Blasts {
 fn fill(presented: Res<PresentedSnapshot>, swap: Res<SceneSwap>, mut blasts: ResMut<Blasts>) {
     let blasts = &mut *blasts;
     if swap.generation != blasts.generation {
-        *blasts = Blasts {
-            generation: swap.generation,
-            ..Blasts::default()
-        };
+        match swap.step_since(blasts.generation) {
+            Some(step) => blasts.go_on(step.way),
+            None => *blasts = Blasts::default(),
+        }
+        blasts.generation = swap.generation;
     }
     for snapshot in &presented.1 {
         throws(blasts, snapshot);

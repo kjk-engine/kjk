@@ -44,7 +44,7 @@ pub struct RtGiEnabled;
 pub struct LegacyBlendDrawn;
 
 /// Marks a single-sample linear HDR scene camera that routes legacy
-/// non-depth-writing transparents through the two-texture composite pass.
+/// non-depth-writing transparents through the `legacy_blend` pass.
 #[derive(Component, ExtractComponent, Clone, Copy)]
 #[extract_app(bevy::render::RenderApp)]
 pub struct LinearLegacyBlend;

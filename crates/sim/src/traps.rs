@@ -6,13 +6,6 @@
 use crate::math::DetFloat as _;
 use crate::module::{ObjectData, Standing};
 
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use crate::world::traps::probes::{lay_while_running, walk_probes};
-#[cfg(feature = "probes")]
-pub use probes::probes;
-
 /// How often every creature looks for traps near it (ms), and how far
 /// (metres, from the trap's `RADIUS_M` circle).
 pub const DETECT_EVERY_MS: u64 = rules::traps::detect::EVERY_MS;
@@ -36,18 +29,22 @@ pub const HOPELESS_DC: i16 = rules::traps::disarm::HOPELESS_DC;
 /// What a laid mine's template is named (no resref holds `*`).
 pub const LAID_PREFIX: &str = "*mine";
 
+/// The items that every seat sees, and who carries the kits asked for
+/// (`Goods::pack_of`).
+type Carried<'a> = (&'a crate::inventory::Goods, u32);
+
 /// Whether the party carries a trap kit, as every seat sees the party's
 /// items (`Snapshot::goods`). `catalog` is the module's.
-pub fn party_has_kit(goods: &crate::inventory::Goods, catalog: &crate::inventory::Catalog) -> bool {
-    party_kits(goods, catalog) > 0
+pub fn party_has_kit(carried: Carried, catalog: &crate::inventory::Catalog) -> bool {
+    party_kits(carried, catalog) > 0
 }
 
 /// How many trap kits the party carries, counting each kit in a stack.
 /// Kits a member has equipped are not counted, as `world::traps::kits`
 /// leaves them out. `catalog` is the module's.
-pub fn party_kits(goods: &crate::inventory::Goods, catalog: &crate::inventory::Catalog) -> u32 {
+pub fn party_kits((goods, pack): Carried, catalog: &crate::inventory::Catalog) -> u32 {
     goods
-        .carried(crate::inventory::PARTY)
+        .carried(pack)
         .filter(|(_, item)| {
             goods
                 .facts(catalog, &item.template)
@@ -73,12 +70,12 @@ pub struct LaidKit {
 /// `traps.2da`. `reach` is the layer's best possible check (`lay_reach`),
 /// and `picked` the row of the kit the layer picked (`Picks::mine`).
 pub fn laid_kit(
-    goods: &crate::inventory::Goods,
+    carried: Carried,
     catalog: &crate::inventory::Catalog,
     traps: &[TrapRow],
     (reach, picked): (Option<i16>, Option<u8>),
 ) -> Option<LaidKit> {
-    let kits = carried_kits(goods, catalog, traps);
+    let kits = carried_kits(carried, catalog, traps);
     let row = chosen_kit(traps, kits.iter().map(|kit| kit.row), reach, picked)?;
     kits.into_iter().find(|kit| kit.row == row)
 }
@@ -88,13 +85,13 @@ pub fn laid_kit(
 /// and how many kits of the row the party carries. Both games' mine menu
 /// lists each of them. A row that is not a kit (`best_kit`) is left out.
 pub fn carried_kits(
-    goods: &crate::inventory::Goods,
+    (goods, pack): Carried,
     catalog: &crate::inventory::Catalog,
     traps: &[TrapRow],
 ) -> Vec<LaidKit> {
     let mut kits: Vec<LaidKit> = Vec::new();
     let carried = goods
-        .carried(crate::inventory::PARTY)
+        .carried(pack)
         .filter_map(|(_, item)| Some((item, goods.facts(catalog, &item.template)?.trap?)))
         .filter(|(_, row)| is_kit(traps, *row));
     for (item, row) in carried {

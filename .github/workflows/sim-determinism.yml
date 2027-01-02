@@ -1,10 +1,14 @@
 name: sim-determinism
 
-# Cross-architecture determinism check between x86_64 (Linux) and arm64
-# (Apple Silicon macOS). Runs the synthetic sim-input golden tests and the
-# pinned simulation determinism suite on both architectures and diffs every
-# digest line by line so float, SIMD, or libm drift across architectures fails
-# before merge.
+# Cross-architecture determinism check between x86_64 (Linux and Windows) and
+# arm64 (Linux and Apple Silicon macOS). Runs the synthetic sim-input golden tests, the
+# pinned simulation determinism suite, the voyage of a ship
+# (`vehicle_probes::voyage`) and `space_lab`, and diffs every digest line by
+# line, so float, SIMD, or libm drift across architectures fails before merge.
+#
+# A pull request runs on x86_64 Linux and arm64 macOS. Pushes to `main`, manual
+# dispatches, and pull requests with the label `cross-os` also run on Windows
+# and arm64 Linux, where a host without a window can run.
 on:
   push:
     branches: [main]
@@ -16,6 +20,11 @@ on:
       - "crates/collision_odyssey/**"
       - "crates/combat_*/**"
       - "crates/rules/**"
+      - "crates/vehicle_*/**"
+      - "crates/space_*/**"
+      - "crates/space_lab/**"
+      - "crates/record/**"
+      - "crates/record_types/**"
       - "crates/mod_abi/**"
       - "crates/session/src/ja_anims.rs"
       - "crates/session/src/imported.rs"
@@ -41,7 +50,7 @@ on:
       - "Cargo.lock"
       - ".github/workflows/sim-determinism.yml"
   pull_request:
-    types: [opened, synchronize, reopened, closed]
+    types: [opened, synchronize, reopened, closed, labeled]
     paths:
       - "crates/sim/**"
       - "crates/sim_core/**"
@@ -50,6 +59,11 @@ on:
       - "crates/collision_odyssey/**"
       - "crates/combat_*/**"
       - "crates/rules/**"
+      - "crates/vehicle_*/**"
+      - "crates/space_*/**"
+      - "crates/space_lab/**"
+      - "crates/record/**"
+      - "crates/record_types/**"
       - "crates/mod_abi/**"
       - "crates/session/src/ja_anims.rs"
       - "crates/session/src/imported.rs"
@@ -79,23 +93,41 @@ on:
 permissions:
   contents: read
 
+# Another label than `cross-os` starts a run that does nothing. It has a group of its own, so that
+# it does not stop the run of the last push.
 concurrency:
-  group: sim-determinism-${{ github.event_name }}-${{ github.head_ref || github.ref }}
+  group: sim-determinism-${{ github.event_name }}-${{ github.head_ref || github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'cross-os' && '-label' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
+  CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C link-arg=-fuse-ld=mold
 
 jobs:
+  plan:
+    name: select platforms
+    if: github.event.action != 'closed' && (github.event.action != 'labeled' || github.event.label.name == 'cross-os')
+    runs-on: ubuntu-latest
+    outputs:
+      os_matrix: ${{ steps.pick.outputs.os_matrix }}
+    steps:
+      - id: pick
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ "${{ contains(github.event.pull_request.labels.*.name, 'cross-os') }}" = "true" ]; then
+            echo 'os_matrix=["ubuntu-latest","macos-15","ubuntu-24.04-arm","windows-latest"]' >> "$GITHUB_OUTPUT"
+          else
+            echo 'os_matrix=["ubuntu-latest","macos-15"]' >> "$GITHUB_OUTPUT"
+          fi
+
   run:
     name: sim digests (${{ matrix.os }})
-    if: github.event.action != 'closed'
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os: ${{ fromJson(needs.plan.outputs.os_matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -119,6 +151,13 @@ jobs:
           shared-key: tests-macos
           save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
 
+      - name: Cache Windows build
+        if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: tests-windows
+          save-if: ${{ github.ref == 'refs/heads/main' && github.event_name == 'push' }}
+
       - name: Linux packages
         if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libasound2-dev
@@ -133,6 +172,11 @@ jobs:
           mkdir -p "${{ runner.temp }}/digests"
           cargo test --profile ci-test -p approved_tests --test suite sim_inputs -- --nocapture
           cargo test --profile ci-test -p approved_tests --test approved -- --exact sim_determinism --nocapture
+          # Together with the crate of the approved tests, so that Cargo uses its features and the
+          # simulation is not compiled again.
+          cargo build --profile ci-test -p approved_tests -p vehicle_probes -p space_lab --example voyage --bin space_lab
+          target/ci-test/examples/voyage "${{ runner.temp }}/digests/voyage.txt"
+          target/ci-test/space_lab | tee "${{ runner.temp }}/digests/space-lab.txt"
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -143,22 +187,33 @@ jobs:
 
   compare:
     name: equal digests across x86_64 and arm64
-    needs: run
-    if: always() && github.event.action != 'closed'
+    needs: [plan, run]
+    if: always() && needs.plan.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
           path: digests
 
-      - name: Compare x86_64 Linux with arm64 macOS
+      - name: Compare x86_64 Linux with the other systems
+        env:
+          SYSTEMS: ${{ join(fromJson(needs.plan.outputs.os_matrix), ' ') }}
         run: |
-          if [ ! -d digests/sim-digests-ubuntu-latest ] || [ ! -d digests/sim-digests-macos-15 ]; then
-            echo "::error::one or both digest artifacts are missing because an earlier job failed before writing digests"
-            exit 1
-          fi
-          echo "=== ubuntu-latest (x86_64) ==="
-          cat digests/sim-digests-ubuntu-latest/*.txt
-          echo "=== macos-15 (arm64) ==="
-          cat digests/sim-digests-macos-15/*.txt
-          diff -ru digests/sim-digests-ubuntu-latest digests/sim-digests-macos-15
+          first=digests/sim-digests-ubuntu-latest
+          others=""
+          for system in $SYSTEMS; do
+            [ "$system" = ubuntu-latest ] || others="$others digests/sim-digests-$system"
+          done
+          for side in "$first" $others; do
+            if [ ! -d "$side" ]; then
+              echo "::error::$side is missing because an earlier job failed before writing digests"
+              exit 1
+            fi
+            echo "=== $side ==="
+            cat "$side"/*.txt
+          done
+          differs=0
+          for side in $others; do
+            diff -ru "$first" "$side" || differs=1
+          done
+          exit "$differs"

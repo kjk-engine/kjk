@@ -92,7 +92,9 @@ use sim::{EntityState, Instances, Kind, SimId, Snapshot, Spawned};
 use vfs::Game;
 use vfs::resolver::Resolver;
 
+use crate::active_scenes::{HiddenScene, RenderCell};
 use crate::area_data::AreaData;
+use crate::behind::Expected;
 use crate::left_scenes::Left;
 use crate::lifecycle::Installer;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
@@ -397,6 +399,9 @@ pub struct Made {
     elsewhere: Left<InScene>,
     present: Vec<(u32, (&'static EntityState, &'static str))>,
     wearing: Vec<SimId>,
+    /// The shown level and those behind its doorways, while it has any. Whoever is
+    /// seen there has a template of their own level.
+    nearby: Vec<sim::Level>,
     /// The mods' files for the scene's area. The loads prepare the
     /// replacements that they hold (`viewer::drawn_textures`).
     area_data: Arc<AreaData>,
@@ -433,6 +438,7 @@ impl Made {
             elsewhere: Left::default(),
             present: Vec::new(),
             wearing: Vec::new(),
+            nearby: Vec::new(),
             area_data: Arc::default(),
             stealth_field: None,
             stealth_loading: None,
@@ -449,6 +455,12 @@ impl Made {
     /// Made placeable `index`'s model root, once it is spawned.
     pub fn prop_root(&self, index: u32) -> Option<Entity> {
         Some(self.here.props.get(&index)?.models.as_ref()?.0)
+    }
+
+    /// The same for the hidden scene of `cell`.
+    pub fn prop_root_in(&self, cell: RenderCell, index: u32) -> Option<Entity> {
+        let its = self.elsewhere.get(cell)?;
+        Some(its.props.get(&index)?.models.as_ref()?.0)
     }
 
     /// Whether creature `index` is one made in play (loading or drawn):
@@ -483,8 +495,9 @@ impl Made {
             let soles = crate::cast::soles(player.origin).to_array();
             (soles, player.view[1].to_radians())
         });
-        let kept = level
-            .template(ObjectKind::Creature, template)
+        let kept = std::iter::once(level)
+            .chain(&self.nearby)
+            .find_map(|level| level.template(ObjectKind::Creature, template))
             .and_then(|facts| viewer::Kept::of(&facts));
         let installer = self.setup.installer.clone();
         let (has, template) = (template.to_string(), template.to_string());
@@ -789,28 +802,18 @@ impl Made {
         }));
     }
 
-    /// The modules a made object's template is looked for in: the scene's,
-    /// then those before it, the latest first; then the module whose data
-    /// the level runs on, where it is named otherwise (the arena's).
     fn names(&self, level: &sim::Level) -> Vec<String> {
-        let data = level
-            .module()
-            .map(|module| module.name.as_str())
-            .filter(|name| *name != level.name());
-        std::iter::once(level.name())
-            .chain(self.visited.iter().rev().map(String::as_str))
-            .chain(data)
-            .map(str::to_string)
-            .collect()
+        names(level, &self.visited, &self.nearby)
     }
 
     /// Placeable `prop`, read, into `scene` and spawned under `root`: its
     /// model's root and its models' indices. Its meshes whose diffuse moves
     /// (UVs that scroll, flip-books) join the scene's (`animated`), its own
-    /// clips and emitters the scene's `own_fx`.
+    /// clips and emitters the scene's `own_fx`. `hidden` is the scene's cell when
+    /// it is not the shown one.
     fn spawn_prop(
         prop: Prop,
-        (scene, root): (&mut LoadedScene, Entity),
+        (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
         (models, commands): (&mut dyn SpawnModels, &mut Commands),
     ) -> (Entity, Range<usize>) {
         let first = scene.models.len();
@@ -824,7 +827,10 @@ impl Made {
         let mut spawner = models.spawner(
             (&prop.textures, Some(&scene.images)),
             scene.area_light(),
-            Batch::default(),
+            Batch {
+                hidden,
+                ..Batch::default()
+            },
         );
         let (mut roots, mut nodes) = (Vec::new(), Vec::new());
         for (n, placed) in scene.models[first..].iter().enumerate() {
@@ -862,11 +868,15 @@ impl Made {
     fn spawn(
         &mut self,
         (index, entity, mut ready): (u32, &EntityState, Ready),
-        (scene, root): (&mut LoadedScene, Entity),
+        (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
         (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
     ) -> (Entity, Range<usize>) {
         self.notes.append(&mut ready.notes);
-        let (view, arms, body, models) = spawned(ready, (scene, root), (lives, models, commands));
+        let (view, arms, body, models) = spawned(
+            ready,
+            (&mut *scene, root, hidden),
+            (lives, models, commands),
+        );
         scene.creature_views.push(view);
         self.here.arrived.push(Arrival {
             index,
@@ -916,10 +926,11 @@ pub fn track<H: RenderHub>(
         Res<crate::headgear::TalkHides>,
     ),
     transforms: Query<&mut Transform>,
-    (compiled, forecast, loading): (
+    (compiled, forecast, loading, expected): (
         Option<Res<crate::pipelines::Compiled>>,
         Option<ResMut<Forecast>>,
         Option<Res<crate::sim_host::Loading>>,
+        Option<Res<Expected>>,
     ),
 ) {
     let models = H::Models::models(&mut models);
@@ -938,7 +949,7 @@ pub fn track<H: RenderHub>(
         dump,
         hides,
         transforms,
-        (hold, forecast, loading),
+        (hold, forecast, loading, expected),
     );
 }
 
@@ -979,7 +990,12 @@ fn track_with(
         Res<crate::headgear::TalkHides>,
     ),
     mut transforms: Query<&mut Transform>,
-    (hold, mut forecast, loading): (Hold, Option<ResMut<Forecast>>, bool),
+    (hold, mut forecast, loading, expected): (
+        Hold,
+        Option<ResMut<Forecast>>,
+        bool,
+        Option<Res<Expected>>,
+    ),
 ) {
     let made = &mut *made;
     let mut is_new = false;
@@ -995,121 +1011,21 @@ fn track_with(
         made.visited.retain(|name| name != level.name());
         made.visited.push(level.name().to_string());
     }
+    if let Some(expected) = expected.as_ref().filter(|expected| expected.is_changed()) {
+        made.nearby = expected.levels(level);
+    }
     let objects = Instances::in_snapshot(level, snapshot);
-    // If two creatures have the same number, the later one in the snapshot is
-    // kept, as a map would keep it.
-    let mut present: Vec<(u32, (&EntityState, &str))> = std::mem::take(&mut made.present);
-    present.extend(snapshot.all_drawn().filter_map(|entity| {
-        let Kind::Object(ObjectKind::Creature, index) = entity.kind else {
-            return None;
-        };
-        Some((index, (entity, template(&objects, index)?)))
-    }));
-    present.sort_by_key(|&(index, _)| index);
-    present.dedup_by(|later, earlier| {
-        let same = later.0 == earlier.0;
-        if same {
-            *earlier = *later;
-        }
-        same
-    });
-    let present_at = |index: &u32| {
-        let at = present.binary_search_by_key(index, |&(index, _)| index);
-        at.ok().map(|at| &present[at].1)
-    };
     // Noted by the views as they read it; never bumps `PrimarySceneRev`.
     let Some(scene) = scenes.as_deref_mut().and_then(ActiveScenes::primary_mut) else {
-        made.present = crate::emptied(present);
         return;
     };
-    made.area_data = Arc::clone(&scene.area_data);
-    let gone: Vec<u32> = made
-        .here
-        .drawn
-        .iter()
-        .filter(|(index, shown)| {
-            present_at(index)
-                .is_none_or(|(_, template)| !template.eq_ignore_ascii_case(&shown.template))
-        })
-        .map(|(&index, _)| index)
-        .collect();
-    for index in gone {
-        made.depart(index, scene);
-    }
-    made.here.loading.retain(|index, loading| {
-        present_at(index)
-            .is_some_and(|(_, template)| template.eq_ignore_ascii_case(&loading.template))
-    });
-    for &(index, (entity, template)) in &present {
-        if let Some(drawn) = made.here.drawn.get_mut(&index) {
-            drawn.id = entity.id;
-        } else if !made.here.loading.contains_key(&index) {
-            let task = made.load((index, entity, template), level);
-            let loading = Loading {
-                template: template.to_string(),
-                tick: snapshot.tick,
-                since: Instant::now(),
-                task,
-            };
-            made.here.loading.insert(index, loading);
-        }
-    }
-    // Those read spawn once the scene has its root.
     let root = roots.iter().next();
-    let done: Vec<(u32, Entity)> = made
-        .here
-        .loading
-        .iter()
-        .filter(|(_, loading)| loading.task.is_finished())
-        .filter_map(|(&index, _)| Some((index, root?)))
-        .collect();
-    for (index, root) in done {
-        let (Some(loading), Some(&(entity, _))) =
-            (made.here.loading.remove(&index), present_at(&index))
-        else {
-            continue;
-        };
-        let Some(read) = block_on(poll_once(loading.task)) else {
-            continue;
-        };
-        let started = Instant::now();
-        let (models, read_ms, drawn) = match read {
-            Ok(ready) => {
-                let ms = ready.ms;
-                let parent = hold.parent(root, &mut commands);
-                let models = made.spawn(
-                    (index, entity, ready),
-                    (scene, parent),
-                    (&mut lives, &mut *models, &mut commands),
-                );
-                (Some(models), ms, "drawn".to_string())
-            }
-            Err(error) => {
-                made.notes.push(format!("#{index} {error}"));
-                (None, 0.0, format!("not drawn ({error})"))
-            }
-        };
-        made.loads += 1;
-        made.last_ms = read_ms;
-        made.last_spawn_ms = started.elapsed().as_secs_f64() * 1000.0;
-        info!(
-            "made creature #{index} ({}, tick {}): {drawn}, read in {read_ms:.1} ms off the frame, \
-             spawned {:.0} ms after it came, in {:.1} ms",
-            loading.template,
-            loading.tick,
-            loading.since.elapsed().as_secs_f64() * 1000.0,
-            made.last_spawn_ms
-        );
-        made.here.drawn.insert(
-            index,
-            Drawn {
-                template: loading.template,
-                id: entity.id,
-                models,
-            },
-        );
-    }
-    made.present = crate::emptied(present);
+    track_creatures(
+        made,
+        (snapshot, &objects, level),
+        (&mut *scene, root, hold, None),
+        (&mut lives, &mut *models, &mut commands),
+    );
     if let (Some(root), Some(forecast)) = (root, forecast.as_deref_mut()) {
         foresee(
             made,
@@ -1119,34 +1035,28 @@ fn track_with(
         );
     }
     if let Some(root) = root {
-        track_props(
+        track_things(
             made,
             (snapshot, &objects, level),
-            (scene, root),
+            (scene, root, None),
             (&mut *models, &mut commands, &mut transforms),
-        );
-        track_mines(
-            made,
-            (snapshot, &objects, level),
-            (scene, root),
-            (&mut *models, &mut commands),
             &mut domes,
         );
-        track_floor(
-            made,
-            (snapshot, level),
-            (scene, root),
-            (&mut *models, &mut commands),
-        );
-        let hidden = |who: &str| {
-            (settings.as_ref()).is_some_and(|settings| crate::headgear::hidden_in(settings, who))
-                || talk.hides(who)
-        };
+        let hidden = |who: &str| hides(&settings, &talk, who);
         track_disguises(
             made,
             (snapshot, &objects, level, &hidden),
-            (scene, root, hold),
+            (scene, root, hold, None),
             (&mut lives, &mut *models, &mut commands),
+        );
+    }
+    if let (Some(expected), Some(scenes)) = (expected.as_deref(), scenes.as_deref_mut()) {
+        prepare_expected(
+            made,
+            (expected, scenes),
+            (&settings, &talk),
+            (&mut *models, &mut commands, &mut transforms),
+            &mut domes,
         );
     }
     made.load_stealth_texture(level);
@@ -1223,12 +1133,195 @@ fn track_with(
     );
 }
 
+/// Whether the player's settings or a conversation hide the headgear of `who`.
+fn hides(
+    settings: &Option<Res<crate::settings::Settings>>,
+    talk: &crate::headgear::TalkHides,
+    who: &str,
+) -> bool {
+    (settings.as_ref()).is_some_and(|settings| crate::headgear::hidden_in(settings, who))
+        || talk.hides(who)
+}
+
+/// Makes the scenes behind the doorways ready for those who are expected in them (`behind`), so
+/// that everybody has a body there when the player steps through. The things that play made there
+/// are seen through the doorway.
+fn prepare_expected(
+    made: &mut Made,
+    (expected, scenes): (&Expected, &mut ActiveScenes),
+    (settings, talk): (
+        &Option<Res<crate::settings::Settings>>,
+        &crate::headgear::TalkHides,
+    ),
+    (models, commands, transforms): (
+        &mut dyn SpawnModels,
+        &mut Commands,
+        &mut Query<&mut Transform>,
+    ),
+    domes: &mut MineDomes,
+) {
+    for (cell, root, coming) in expected.scenes(scenes) {
+        let Some(mut hidden) = scenes.entry_mut(cell).and_then(|entry| entry.to_prepare()) else {
+            continue;
+        };
+        // The list of that scene is the one at hand meanwhile.
+        std::mem::swap(&mut made.here, made.elsewhere.of(cell));
+        let objects = Instances::in_snapshot(&coming.level, &coming.snapshot);
+        // Nobody sees it, so nothing waits for its pipelines.
+        let hold = Hold(false);
+        let HiddenScene { scene, lives, .. } = &mut hidden;
+        track_creatures(
+            made,
+            (&coming.snapshot, &objects, &coming.level),
+            (&mut **scene, Some(root), hold, Some(cell)),
+            (&mut *lives, &mut *models, &mut *commands),
+        );
+        track_disguises(
+            made,
+            (&coming.snapshot, &objects, &coming.level, &|who: &str| {
+                hides(settings, talk, who)
+            }),
+            (&mut **scene, root, hold, Some(cell)),
+            (&mut *lives, &mut *models, &mut *commands),
+        );
+        track_things(
+            made,
+            (&coming.snapshot, &objects, &coming.level),
+            (&mut **scene, root, Some(cell)),
+            (&mut *models, &mut *commands, &mut *transforms),
+            domes,
+        );
+        std::mem::swap(&mut made.here, made.elsewhere.of(cell));
+    }
+}
+
+/// The creatures made in play of one scene, for `snapshot` of `level`: those that the scene does
+/// not have start loading, those loaded are spawned under its `root`, and those that the snapshot
+/// no longer has go. `hidden` is the scene's cell when the player does not see it yet. `made.here`
+/// is the list of this scene.
+fn track_creatures(
+    made: &mut Made,
+    (snapshot, objects, level): (&Snapshot, &Instances, &sim::Level),
+    (scene, root, hold, hidden): (&mut LoadedScene, Option<Entity>, Hold, Option<RenderCell>),
+    (lives, spawning, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
+) {
+    // If two creatures have the same number, the later one in the snapshot is
+    // kept, as a map would keep it.
+    let mut present: Vec<(u32, (&EntityState, &str))> = std::mem::take(&mut made.present);
+    present.extend(snapshot.all_drawn().filter_map(|entity| {
+        let Kind::Object(ObjectKind::Creature, index) = entity.kind else {
+            return None;
+        };
+        Some((index, (entity, template(objects, index)?)))
+    }));
+    present.sort_by_key(|&(index, _)| index);
+    present.dedup_by(|later, earlier| {
+        let same = later.0 == earlier.0;
+        if same {
+            *earlier = *later;
+        }
+        same
+    });
+    let present_at = |index: &u32| {
+        let at = present.binary_search_by_key(index, |&(index, _)| index);
+        at.ok().map(|at| &present[at].1)
+    };
+    made.area_data = Arc::clone(&scene.area_data);
+    let gone: Vec<u32> = made
+        .here
+        .drawn
+        .iter()
+        .filter(|(index, shown)| {
+            present_at(index)
+                .is_none_or(|(_, template)| !template.eq_ignore_ascii_case(&shown.template))
+        })
+        .map(|(&index, _)| index)
+        .collect();
+    for index in gone {
+        made.depart(index, scene);
+    }
+    made.here.loading.retain(|index, loading| {
+        present_at(index)
+            .is_some_and(|(_, template)| template.eq_ignore_ascii_case(&loading.template))
+    });
+    for &(index, (entity, template)) in &present {
+        if let Some(drawn) = made.here.drawn.get_mut(&index) {
+            drawn.id = entity.id;
+        } else if !made.here.loading.contains_key(&index) {
+            let task = made.load((index, entity, template), level);
+            let loading = Loading {
+                template: template.to_string(),
+                tick: snapshot.tick,
+                since: Instant::now(),
+                task,
+            };
+            made.here.loading.insert(index, loading);
+        }
+    }
+    // Those read spawn once the scene has its root.
+    let done: Vec<(u32, Entity)> = made
+        .here
+        .loading
+        .iter()
+        .filter(|(_, loading)| loading.task.is_finished())
+        .filter_map(|(&index, _)| Some((index, root?)))
+        .collect();
+    for (index, root) in done {
+        let (Some(loading), Some(&(entity, _))) =
+            (made.here.loading.remove(&index), present_at(&index))
+        else {
+            continue;
+        };
+        let Some(read) = block_on(poll_once(loading.task)) else {
+            continue;
+        };
+        let started = Instant::now();
+        let (models, read_ms, drawn) = match read {
+            Ok(ready) => {
+                let ms = ready.ms;
+                let parent = hold.parent(root, commands);
+                let models = made.spawn(
+                    (index, entity, ready),
+                    (&mut *scene, parent, hidden),
+                    (&mut *lives, &mut *spawning, &mut *commands),
+                );
+                (Some(models), ms, "drawn".to_string())
+            }
+            Err(error) => {
+                made.notes.push(format!("#{index} {error}"));
+                (None, 0.0, format!("not drawn ({error})"))
+            }
+        };
+        made.loads += 1;
+        made.last_ms = read_ms;
+        made.last_spawn_ms = started.elapsed().as_secs_f64() * 1000.0;
+        info!(
+            "made creature #{index} ({}, tick {}): {drawn}, read in {read_ms:.1} ms off the frame, \
+             spawned {:.0} ms after it came, in {:.1} ms",
+            loading.template,
+            loading.tick,
+            loading.since.elapsed().as_secs_f64() * 1000.0,
+            made.last_spawn_ms
+        );
+        made.here.drawn.insert(
+            index,
+            Drawn {
+                template: loading.template,
+                id: entity.id,
+                models,
+            },
+        );
+    }
+    made.present = crate::emptied(present);
+}
+
 /// A creature read (`ready`) into `scene` and spawned under `root`: how the
 /// views animate it and its weapons (their indices now the scene's), its
-/// body's root and its models' indices.
+/// body's root and its models' indices. `hidden` is the scene's cell when the
+/// player does not see it yet.
 fn spawned(
     ready: Ready,
-    (scene, root): (&mut LoadedScene, Entity),
+    (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
     (lives, spawning, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) -> (CreatureView, [Option<Armed>; 2], Entity, Range<usize>) {
     let Ready {
@@ -1258,6 +1351,7 @@ fn spawned(
     let added = &scene.models[first..];
     let batch = Batch {
         bakes: true,
+        hidden,
         ..Batch::default()
     };
     let mut spawner = spawning.spawner((&textures, Some(&scene.images)), scene.area_light(), batch);
@@ -1474,7 +1568,7 @@ fn track_disguises(
         &sim::Level,
         crate::headgear::Hidden,
     ),
-    (scene, root, hold): (&mut LoadedScene, Entity, Hold),
+    (scene, root, hold, hidden_cell): (&mut LoadedScene, Entity, Hold, Option<RenderCell>),
     (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
 ) {
     // The alignment each creature's own body was dressed for.
@@ -1560,8 +1654,11 @@ fn track_disguises(
             Ok(mut ready) => {
                 made.notes.append(&mut ready.notes);
                 let parent = hold.parent(root, commands);
-                let (view, _, body, models) =
-                    spawned(ready, (scene, parent), (lives, models, commands));
+                let (view, _, body, models) = spawned(
+                    ready,
+                    (&mut *scene, parent, hidden_cell),
+                    (&mut *lives, &mut *models, &mut *commands),
+                );
                 commands.entity(body).insert(Visibility::Hidden);
                 let guised = Guised {
                     root: body,
@@ -1592,6 +1689,62 @@ fn owner_of(installer: Option<&Installer>, item: Option<&str>) -> Option<Resolve
     installer?.resolver(module).ok()
 }
 
+/// Stands in a list of modules for the files that all areas of the game share.
+const SHARED: &str = "";
+
+/// The modules a made object's template is looked for in: the scene's,
+/// then those before it (`visited`), the latest first; then the module whose data
+/// the level runs on, where it is named otherwise (the arena's); then the same of
+/// the levels behind the doorways (`nearby`). Open space and the room of a ship are
+/// no modules, and a stage has none before them. So the files that all areas share
+/// come last when one of these levels is no module.
+fn names(level: &sim::Level, visited: &[String], nearby: &[sim::Level]) -> Vec<String> {
+    let data = |level: &'_ sim::Level| {
+        (level.module())
+            .map(|module| module.name.to_string())
+            .filter(|name| name.as_str() != level.name())
+    };
+    let behind = (nearby.iter())
+        .flat_map(|level| std::iter::once(level.name().to_string()).chain(data(level)));
+    let shared = std::iter::once(level)
+        .chain(nearby)
+        .any(|level| level.module().is_none());
+    std::iter::once(level.name())
+        .chain(visited.iter().rev().map(String::as_str))
+        .map(str::to_string)
+        .chain(data(level))
+        .chain(behind)
+        .chain(shared.then(|| SHARED.to_string()))
+        .collect()
+}
+
+/// How many models creature `template` is drawn with when play makes it in `level` on a
+/// stage. The error says why it is not drawn.
+#[cfg(feature = "probes")]
+pub fn models_of(
+    installer: &Installer,
+    level: &sim::Level,
+    template: &str,
+) -> Result<usize, String> {
+    let names = names(level, &[], &[]);
+    let module = module_with(
+        installer,
+        &Modules::default(),
+        &names,
+        |module, resolver| {
+            let mut load = module.load.lock().map_err(|_| "a module's load lock")?;
+            Ok(load.has(resolver, template))
+        },
+    )?;
+    let resolver = module.resolver.get().ok_or("no resolver")?.as_ref();
+    let mut load = module.load.lock().map_err(|_| "a module's load lock")?;
+    let source = (resolver.map_err(Clone::clone)?, installer.game);
+    let mut models = Vec::new();
+    load.place(source, (0, template), ([0.0; 3], 0.0), &mut models)?
+        .ok_or_else(|| format!("{template}: {:?}", load.refusals))?;
+    Ok(models.len())
+}
+
 /// The first of `names`' modules (each one's resolver opened the first time
 /// it is asked) that `has` the template, else the first (its refusal is
 /// noted).
@@ -1609,7 +1762,10 @@ fn module_with(
             .entry(name.clone())
             .or_default()
             .clone();
-        let resolver = module.resolver.get_or_init(|| installer.resolver(name));
+        let resolver = module.resolver.get_or_init(|| match name.as_str() {
+            SHARED => installer.base_resolver().cloned(),
+            _ => installer.resolver(name),
+        });
         let found = match resolver {
             Ok(resolver) => has(&module, resolver)?,
             Err(_) => false,
@@ -1656,12 +1812,47 @@ fn appearance_model(resolver: &Resolver, appearance: usize) -> Result<String, St
         .ok_or(format!("appearance {appearance} has no model"))
 }
 
+/// What play made in one scene besides creatures, for `snapshot` of `level`: placeables, the
+/// traps that the party sees, and the items on the floor. `hidden` is the scene's cell when it is
+/// not the shown one. `made.here` is the list of this scene.
+fn track_things(
+    made: &mut Made,
+    (snapshot, objects, level): (&Snapshot, &Instances, &sim::Level),
+    (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
+    (models, commands, transforms): (
+        &mut dyn SpawnModels,
+        &mut Commands,
+        &mut Query<&mut Transform>,
+    ),
+    domes: &mut MineDomes,
+) {
+    track_props(
+        made,
+        (snapshot, objects, level),
+        (&mut *scene, root, hidden),
+        (&mut *models, &mut *commands, transforms),
+    );
+    track_mines(
+        made,
+        (snapshot, objects, level),
+        (&mut *scene, root, hidden),
+        (&mut *models, &mut *commands),
+        domes,
+    );
+    track_floor(
+        made,
+        (snapshot, level),
+        (scene, root, hidden),
+        (models, commands),
+    );
+}
+
 /// Made placeables, each frame the scene has its root: those the snapshot
 /// has start loading, those read are spawned, those gone leave.
 fn track_props(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
-    (scene, root): (&mut LoadedScene, Entity),
+    (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
     (models, commands, transforms): (
         &mut dyn SpawnModels,
         &mut Commands,
@@ -1753,7 +1944,11 @@ fn track_props(
                         placed.facing = yaw.to_radians();
                     }
                 }
-                Some(Made::spawn_prop(prop, (scene, root), (models, commands)))
+                Some(Made::spawn_prop(
+                    prop,
+                    (scene, root, hidden),
+                    (models, commands),
+                ))
             }
             Err(error) => {
                 made.notes.push(format!("#{index} {error}"));
@@ -1835,7 +2030,7 @@ const HOLOGRAM_FILTER: &str = "holotex";
 fn track_mines(
     made: &mut Made,
     (snapshot, objects, level): (&sim::Snapshot, &Instances, &sim::Level),
-    (scene, root): (&mut LoadedScene, Entity),
+    (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
     (models, commands): (&mut dyn SpawnModels, &mut Commands),
     domes: &mut MineDomes,
 ) {
@@ -1902,7 +2097,7 @@ fn track_mines(
         };
         let models = match read {
             Ok(prop) => {
-                let spawned = Made::spawn_prop(prop, (scene, root), (models, commands));
+                let spawned = Made::spawn_prop(prop, (scene, root, hidden), (models, commands));
                 domes.0.push(spawned.0);
                 Some(spawned)
             }
@@ -2004,7 +2199,7 @@ pub fn exploded(
 fn track_floor(
     made: &mut Made,
     (snapshot, level): (&sim::Snapshot, &sim::Level),
-    (scene, root): (&mut LoadedScene, Entity),
+    (scene, root, hidden): (&mut LoadedScene, Entity, Option<RenderCell>),
     (models, commands): (&mut dyn SpawnModels, &mut Commands),
 ) {
     let goods = &snapshot.goods;
@@ -2058,7 +2253,11 @@ fn track_floor(
             continue;
         };
         let models = match read {
-            Ok(prop) => Some(Made::spawn_prop(prop, (scene, root), (models, commands))),
+            Ok(prop) => Some(Made::spawn_prop(
+                prop,
+                (scene, root, hidden),
+                (models, commands),
+            )),
             Err(error) => {
                 made.notes.push(format!("item #{id} {error}"));
                 None

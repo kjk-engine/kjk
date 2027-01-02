@@ -1,0 +1,151 @@
+# The ship of the player, and the parts that make it better. A part fits into a hardpoint when its
+# size is not larger than the size of the hardpoint.
+schema = 1
+
+# The flight computer stops every drift. The pilot can switch it off, and then the ship keeps its
+# direction while the nose turns.
+[[records]]
+record = "frontier:handling/pathfinder_space"
+[records.fields]
+model = "space"
+top_speed_m_s = 210.0
+boost_speed_m_s = 360.0
+reverse_speed_m_s = 60.0
+strafe_speed_m_s = 60.0
+accel_m_s2 = 45.0
+brake_m_s2 = 50.0
+strafe_accel_m_s2 = 30.0
+pitch_deg_s = 70.0
+yaw_deg_s = 40.0
+roll_deg_s = 110.0
+turn_response_hz = 3.5
+assist = "velocity"
+
+[[records]]
+record = "frontier:vehicle/pathfinder"
+[records.fields]
+name = "Pathfinder"
+mass_kg = 21000
+max_mass_kg = 26000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [8.0, 2.6, 1.8] },
+    # The wings. They are short, so that the airlock comes close to the ports of other ships.
+    { at = [-3.0, 3.4, -0.4], half = [4.0, 0.8, 0.6] },
+    { at = [-3.0, -3.4, -0.4], half = [4.0, 0.8, 0.6] },
+]
+tuning = { air = "kjk.vehicles:handling/courier_air", vacuum = "frontier:handling/pathfinder_space" }
+hull_points = 1500
+sensors_m = 9000.0
+signature = 0.8
+
+[records.fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [5.5, 0.0, 0.3]
+channels = ["flight", "weapon.0", "weapon.1"]
+camera = "chase"
+exits = [[4.0, 9.0, -1.0], [4.0, -9.0, -1.0], [11.0, 0.0, -1.0]]
+
+[records.fields.hardpoints.reactor]
+order = 0
+kinds = ["reactor"]
+size = 2
+at = [-1.0, 0.0, 0.0]
+half = [0.8, 0.8, 0.7]
+required = true
+
+[records.fields.hardpoints.engine]
+order = 1
+kinds = ["engine"]
+size = 3
+at = [-7.0, 0.0, 0.0]
+half = [1.2, 1.4, 1.0]
+required = true
+
+[records.fields.hardpoints.gun_large]
+name = "Large mount"
+order = 2
+kinds = ["weapon"]
+size = 2
+at = [7.2, 0.0, -1.4]
+half = [1.2, 0.4, 0.4]
+group = 1
+
+[records.fields.hardpoints.gun_left]
+name = "Small mount on the left"
+order = 3
+kinds = ["weapon"]
+size = 1
+at = [1.5, 3.9, -0.6]
+half = [1.0, 0.2, 0.2]
+
+[records.fields.hardpoints.gun_right]
+name = "Small mount on the right"
+order = 4
+kinds = ["weapon"]
+size = 1
+at = [1.5, -3.9, -0.6]
+half = [1.0, 0.2, 0.2]
+
+[records.fields.hardpoints.shield]
+order = 5
+kinds = ["shield"]
+size = 2
+at = [-3.5, 0.0, 0.0]
+half = [0.8, 0.7, 0.7]
+
+[records.fields.hardpoints.hyperdrive]
+order = 6
+kinds = ["hyperdrive"]
+size = 2
+at = [-5.4, 0.0, 0.9]
+half = [0.7, 0.6, 0.4]
+
+[records.fields.hardpoints.utility]
+order = 7
+kinds = ["utility"]
+size = 1
+at = [-2.0, 0.0, 1.8]
+half = [0.5, 0.4, 0.3]
+
+[records.fields.hardpoints.airlock]
+order = 8
+kinds = ["dock"]
+size = 1
+at = [4.0, 2.6, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[records.fields.loadout]
+reactor = "kjk.vehicles:part/small_reactor"
+engine = "kjk.vehicles:part/ion_engine"
+gun_large = "kjk.vehicles:part/missile_launcher"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+utility = "kjk.vehicles:part/chaff_launcher"
+
+# With this drive a ship jumps 10 / 0.6 = 16.7 light years.
+[[records]]
+record = "frontier:part/long_drive"
+[records.fields]
+name = "Long-range drive"
+kind = "hyperdrive"
+size = 2
+mass_kg = 1400
+points = 120
+price = 18_000
+jump_drive = 0.6
+
+[[records]]
+record = "frontier:loadout/explorer"
+[records.fields]
+name = "Explorer"
+vehicle = "frontier:vehicle/pathfinder"
+[records.fields.parts]
+reactor = "kjk.vehicles:part/small_reactor"
+engine = "kjk.vehicles:part/ion_engine"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "frontier:part/long_drive"
+utility = "kjk.vehicles:part/sensor_cloak"

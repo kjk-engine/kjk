@@ -128,6 +128,17 @@ pub fn exec_inspect(path: &Path, format: OutputFormat) -> (ExitCode, String) {
             })
         })
         .collect();
+    let tables = &save.snapshot.mod_data.tables;
+    let tables: Vec<_> = (0..)
+        .map_while(|nth| tables.table(nth))
+        .map(|table| (table.mod_id(), table.name(), table.len(), table.bytes()))
+        .collect();
+    let tables_json: Vec<_> = (tables.iter())
+        .map(|(of, name, rows, bytes)| json!({ "mod": of, "name": name, "rows": rows, "bytes": bytes }))
+        .collect();
+    let tables_text: String = (tables.iter())
+        .map(|(of, name, rows, bytes)| format!("\n  table {of}:{name} rows={rows} bytes={bytes}"))
+        .collect();
     let hash = save.snapshot.hash().to_string();
     let auth_hash = save.snapshot.authority_hash().to_string();
     let out = match format {
@@ -152,10 +163,11 @@ pub fn exec_inspect(path: &Path, format: OutputFormat) -> (ExitCode, String) {
             "mod_kv": save.snapshot.mod_kv.len(),
             "authority_kv": save.snapshot.authority_kv.len(),
             "deferred_mod_events": save.snapshot.deferred_mod_events.len(),
+            "mod_tables": tables_json,
         })
         .to_string(),
         OutputFormat::Text => format!(
-            "Save {}\n  formats: save={} snapshot={} pack={}\n  level={} tick={} time_ms={} entities={} stashed={}\n  hash={hash}\n  authority_hash={auth_hash}\n  mods={} mod_components={} authority_components={} mod_kv={} authority_kv={} deferred_events={}",
+            "Save {}\n  formats: save={} snapshot={} pack={}\n  level={} tick={} time_ms={} entities={} stashed={}\n  hash={hash}\n  authority_hash={auth_hash}\n  mods={} mod_components={} authority_components={} mod_kv={} authority_kv={} deferred_events={}{tables_text}",
             file.display(),
             versions.save,
             versions.snapshot,

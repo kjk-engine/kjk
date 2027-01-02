@@ -1,11 +1,17 @@
 {
   "edges": {
-    "combat -> move_ja": 11,
-    "combat -> world_kotor": 10,
+    "combat -> move_ja": 12,
+    "combat -> vehicles": 2,
+    "combat -> world_kotor": 11,
     "move_ja -> combat": 5,
+    "move_ja -> vehicles": 1,
     "move_ja -> world_kotor": 3,
-    "world_kotor -> combat": 42,
-    "world_kotor -> move_ja": 13
+    "vehicles -> combat": 12,
+    "vehicles -> move_ja": 8,
+    "vehicles -> world_kotor": 25,
+    "world_kotor -> combat": 47,
+    "world_kotor -> move_ja": 14,
+    "world_kotor -> vehicles": 9
   },
   "glob_imports": [
     "combat/force.rs",

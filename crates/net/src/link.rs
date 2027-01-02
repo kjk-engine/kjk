@@ -819,6 +819,8 @@ pub struct Link {
     newest_acked: Option<u16>,
     /// When that packet was sent.
     newest_acked_at: NetTime,
+    /// How long ago the peer sent its last packet at most (`age_us`).
+    age_us: Option<u64>,
     received: Received64,
     ack_due_at: Option<NetTime>,
     last_sent: NetTime,
@@ -880,6 +882,7 @@ impl Link {
             slice_packets: 0,
             newest_acked: None,
             newest_acked_at: now,
+            age_us: None,
             received: Received64 {
                 newest: None,
                 bits: 0,
@@ -945,6 +948,20 @@ impl Link {
     /// made).
     pub fn quiet_us(&self, now: NetTime) -> u64 {
         now.since(self.last_received)
+    }
+
+    /// How long ago the peer sent the packet taken last, at most: the time
+    /// since our newest packet that it had then, without the time that it had
+    /// it. The clocks of the two sides do not matter. `None` when the packet
+    /// does not tell (it came after a newer one, or the peer has none of ours).
+    pub fn age_us(&self) -> Option<u64> {
+        self.age_us
+    }
+
+    /// The peer has said nothing for longer than `most_us`. One in this process
+    /// is never silent: it only waits for the same PC.
+    pub fn is_silent(&self, now: NetTime, most_us: u64) -> bool {
+        !self.in_process && self.quiet_us(now) > most_us
     }
 
     /// No valid packet from the peer for `TIMEOUT_US` (never for one in
@@ -1466,6 +1483,11 @@ impl Link {
         if let Some(ack) = header.ack {
             self.take_acks(now, ack);
         }
+        let ack = (header.ack).filter(|ack| self.newest_acked == Some(ack.seq));
+        self.age_us = ack.map(|ack| {
+            let there_and_back = now.since(self.newest_acked_at);
+            there_and_back.saturating_sub(u64::from(ack.delay) * 100)
+        });
         if !body.is_empty() {
             let delay = if has_reliable {
                 self.config.max_ack_delay_us

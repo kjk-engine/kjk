@@ -385,14 +385,19 @@ fn the_modules_left_are_in_a_save() {
     let mut live = universe(&[(A, level.clone())], 1);
     step(&mut live, 1);
     edit(&mut live, A, |cell| {
+        // None of the cells below is an area of this module. A cell that is one takes its module
+        // out of the modules left.
+        let mut place = cell.place.clone().expect("the cell has a module");
+        place.module = "left_before".into();
         let left = Stashed {
-            place: cell.place.clone().expect("the cell has a module"),
+            place,
             entities: cell.entities.clone(),
             spawned: Vec::new(),
             roster: None,
             mod_components: Vec::new(),
             authority_components: Vec::new(),
             awaited: Vec::new(),
+            crafts: Vec::new(),
         };
         cell.stash = Stash::new(vec![left]);
     });

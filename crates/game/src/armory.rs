@@ -31,11 +31,13 @@ use console::DumpFacts;
 use sim::combat::sheet::Sheet;
 use sim::{Instances, Kind, SimId};
 
+use crate::active_scenes::{ActiveScenes, HiddenScene, RenderCell};
 use crate::area_data::AreaData;
+use crate::behind::Expected;
 use crate::left_scenes::Left;
 use crate::lifecycle::ModuleResolver;
 use crate::model_spawn::{Batch, ModelsParam, RenderHub, SpawnModels};
-use crate::scene::{ActiveScenes, LiveBlades, PrimaryScene, SceneRoot};
+use crate::scene::{LiveBlades, SceneRoot};
 use crate::sim_host::{PresentedSnapshot, SceneSwap};
 use crate::viewer::{self, BladeSpec, Placed};
 use crate::weapons::{self, Armed, Arms, Owner, Sabers};
@@ -196,6 +198,8 @@ struct InScene {
     seen: BTreeMap<Owner, Holding>,
     /// Characters being armed.
     loading: BTreeMap<Owner, Underway>,
+    /// What a load failed to give each character, in the scene's module.
+    failed: BTreeMap<Owner, Holding>,
 }
 
 #[derive(Resource)]
@@ -208,8 +212,8 @@ pub struct Armory {
     here: InScene,
     /// For the hidden scenes that the player left.
     elsewhere: Left<InScene>,
-    /// What a load failed to give each character, in this module.
-    failed: BTreeMap<Owner, Holding>,
+    /// The characters armed in the scenes behind the doorways, for `play_view`.
+    pub behind: Vec<(RenderCell, Rearm)>,
     armed: usize,
     /// Characters armed again with a draw, and at which tick.
     drawn: Recent<(Owner, u64)>,
@@ -251,7 +255,7 @@ impl Armory {
             generation: 0,
             here: InScene::default(),
             elsewhere: Left::default(),
-            failed: BTreeMap::new(),
+            behind: Vec::new(),
             armed: 0,
             drawn: Recent::default(),
             last_ms: 0.0,
@@ -270,7 +274,7 @@ impl Armory {
         if !self.setup.resources.enter(name) {
             return;
         }
-        self.failed.clear();
+        self.here.failed.clear();
         if let Ok(mut cache) = self.cache.lock() {
             cache.clear();
         }
@@ -339,16 +343,17 @@ impl Armory {
 pub fn arm<H: RenderHub>(
     armory: ResMut<Armory>,
     presented: Res<PresentedSnapshot>,
-    scene: (Res<SceneSwap>, PrimaryScene),
+    scene: (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
     roots: Query<Entity, With<SceneRoot>>,
     held: (ResMut<Rearms>, ResMut<LiveBlades>),
     commands: Commands,
     mut models: StaticSystemParam<H::Models>,
     facts: ResMut<DumpFacts>,
+    expected: Option<Res<Expected>>,
 ) {
     let models = H::Models::models(&mut models);
     arm_with(
-        armory, presented, scene, roots, held, commands, models, facts,
+        armory, presented, scene, roots, held, commands, models, facts, expected,
     );
 }
 
@@ -356,15 +361,16 @@ pub fn arm<H: RenderHub>(
 fn arm_with(
     mut armory: ResMut<Armory>,
     presented: Res<PresentedSnapshot>,
-    (swap, primary): (Res<SceneSwap>, PrimaryScene),
+    (swap, mut scenes): (Res<SceneSwap>, Option<ResMut<ActiveScenes>>),
     roots: Query<Entity, With<SceneRoot>>,
     (mut rearms, mut lives): (ResMut<Rearms>, ResMut<LiveBlades>),
     mut commands: Commands,
     models: &mut dyn SpawnModels,
     mut facts: ResMut<DumpFacts>,
+    expected: Option<Res<Expected>>,
 ) {
     // The weapons of a new area are read with the area's own files.
-    if primary.scenes().is_some_and(ActiveScenes::is_emptying) {
+    if scenes.as_deref().is_some_and(ActiveScenes::is_emptying) {
         return;
     }
     let armory = &mut *armory;
@@ -375,17 +381,86 @@ fn arm_with(
     armory.generation = swap.generation;
     armory
         .elsewhere
-        .follow(&mut armory.here, primary.scenes(), is_new);
+        .follow(&mut armory.here, scenes.as_deref(), is_new);
     if is_new {
         // A creature that took another weapon while nobody saw it does not draw
         // it when the player comes back.
         armory.here.seen.clear();
     }
     armory.enter(swap.level.resources());
-    let current = presented.0.current();
-    let objects = Instances::in_snapshot(&swap.level, current);
-    let catalog = swap.level.scripts().map(|library| library.items());
-    let scene = primary.get();
+    let root = roots.iter().next();
+    let scene = scenes.as_deref().and_then(ActiveScenes::primary);
+    let armed = arm_scene(
+        armory,
+        (presented.0.current(), &swap.level),
+        (scene, root, None),
+        (&mut lives, &mut *models, &mut commands),
+    );
+    rearms.0.extend(armed);
+    if let (Some(expected), Some(scenes)) = (expected.as_deref(), scenes.as_deref_mut()) {
+        for (cell, root, coming) in expected.scenes(scenes) {
+            let hidden = scenes.entry_mut(cell).and_then(|entry| entry.to_prepare());
+            let Some(mut hidden) = hidden else {
+                continue;
+            };
+            let HiddenScene { scene, lives, .. } = &mut hidden;
+            // The list of that scene is the one at hand meanwhile.
+            std::mem::swap(&mut armory.here, armory.elsewhere.of(cell));
+            let armed = arm_scene(
+                armory,
+                (&coming.snapshot, &coming.level),
+                (Some(&**scene), Some(root), Some(cell)),
+                (lives, &mut *models, &mut commands),
+            );
+            std::mem::swap(&mut armory.here, armory.elsewhere.of(cell));
+            armory
+                .behind
+                .extend(armed.into_iter().map(|rearm| (cell, rearm)));
+        }
+    }
+    if !facts.wanted() {
+        return;
+    }
+    let mut fact = serde_json::json!({
+            "armed": armory.armed,
+            "drawn": armory.drawn.kept.iter().map(|(owner, ms)| format!("{owner:?} at tick {ms}")).collect::<Vec<_>>(),
+            "loading": armory.here.loading.len(),
+            "last_load_ms": armory.last_ms,
+            "holds": armory
+                .here
+                .holds
+                .iter()
+                .map(|(owner, holding)| (format!("{owner:?}"), holding))
+                .collect::<BTreeMap<_, _>>(),
+            "notes": armory.notes.kept,
+    });
+    for (key, dropped) in [
+        ("drawn_dropped", armory.drawn.dropped),
+        ("notes_dropped", armory.notes.dropped),
+    ] {
+        if dropped > 0 {
+            fact[key] = dropped.into();
+        }
+    }
+    facts.0.insert("armory".into(), fact);
+}
+
+/// Loads and spawns the weapons for the characters of `current`, a snapshot of `level`, in one
+/// scene under its `root`. `hidden` is the scene's cell when the player does not see it yet.
+/// `armory.here` is the list of this scene. Returns the characters whose weapons are spawned now.
+fn arm_scene(
+    armory: &mut Armory,
+    (current, level): (&sim::Snapshot, &sim::Level),
+    (scene, root, hidden): (
+        Option<&crate::viewer::LoadedScene>,
+        Option<Entity>,
+        Option<RenderCell>,
+    ),
+    (lives, models, commands): (&mut LiveBlades, &mut dyn SpawnModels, &mut Commands),
+) -> Vec<Rearm> {
+    let objects = Instances::in_snapshot(level, current);
+    let catalog = level.scripts().map(|library| library.items());
+    let mut armed = Vec::new();
     for entity in &current.entities {
         let Some(sheet) = entity.sheet.as_ref() else {
             continue;
@@ -421,7 +496,7 @@ fn arm_with(
             armory.here.loading.remove(&owner);
             continue;
         }
-        if armory.failed.get(&owner) == Some(&wanted) {
+        if armory.here.failed.get(&owner) == Some(&wanted) {
             continue;
         }
         let area_data = scene.map_or_else(Arc::default, |scene| Arc::clone(&scene.area_data));
@@ -444,11 +519,8 @@ fn arm_with(
             );
         }
     }
-    let Some(root) = roots.iter().next() else {
-        return;
-    };
-    let Some(scene) = scene else {
-        return;
+    let (Some(root), Some(scene)) = (root, scene) else {
+        return armed;
     };
     let done: Vec<Owner> = armory
         .here
@@ -472,7 +544,7 @@ fn arm_with(
             Some(Err(error)) => {
                 warn!(target: "armory", ?owner, ?holding, %error, "weapon arm load failed");
                 armory.notes.push(format!("{owner:?}: {error}"));
-                armory.failed.insert(owner, holding);
+                armory.here.failed.insert(owner, holding);
                 continue;
             }
             None => continue,
@@ -482,6 +554,7 @@ fn arm_with(
         // (`light_probes::Unowned`), so it is lit as the hand that holds it.
         let batch = Batch {
             unowned: true,
+            hidden,
             ..Batch::default()
         };
         let mut spawner = models.spawner(
@@ -496,15 +569,13 @@ fn arm_with(
             .map(|placed| {
                 let at = (root, Transform::IDENTITY);
                 let placed = (placed, usize::MAX, !scene.lit);
-                let (model, nodes) = spawner.model(&mut commands, placed, at);
+                let (model, nodes) = spawner.model(commands, placed, at);
                 // Shown once hung in a hand (`weapons::Wielded::draw`).
                 commands.entity(model).insert(Visibility::Hidden);
                 (model, nodes)
             })
             .collect();
-        let first = spawner.live_blades(&mut commands, &mut lives, &ready.blades, &|model| {
-            spawned[model].0
-        });
+        let first = spawner.live_blades(commands, lives, &ready.blades, &|model| spawned[model].0);
         // Their flip-books cycle (a mod's glowing vibroblade edge, a shipped
         // blade's) and their scrolling textures move.
         spawner.animate();
@@ -523,7 +594,7 @@ fn arm_with(
             warn!(target: "armory", ?owner, texture = %name, "weapon texture missing");
             armory.notes.push(format!("{owner:?}: no texture {name}"));
         }
-        rearms.0.push(Rearm {
+        armed.push(Rearm {
             owner,
             id,
             sheet,
@@ -532,29 +603,5 @@ fn arm_with(
             draws,
         });
     }
-    if !facts.wanted() {
-        return;
-    }
-    let mut fact = serde_json::json!({
-            "armed": armory.armed,
-            "drawn": armory.drawn.kept.iter().map(|(owner, ms)| format!("{owner:?} at tick {ms}")).collect::<Vec<_>>(),
-            "loading": armory.here.loading.len(),
-            "last_load_ms": armory.last_ms,
-            "holds": armory
-                .here
-                .holds
-                .iter()
-                .map(|(owner, holding)| (format!("{owner:?}"), holding))
-                .collect::<BTreeMap<_, _>>(),
-            "notes": armory.notes.kept,
-    });
-    for (key, dropped) in [
-        ("drawn_dropped", armory.drawn.dropped),
-        ("notes_dropped", armory.notes.dropped),
-    ] {
-        if dropped > 0 {
-            fact[key] = dropped.into();
-        }
-    }
-    facts.0.insert("armory".into(), fact);
+    armed
 }

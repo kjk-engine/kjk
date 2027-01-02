@@ -1,0 +1,98 @@
+# The ship. Distances are in metres from the middle of the ship. The first number is
+# forward, the second is to the left and the third is up.
+schema = 1
+record = "{{ID}}:vehicle/my_ship"
+
+[fields]
+name = {{NAME_TOML}}
+# The model from the game's files. A ship without a model is drawn as the boxes of
+# its hull, and its parts are drawn as boxes too.
+{{K1}}model = "mgf_sithfighter"
+{{TSL}}# model = "my_model"
+# The middle of this model is behind the middle of the ship.
+model_at = [-1.75, 0.0, 0.4]
+mass_kg = 9000
+# The ship and its parts can have this mass together.
+max_mass_kg = 11500
+# Shots and walls hit these boxes. `half` is half the length, width and height. The
+# vehicle editor of kjk Studio shows them on the lines of the model.
+hull = [
+    { at = [-2.6, 0.0, 0.5], half = [2.9, 1.2, 1.2] }, # the body
+    { at = [-3.4, 3.0, -0.2], half = [2.1, 1.8, 1.4] }, # the wings
+    { at = [-3.4, -3.0, -0.2], half = [2.1, 1.8, 1.4] },
+    { at = [2.1, 3.4, -0.5], half = [3.4, 0.9, 0.8] }, # their long tips
+    { at = [2.1, -3.4, -0.5], half = [3.4, 0.9, 0.8] },
+]
+# How the ship flies on planets and in space. The numbers are in handling.rec.toml. A
+# ship without `air` cannot fly on a planet.
+tuning = { air = "{{ID}}:handling/my_ship_air", vacuum = "{{ID}}:handling/my_ship_space" }
+hull_points = 900
+# How far the sensors find other ships.
+sensors_m = 6000.0
+# Other ships find this one from 70% of the usual distance.
+signature = 0.7
+
+[fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [-0.6, 0.0, 0.5]
+# This seat steers the ship and fires the guns of the groups 0 and 1.
+channels = ["flight", "weapon.0", "weapon.1"]
+camera = "chase"
+# Where the character stands after getting out. The first place with room is used.
+exits = [[1.0, 6.0, -1.0], [1.0, -6.0, -1.0], [7.5, 0.0, -1.0]]
+
+# The hardpoints are the places for parts. A part fits when its kind is one of
+# `kinds` and its size is not larger than `size`.
+[fields.hardpoints.reactor]
+order = 0
+kinds = ["reactor"]
+size = 1
+at = [-2.0, 0.0, 0.4]
+half = [0.6, 0.5, 0.5]
+required = true
+
+[fields.hardpoints.gun_left]
+order = 1
+kinds = ["weapon"]
+size = 1
+at = [5.2, 4.0, -1.2]
+half = [1.0, 0.2, 0.2]
+
+[fields.hardpoints.gun_right]
+order = 2
+kinds = ["weapon"]
+size = 1
+at = [5.2, -4.0, -1.2]
+half = [1.0, 0.2, 0.2]
+
+[fields.hardpoints.shield]
+order = 3
+kinds = ["shield"]
+size = 2
+at = [-3.5, 0.0, 0.4]
+half = [0.6, 0.5, 0.5]
+
+# The booster sits at the back of the ship, where everybody sees it.
+[fields.hardpoints.booster]
+order = 4
+kinds = ["booster"]
+size = 1
+at = [-5.6, 0.0, 0.6]
+half = [0.8, 0.5, 0.5]
+
+[fields.hardpoints.utility]
+order = 5
+kinds = ["utility"]
+size = 1
+at = [-1.6, 0.0, 0.95]
+half = [0.4, 0.3, 0.2]
+
+# The parts of a new ship. Parts of kjk and of other mods can be used too.
+[fields.loadout]
+reactor = "{{ID}}:part/my_reactor"
+gun_left = "kjk.vehicles:part/light_laser_cannon"
+gun_right = "kjk.vehicles:part/light_laser_cannon"
+shield = "kjk.vehicles:part/light_shield"
+booster = "{{ID}}:part/my_booster"
+utility = "kjk.vehicles:part/chaff_launcher"

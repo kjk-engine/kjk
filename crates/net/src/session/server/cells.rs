@@ -2,7 +2,9 @@
 //! `cells_msg`).
 //!
 //! **Which form.** A session starts in the classic form. The first step after
-//! which two cells are active changes it (`Server::stepped_universe`). Every
+//! which two cells are active changes it, and so does a step with a cell of open
+//! space, because only the cell form knows crafts that a player only sees
+//! (`Server::stepped_universe`). Every
 //! player who is loaded is told that the module it plays in is now a cell
 //! (`CellActivate::adopt`), and keeps its snapshots. The host sends a player
 //! the classic form until the first `CELL_COMMANDS` of that player comes, and
@@ -41,24 +43,27 @@ use std::sync::Arc;
 use sim::action::Action;
 use sim::interest::{CellInterest, SeatInterest, Why};
 use sim::{
-    Announcement, CellFrame, CellId, CrossingEntry, Portal, Seat, SimId, Snapshot, TickInput,
+    Announcement, CellFrame, CellId, CellKind, CrossingEntry, Portal, Seat, SimId, Snapshot,
+    TickInput,
 };
 
 use super::super::cells_msg::{
     CellAction, CellActivate, CellCommands, CellConfirm, CellDeactivate, CellLoaded, CellNotice,
-    CellPlace, CellPrepare, CellStay, Crossing, Epochs, MAX_CELLS, UniversePart,
+    CellPlace, CellPrepare, CellStay, Crossing, CrossingRun, Epochs, MAX_CELLS, UniversePart,
     admit_without_cell, of_universe,
 };
 use super::super::cells_rows::{OWN_BYTES, OwnLimit, Skips, TooLarge, fits};
+use super::super::clock::time_us;
 use super::super::crossings::CrossingList;
+use super::super::drawn::Turns;
 use super::super::msg::{ClockReport, Message, can_be_of_a_cell, cells_hold};
 use super::super::parts::{HalfRate, Kind, Large, PART, Sender};
 use super::cells_job::{
     CellNow, CellsDone, CellsJob, Goal, SentView, Target, TargetCell, TargetDone,
 };
 use super::{
-    Connection, FRAGMENT_PACE_US, KEYFRAME_EVERY_US, Phase, Server, ServerEvent, Slot, applied_at,
-    attach_clock_report, has_room, lookup_view_for_base, send_control,
+    Connection, FRAGMENT_PACE_US, IDLE_EVERY, KEYFRAME_EVERY_US, Phase, Server, ServerEvent, Slot,
+    applied_at, attach_clock_report, has_room, lookup_view_for_base, send_control,
 };
 use crate::codec::{CELL_RING, CellState, Confirmed, ServerRing};
 use crate::link::Link;
@@ -67,7 +72,10 @@ use crate::{NetTime, Peer};
 
 /// How long a cell stays in a player's set after its reason has ended.
 pub const LEAVE_US: u64 = 5_000_000;
-/// A cell in which nothing changes goes in one of so many sends.
+/// A cell in which nothing changes goes in one of so many sends. The character's
+/// own cell goes at least every `IDLE_EVERY` ticks, as in the classic form,
+/// because its client makes commands only for `HORIZON` ticks past the newest
+/// snapshot of it.
 const IDLE_SENDS: u64 = 8;
 /// New gates go in so many sends, also when nothing changes in any cell. A
 /// datagram can be lost.
@@ -99,6 +107,11 @@ pub struct CellsStep<'a> {
     pub crossings: &'a [CrossingEntry],
     /// The portals that each player's character can go through now.
     pub gates: &'a BTreeMap<Seat, Vec<u32>>,
+    /// Where the cells are in the galaxy. A cell without star systems is not in it.
+    pub places: &'a BTreeMap<CellId, sim::InGalaxy>,
+    /// The crafts at the ports of stations that lead into an area, for the players in each cell
+    /// (`Universe::crafts_at_ports`). They are read in the ticks in which the server tells them.
+    pub ports: &'a BTreeMap<CellId, Vec<sim::CraftAtPort>>,
 }
 
 /// Why the host does not move some of the players to another module.
@@ -179,12 +192,15 @@ pub(super) struct SeatCells {
     set: Vec<SeatCell>,
     body: Option<SimId>,
     hidden: Arc<BTreeSet<SimId>>,
+    sealed: Arc<BTreeSet<SimId>>,
     crossings: CrossingList,
     gates: Vec<u32>,
     /// How many of the next sends have to go because the gates changed.
     gate_sends: u8,
     half: HalfRate,
     own_limit: OwnLimit,
+    /// How many bytes a send has without the crafts that the player only sees, on average.
+    other_bytes: usize,
     /// A send waits to go.
     due: bool,
     /// The job that runs for this player.
@@ -223,6 +239,8 @@ struct Stay {
     views: ServerRing<SentView>,
     confirmed: Confirmed,
     confirmed_mask: u8,
+    /// How long the crafts that the player only sees have waited.
+    turns: Turns,
     /// The newest keyframe, or the snapshot in the classic form with which the
     /// client began. It is kept until the client confirms a later snapshot.
     pinned: Option<SentView>,
@@ -250,6 +268,7 @@ impl Stay {
             loaded: adopted.is_some(),
             adopted,
             skips: Skips::default(),
+            turns: Turns::default(),
             large: Large::default(),
             keyframe_owed: false,
             keyframe_at: None,
@@ -365,7 +384,7 @@ impl SeatCells {
     }
 
     /// The cell of the character.
-    fn home(&self) -> Option<CellId> {
+    pub(super) fn home(&self) -> Option<CellId> {
         self.set.first().map(|cell| cell.interest.cell)
     }
 
@@ -446,6 +465,14 @@ fn of_a_cell(message: &Message) -> bool {
 }
 
 impl HostCells {
+    /// The epoch and the newest state of the cell in which the player's character is, if the
+    /// client has that cell.
+    pub(super) fn home_of(&self, cells: &SeatCells) -> Option<(u16, &Snapshot)> {
+        let home = cells.set.first().filter(|cell| cell.is_live())?;
+        let now = self.now.get(&home.interest.cell)?;
+        Some((home.stay.as_ref()?.epoch, &now.snapshot))
+    }
+
     fn activation(
         &self,
         cell: CellId,
@@ -590,9 +617,14 @@ impl World<'_> {
                 why: Why::Body,
                 eye: sim::FramePos::new(&now.frame, [0.0; 3]),
                 always: Vec::new(),
+                drawn: Vec::new(),
+                by_sensors: conn.view.as_ref().is_some_and(|view| view.by_sensors),
                 waited_for: false,
             })
         };
+        if let Some(view) = &conn.view {
+            (cells.hidden, cells.sealed) = (view.hidden.clone(), view.sealed.clone());
+        }
         // The client has the level. It needs the place to load the cell again
         // after the character left it.
         self.prepare(conn, &mut own, about);
@@ -640,6 +672,7 @@ impl World<'_> {
     ) {
         cells.body = wanted.body;
         cells.hidden = wanted.hidden.clone();
+        cells.sealed = wanted.sealed.clone();
         let mut had = std::mem::take(&mut cells.set);
         for interest in wanted.cells.iter().take(MAX_CELLS) {
             let known = (had.iter()).position(|cell| cell.interest.cell == interest.cell);
@@ -746,6 +779,11 @@ impl Server {
         self.abouts.insert(cell, about);
     }
 
+    /// Forgets what `cell` is. No player needs it any more, and it is not active.
+    pub fn forget_cell(&mut self, cell: CellId) {
+        self.abouts.remove(&cell);
+    }
+
     /// The cells that players have or need. The host makes them active and
     /// keeps them active.
     pub fn cells_in_use(&self) -> BTreeSet<CellId> {
@@ -811,9 +849,16 @@ impl Server {
 
     /// The host's universe took a step with `input`. This is `stepped` for a
     /// host that can have several active cells. As long as only one is active,
-    /// it does the same as `stepped_shared`.
+    /// and it is no open space, it does the same as `stepped_shared`. After
+    /// `reloaded_outside` the players are always in the cell form.
     pub fn stepped_universe(&mut self, now: NetTime, input: &TickInput, step: CellsStep<'_>) {
-        if self.cells.is_none() && step.snapshots.len() < 2 {
+        let is_space = |cell| {
+            let frame: Option<&CellFrame> = step.frames.get(cell);
+            frame.is_some_and(|frame| matches!(frame.kind, CellKind::Space))
+        };
+        let has_one = step.snapshots.len() < 2 && !step.snapshots.keys().any(is_space);
+        let is_outside = self.is_outside;
+        if self.cells.is_none() && has_one && !is_outside {
             if let Some(snapshot) = step.snapshots.get(&step.primary) {
                 self.stepped_shared(now, input, snapshot.clone());
             }
@@ -825,11 +870,16 @@ impl Server {
         self.events.extend(refused.into_iter().map(too_large));
         let classic = step.snapshots.get(&host.classic);
         let is_classic = |slot: &Slot| slot.conn.joined && !slot.conn.is_switched();
-        match classic.filter(|_| self.connections.iter().flatten().any(is_classic)) {
+        let has_classic = self.connections.iter().flatten().any(is_classic);
+        // A client that still loads the area of the install has no level for
+        // the snapshots of a cell outside of it.
+        match classic.filter(|_| has_classic && !is_outside) {
             Some(snapshot) => self.stepped_shared(now, input, snapshot.clone()),
             None => {
                 self.idle_ticks = 0;
-                self.forget_classic();
+                if !has_classic {
+                    self.forget_classic();
+                }
                 self.keep_input(now, step.tick, input);
                 self.note_step(now, step.tick, false);
             }
@@ -851,7 +901,9 @@ impl Server {
             let conn = &mut slot.conn;
             let Some(mut cells) = conn.cells.take() else {
                 let ready = conn.loaded == Some(world.epoch) && conn.bases.large.base_ready();
-                if ready && world.host.runs(world.host.classic) {
+                if ready && is_outside {
+                    conn.begin_in_cells(world.epoch);
+                } else if ready && world.host.runs(world.host.classic) {
                     world.adopt(conn, follows);
                 }
                 return;
@@ -864,6 +916,9 @@ impl Server {
             world.settle(slot, &mut cells, follows);
             slot.conn.cells = Some(cells);
         });
+        self.tell_contacts_of_cells(now, step.tick);
+        self.tell_places(now, step.tick, step.places);
+        self.tell_ports(now, step.tick, step.ports);
     }
 
     /// Forgets the snapshots of the classic form, when no player uses it.
@@ -907,11 +962,7 @@ impl Server {
         for slot in self.connections.iter_mut().flatten() {
             if !slot.conn.joined {
                 slot.conn.joined = true;
-                slot.conn.bases.forget();
-                slot.conn.cells = Some(Box::new(SeatCells {
-                    switched: true,
-                    ..SeatCells::new(self.epoch)
-                }));
+                slot.conn.begin_in_cells(self.epoch);
             }
         }
     }
@@ -987,6 +1038,8 @@ impl Server {
         self.cells = None;
         self.abouts.clear();
         for slot in self.connections.iter_mut().flatten() {
+            // The epochs of the cells begin again, so an old one says nothing about a new cell.
+            (slot.conn.place, slot.conn.ports) = (None, None);
             if let Some(cells) = slot.conn.cells.take() {
                 slot.conn.stash_unknown |= cells.switched;
             }
@@ -1123,6 +1176,7 @@ impl Server {
             Phase::Installing { .. } | Phase::Waiting { .. } => return None,
         };
         let stepped = self.last.map_or(now, |(_, at)| at);
+        let tick_us = time_us(self.config.rate, 1) as u64;
         let mut job = CellsJob {
             id: self.next_encode_id + 1,
             encode_gen: self.encode_gen,
@@ -1149,6 +1203,7 @@ impl Server {
                     now,
                     running,
                     since_us: now.since(stepped),
+                    tick_us,
                     many_seats: job.many_seats,
                 };
                 match cells.target(conn, host, &moment, &mut job.cells) {
@@ -1247,11 +1302,35 @@ impl Server {
     }
 }
 
+/// The most bytes of a send for the crafts that a player only sees and for their shots, on a slow
+/// link and on a fast one. The places of 300 ships within 8 km need 1,100 bytes in each send, and
+/// their shots 300 bytes. That is 88 KB/s.
+const DRAWN_BYTES: [usize; 3] = [300, 800, 1_400];
+/// These crafts get only what everything else leaves of so many bytes in a send, but always the
+/// first number of `DRAWN_BYTES`. With 62.5 sends in a second that is 138 KB/s.
+const SEND_BYTES: usize = 2_200;
+
+/// The bytes for the crafts that the player of `conn` only sees. `own_bytes` is what the link
+/// lets through of the other rows (`OWN_BYTES`). These crafts get what `others`, the bytes of
+/// everything else, leave of a send, and of the player's highest rate if there is one. So they
+/// lose detail first.
+fn drawn_bytes(own_bytes: usize, conn: &Connection, tick_us: u64, others: usize) -> usize {
+    let step = OWN_BYTES.iter().position(|bytes| *bytes == own_bytes);
+    let most = DRAWN_BYTES[step.unwrap_or(0)];
+    let every_us = tick_us * u64::from(conn.every.max(1));
+    let free = SEND_BYTES.saturating_sub(others).max(DRAWN_BYTES[0]);
+    let limit = conn.throttle.per_send(every_us);
+    let left = limit.map_or(free, |limit| limit.saturating_sub(others).min(free));
+    left.min(most)
+}
+
 /// The time of a send.
 struct Moment {
     now: NetTime,
     running: bool,
     since_us: u64,
+    /// How long a tick is.
+    tick_us: u64,
     /// The session has more than 4 seats.
     many_seats: bool,
 }
@@ -1350,6 +1429,7 @@ impl SeatCells {
                 }
             }
             let known = picked.iter().position(|cell| cell.cell == id);
+            let last = stay.views.newest().map_or(0, |sent| sent.state.tick);
             cells.push(TargetCell {
                 now: known.unwrap_or_else(|| {
                     picked.push(now.clone());
@@ -1362,13 +1442,18 @@ impl SeatCells {
                 own: at == 0,
                 eye: cell.interest.eye,
                 always: cell.interest.always.clone(),
+                with_idle: at == 0 && host.tick >= last + u64::from(IDLE_EVERY),
+                drawn: cell.interest.drawn.clone(),
+                by_sensors: cell.interest.by_sensors,
                 skips: std::mem::take(&mut stay.skips),
+                turns: std::mem::take(&mut stay.turns),
             });
         }
         if cells.is_empty() {
             return None;
         }
         self.sends += 1;
+        let own_bytes = self.own_limit.at(moment.now, &conn.link.stats());
         let new_gates = self.gate_sends > 0;
         self.gate_sends = self.gate_sends.saturating_sub(1);
         let crossed = self.crossings.listed(host.tick);
@@ -1377,6 +1462,7 @@ impl SeatCells {
             conn_id: conn.id,
             body: self.body,
             hidden: self.hidden.clone(),
+            sealed: self.sealed.clone(),
             crossed: crossed.map(|crossing| crossing.entity).collect(),
             universe: UniversePart {
                 tick: host.tick,
@@ -1384,13 +1470,14 @@ impl SeatCells {
                 every: conn.every,
                 time_ms: host.time_ms,
                 gates: self.gates.clone(),
-                crossings: self.crossings.run(host.tick),
+                crossings: self.known_crossings(host.tick),
             },
             with_idle: new_gates || self.sends.is_multiple_of(IDLE_SENDS),
             own_bytes: match moment.many_seats {
                 true => OWN_BYTES[0],
-                false => self.own_limit.at(moment.now, &conn.link.stats()),
+                false => own_bytes,
             },
+            drawn_bytes: drawn_bytes(own_bytes, conn, moment.tick_us, self.other_bytes),
             cells,
         })
     }
@@ -1406,6 +1493,7 @@ impl SeatCells {
                 continue;
             };
             stay.skips = done.skips;
+            stay.turns = done.turns;
             if let Some((kind, bytes)) = done.reliable {
                 match kind {
                     Kind::Difference => conn.stats.reliable_deltas += 1,
@@ -1429,6 +1517,9 @@ impl SeatCells {
             stay.views.push(done.view);
         }
         if !target.payloads.is_empty() {
+            let bytes: usize = target.payloads.iter().map(Vec::len).sum();
+            let others = bytes.saturating_sub(target.drawn_bytes);
+            self.other_bytes = (7 * self.other_bytes + others) / 8;
             conn.stats.snapshots += 1;
             conn.stats.fragments += target.payloads.len() as u64 - 1;
         }
@@ -1522,6 +1613,19 @@ impl SeatCells {
         }
     }
 
+    /// The crossings for a send. An entity can go out of sight after its crossing was listed. The
+    /// list has a number for each crossing, so the crossing stays, and its entity becomes
+    /// "nobody".
+    fn known_crossings(&self, tick: u64) -> CrossingRun {
+        let mut run = self.crossings.run(tick);
+        for crossing in &mut run.entries {
+            if self.hidden.contains(&crossing.entity) {
+                crossing.entity = sim::NOBODY;
+            }
+        }
+        run
+    }
+
     /// Whether a send is due after `tick` for a player who gets one every
     /// `every` ticks. All players in a cell get theirs after the same tick, so
     /// that one job makes them.
@@ -1578,6 +1682,19 @@ pub(super) fn action_without_cell(
 }
 
 impl Connection {
+    /// The player has no cell yet, and gets the first ones with the next
+    /// interest. Its client takes no snapshots in the classic form from now on.
+    fn begin_in_cells(&mut self, epoch: u16) {
+        self.bases.forget();
+        self.bases.due = false;
+        self.bases.encoding = None;
+        self.paced_fragments.clear();
+        self.cells = Some(Box::new(SeatCells {
+            switched: true,
+            ..SeatCells::new(epoch)
+        }));
+    }
+
     /// Reports of commands before a stop mean nothing after it.
     pub(super) fn forget_report(&mut self) {
         self.report = ClockReport::default();

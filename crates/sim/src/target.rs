@@ -44,13 +44,13 @@ pub const HOLD_MS: u64 = rules::targeting::pick::HOLD_MS;
 /// near rule's sight.
 pub const EYES: f32 = rules::targeting::pick::EYES;
 /// A creature's pick volume: a standing cylinder (metres).
-const CREATURE_RADIUS: f32 = rules::targeting::volumes::CREATURE_RADIUS;
-const CREATURE_HEIGHT: f32 = rules::targeting::volumes::CREATURE_HEIGHT;
+pub const CREATURE_RADIUS: f32 = rules::targeting::volumes::CREATURE_RADIUS;
+pub const CREATURE_HEIGHT: f32 = rules::targeting::volumes::CREATURE_HEIGHT;
 /// A placeable's, or a door's when the trace misses its brushes.
-pub(crate) const PLACEABLE_RADIUS: f32 = rules::targeting::volumes::PLACEABLE_RADIUS;
-pub(crate) const PLACEABLE_HEIGHT: f32 = rules::targeting::volumes::PLACEABLE_HEIGHT;
-pub(crate) const DOOR_RADIUS: f32 = rules::targeting::volumes::DOOR_RADIUS;
-pub(crate) const DOOR_HEIGHT: f32 = rules::targeting::volumes::DOOR_HEIGHT;
+pub const PLACEABLE_RADIUS: f32 = rules::targeting::volumes::PLACEABLE_RADIUS;
+pub const PLACEABLE_HEIGHT: f32 = rules::targeting::volumes::PLACEABLE_HEIGHT;
+pub const DOOR_RADIUS: f32 = rules::targeting::volumes::DOOR_RADIUS;
+pub const DOOR_HEIGHT: f32 = rules::targeting::volumes::DOOR_HEIGHT;
 /// A downed body's: lying on the floor.
 const BODY_RADIUS: f32 = rules::targeting::volumes::BODY_RADIUS;
 const BODY_HEIGHT: f32 = rules::targeting::volumes::BODY_HEIGHT;
@@ -87,6 +87,29 @@ pub fn revivable(entity: &EntityState) -> bool {
         fighter.downed()
             && (matches!(entity.kind, Kind::Avatar(_)) || fighter.mind.leader.is_some())
     })
+}
+
+/// Whether the creature `entity` is an enemy of the player's character `who`. `None` stands for
+/// the players in general. `faction` is the creature's faction of the game, and `is_enemy` is
+/// what the caller makes of it. `is_enemy` counts unless one of the two has a faction of a mod, a
+/// group of players, an agreement or a price on its head.
+pub fn is_enemy_of(
+    standing: crate::module::Standing<'_>,
+    (entity, faction): (&EntityState, u8),
+    who: Option<SimId>,
+    is_enemy: bool,
+) -> bool {
+    let other = crate::module::Side {
+        id: entity.id.0,
+        faction,
+        party: crate::party_member(entity),
+    };
+    let own = crate::module::Side {
+        id: who.map_or(u32::MAX, |who| who.0),
+        faction: crate::combat::sheet::factions::PLAYER,
+        party: true,
+    };
+    standing.are_enemies(other, own, is_enemy)
 }
 
 /// What may be done to a party member's body: revived while it is down.
@@ -197,7 +220,7 @@ impl Candidate {
             .map_or(own, |drawn| own.fmin(drawn.flat_distance(feet)))
     }
 
-    fn middle(&self) -> Vec3 {
+    pub fn middle(&self) -> Vec3 {
         self.up(0.5)
     }
 
@@ -262,7 +285,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
     // creatures. An invisible creature that is not hostile to the party,
     // such as a neutral character who speaks, stays in. The player can still
     // talk to it or use it.
-    let standing = level.module().map(|module| snapshot.standings(module));
+    let standing = snapshot.standings_in(level);
     let viewer = crate::module::Side {
         id: me.map_or(u32::MAX, |me| me.0),
         faction: crate::combat::sheet::factions::PLAYER,
@@ -328,11 +351,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
                     if facts.useable || {
                         let fallback = crate::snapshot::ObjectState::default();
                         let state = entity.object.as_ref().unwrap_or(&fallback);
-                        hostile_placeable(
-                            facts,
-                            state,
-                            level.module().map(|module| snapshot.standings(module)),
-                        )
+                        hostile_placeable(facts, state, snapshot.standings_in(level))
                     } =>
                 {
                     (PLACEABLE_RADIUS, PLACEABLE_HEIGHT)
@@ -403,7 +422,7 @@ pub fn candidates(level: &Level, snapshot: &Snapshot, me: Option<SimId>) -> Vec<
 /// their consoles, 1.1 to 1.7 m up) from the floor up past it; one over
 /// no floor (in a wall's alcove) about where it hangs. Its height and
 /// the volume's as they are with no navigation mesh to tell.
-fn hung(level: &Level, at: Vec3, height: f32) -> (f32, f32) {
+pub fn hung(level: &Level, at: Vec3, height: f32) -> (f32, f32) {
     let Some(nav) = level.nav() else {
         return (at[2], height);
     };
@@ -470,23 +489,16 @@ pub fn in_sight_near_with_rules(
 /// player with its feet at `user`: the line to its middle or its top
 /// (`in_sight_near`, Peragus' consoles), or the line a use looks along
 /// (`seen_at_action_point`).
-fn seen(
-    level: &Level,
-    states: Option<&[u8]>,
-    from: Vec3,
-    user: Vec3,
-    candidate: &Candidate,
-) -> bool {
-    body_seen(level, states, from, candidate)
-        || seen_at_action_point(level, states, from, user, candidate)
+fn seen(sight: &Sight<'_>, from: Vec3, user: Vec3, candidate: &Candidate) -> bool {
+    body_seen(sight, from, candidate) || seen_at_action_point(sight, from, user, candidate)
 }
 
 /// Whether the line from `from` (metres) to `candidate`'s middle or its top
 /// is clear (`in_sight_near`).
-fn body_seen(level: &Level, states: Option<&[u8]>, from: Vec3, candidate: &Candidate) -> bool {
+fn body_seen(sight: &Sight<'_>, from: Vec3, candidate: &Candidate) -> bool {
     [0.5, 1.0]
         .into_iter()
-        .any(|share| in_sight_near(level, states, from, candidate.up(share), candidate.index))
+        .any(|share| sight.sees(from, candidate.up(share), candidate.index))
 }
 
 /// Whether the line from `from` to where a use by a player with its feet at
@@ -496,16 +508,10 @@ fn body_seen(level: &Level, states: Option<&[u8]>, from: Vec3, candidate: &Candi
 /// force cage round Lonna Vash's body on Korriban, which a player could
 /// search only by jumping over the cage. One with its action point behind
 /// a wall stays hidden.
-fn seen_at_action_point(
-    level: &Level,
-    states: Option<&[u8]>,
-    from: Vec3,
-    user: Vec3,
-    candidate: &Candidate,
-) -> bool {
+fn seen_at_action_point(sight: &Sight<'_>, from: Vec3, user: Vec3, candidate: &Candidate) -> bool {
     candidate
         .action_sight(user)
-        .is_some_and(|to| in_sight_near(level, states, from, to, candidate.index))
+        .is_some_and(|to| sight.sees(from, to, candidate.index))
 }
 
 /// Where along `look` (metres from its start) it enters `candidate`'s
@@ -541,6 +547,36 @@ fn enters(look: &Look, candidate: &Candidate) -> Option<f32> {
         .find(|&t| t >= 0.0 && inside_z(t))
 }
 
+/// What the player can see: the level with its doors as `states` has them, and whoever is seen
+/// through a doorway into another cell.
+///
+/// `elsewhere` answers for a line from one place to another (metres) that ends at the object with
+/// this number, when one of its ends is in another cell. It says whether the line gets there, and
+/// `None` for a line that stays in this level.
+#[derive(Clone, Copy)]
+pub struct Sight<'a> {
+    pub level: &'a Level,
+    pub states: Option<&'a [u8]>,
+    pub elsewhere: &'a dyn Fn(Vec3, Vec3, u32) -> Option<bool>,
+}
+
+impl<'a> Sight<'a> {
+    /// In this level alone.
+    pub fn here(level: &'a Level, states: Option<&'a [u8]>) -> Self {
+        Sight {
+            level,
+            states,
+            elsewhere: &|_, _, _| None,
+        }
+    }
+
+    /// `in_sight_near`, also from one cell into another.
+    pub fn sees(&self, from: Vec3, to: Vec3, index: u32) -> bool {
+        (self.elsewhere)(from, to, index)
+            .unwrap_or_else(|| in_sight_near(self.level, self.states, from, to, index))
+    }
+}
+
 /// The object `look` picks among `candidates` (see the module
 /// documentation), by its number.
 pub fn pick(
@@ -550,6 +586,17 @@ pub fn pick(
     looker: &Looker,
     candidates: &[Candidate],
 ) -> Option<u32> {
+    pick_in_sight(&Sight::here(level, states), look, looker, candidates)
+}
+
+/// `pick` with whoever is seen through a doorway.
+pub fn pick_in_sight(
+    sight: &Sight<'_>,
+    look: &Look,
+    looker: &Looker,
+    candidates: &[Candidate],
+) -> Option<u32> {
+    let (level, states) = (sight.level, sight.states);
     // Clear of the player's body where it must be (`Candidate::ahead`).
     let clear = |candidate: &&Candidate| {
         let (dx, dy) = (
@@ -571,8 +618,13 @@ pub fn pick(
     // The ray as it meets objects (a placeable is picked by its own body),
     // and as far as the player sees along it, past every placeable.
     let trace = ray(states);
-    let sight = level.sight_states(states, None);
-    let solid = ray(sight.as_deref().or(states)).fraction * length;
+    let past = level.sight_states(states, None);
+    let solid = ray(past.as_deref().or(states)).fraction * length;
+    // Whether the ray gets as far as `t` to a candidate in another cell, or from one.
+    let elsewhere = |t: f32, index: u32| {
+        let at = math::mad(look.from, t, look.forward);
+        (sight.elsewhere)(look.from, at, index).map(|reaches| reaches && t <= length)
+    };
     // The nearest of all hits along the ray wins, as in KOTOR: a creature
     // before a placeable's drawn mesh is picked, one behind it is not.
     let hit = candidates
@@ -585,15 +637,17 @@ pub fn pick(
                 // A volume poking through a wall is not hit through it, but
                 // one used from an action point in sight is.
                 let volume = enters(look, candidate).filter(|t| {
-                    (*t <= solid && body_seen(level, states, look.from, candidate))
-                        || seen_at_action_point(level, states, look.from, looker.feet, candidate)
+                    elsewhere(*t, candidate.index).unwrap_or_else(|| {
+                        (*t <= solid && body_seen(sight, look.from, candidate))
+                            || seen_at_action_point(sight, look.from, looker.feet, candidate)
+                    })
                 });
                 // A drawn mesh is hit where the ray meets it before a wall.
                 let drawn = candidate
                     .drawn
                     .as_ref()
                     .and_then(|drawn| drawn.entered(look))
-                    .filter(|t| *t <= solid.fmin(length));
+                    .filter(|t| elsewhere(*t, candidate.index).unwrap_or(*t <= solid.fmin(length)));
                 volume.into_iter().chain(drawn).reduce(fmin)?
             };
             Some((at, candidate.index))
@@ -610,7 +664,7 @@ pub fn pick(
         .filter_map(|candidate| {
             let to = math::sub(candidate.middle(), look.from);
             let cos = math::dot(to, look.forward) / math::length(to).fmax(1e-6);
-            (cos >= cone && seen(level, states, look.from, looker.feet, candidate))
+            (cos >= cone && seen(sight, look.from, looker.feet, candidate))
                 .then_some((cos, candidate.index))
         })
         .max_by(|a, b| a.0.total_cmp(&b.0));
@@ -623,7 +677,7 @@ pub fn pick(
     candidates
         .iter()
         .filter(clear)
-        .filter(|candidate| seen(level, states, eyes, looker.feet, candidate))
+        .filter(|candidate| seen(sight, eyes, looker.feet, candidate))
         .filter_map(|candidate| {
             crate::containers::ahead(looker.feet, looker.facing, candidate.feet)
                 .map(|distance| (distance, candidate.index))
@@ -648,7 +702,7 @@ pub fn stepping(
     looker: &Looker,
     candidates: &[Candidate],
 ) -> Vec<(f32, u32)> {
-    stepping_placed(level, states, look, looker, candidates)
+    stepping_in_sight(&Sight::here(level, states), look, looker, candidates)
 }
 
 /// The objects of `stepping`'s list, by their numbers, in its order.
@@ -666,11 +720,9 @@ pub fn nearest_step(placed: &[(f32, u32)]) -> Option<u32> {
         .map(|(_, index)| *index)
 }
 
-/// `stepping`'s objects in its order, each with its bearing from the way
-/// the view faces (degrees across the floor, to the right above 0).
-fn stepping_placed(
-    level: &Level,
-    states: Option<&[u8]>,
+/// `stepping` with whoever is seen through a doorway.
+pub fn stepping_in_sight(
+    sight: &Sight<'_>,
     look: &Look,
     looker: &Looker,
     candidates: &[Candidate],
@@ -685,7 +737,7 @@ fn stepping_placed(
     let mut placed: Vec<(f32, u32)> = candidates
         .iter()
         .filter(|candidate| candidate.flat_distance(looker.feet) <= RANGE)
-        .filter(|candidate| seen(level, states, eyes, looker.feet, candidate))
+        .filter(|candidate| seen(sight, eyes, looker.feet, candidate))
         .map(|candidate| {
             let to = math::sub(candidate.middle(), looker.feet);
             let along = to[0] * ahead[0] + to[1] * ahead[1];
@@ -723,6 +775,11 @@ pub enum Choice {
     Close,
     /// A creature that speaks.
     Talk,
+    /// A creature that carries characters: the first free seat on it
+    /// (`Action::EnterSeat`).
+    Ride {
+        seat: u8,
+    },
     /// Security, with a spike the party carries (by script object id) or
     /// none.
     Unlock {
@@ -776,6 +833,41 @@ pub fn bash(
 ) -> Vec<Choice> {
     if offered && bashable(facts, state) {
         choices.push(Choice::Bash);
+    }
+    choices
+}
+
+/// The first free seat on the creature `id`, when a mod's record says that
+/// characters can ride it.
+pub fn saddle(level: &Level, snapshot: &Snapshot, id: SimId) -> Option<u8> {
+    let (body, seats) = craft_of(snapshot, id)?;
+    let mount = level.vehicles().mount(body.class)?;
+    let mut both = mount.seats.seats.iter().zip(&seats.0);
+    let free = both.position(|(seat, taken)| taken.occupant.is_none() && !seat.is_locked(taken))?;
+    u8::try_from(free).ok()
+}
+
+fn craft_of(
+    snapshot: &Snapshot,
+    id: SimId,
+) -> Option<(&sim_world::craft::CraftBody, &sim_world::craft::Seats)> {
+    let (_, state) = snapshot.crafts.iter().find(|(craft, _)| *craft == id)?;
+    state.body.as_ref().zip(state.seats.as_ref())
+}
+
+/// `choices` with the ride on a creature that has a free `seat` (`saddle`). A
+/// creature with a conversation is talked to first, because a quest may need it.
+/// Any other creature is ridden first.
+pub fn ride(
+    mut choices: Vec<Choice>,
+    facts: &crate::module::ObjectData,
+    seat: Option<u8>,
+    hostile: bool,
+) -> Vec<Choice> {
+    if let Some(seat) = seat.filter(|_| !hostile) {
+        let first = facts.conversation.is_empty();
+        let at = if first { 0 } else { choices.len() };
+        choices.insert(at, Choice::Ride { seat });
     }
     choices
 }
@@ -913,12 +1005,13 @@ pub fn kits(choices: Vec<Choice>, kits: &[u32]) -> Vec<Choice> {
 /// What a choice asks of the host (`crate::action`): none for a revive,
 /// whose body goes as `Action::Revive` when its hold begins and which the
 /// player's held use does (`Reviving`), nor for an item, whose user and
-/// target go as `Action::UseItem`.
+/// target go as `Action::UseItem`, nor for a ride, which goes as
+/// `Action::EnterSeat`.
 pub fn ask(choice: Choice, object: u32, kind: ObjectKind) -> Option<crate::action::Action> {
     use crate::action::{Action, Verb};
     let verb = match (choice, kind) {
         (Choice::Unlock { spike }, _) => return Some(Action::Unlock { object, spike }),
-        (Choice::Revive | Choice::Item { .. }, _) => return None,
+        (Choice::Revive | Choice::Item { .. } | Choice::Ride { .. }, _) => return None,
         (Choice::Disarm, _) => return Some(Action::Disarm(object)),
         (Choice::Recover, _) => return Some(Action::Recover(object)),
         (Choice::Mine { kit }, _) => return Some(Action::Mine { object, kit }),
@@ -938,6 +1031,7 @@ pub fn reach(choice: Choice, kind: ObjectKind) -> f32 {
     match choice {
         Choice::Item { reach_dm, .. } => return f32::from(reach_dm) / 10.0,
         Choice::Disarm | Choice::Recover => return crate::traps::REACH_M,
+        Choice::Ride { .. } => return rules::vehicles::seats::REACH_M,
         _ => {}
     }
     match ask(choice, 0, kind) {
@@ -1095,6 +1189,21 @@ impl Spot {
         feet: Vec3,
         player: &crate::motion::MotionState,
     ) -> Spot {
+        let target = (index, kind);
+        let book = &rules::DEFAULTS;
+        Spot::in_snapshot_with_rules(level, snapshot, target, choice, feet, player, book)
+    }
+
+    /// [`Self::in_snapshot`] reading a live [`rules::RuleBook`] for the reach of a ride.
+    pub fn in_snapshot_with_rules(
+        level: &Level,
+        snapshot: &Snapshot,
+        (index, kind): (u32, ObjectKind),
+        choice: Choice,
+        feet: Vec3,
+        player: &crate::motion::MotionState,
+        book: &rules::RuleBook,
+    ) -> Spot {
         let from = feet_of(player);
         let instances = Instances::in_snapshot(level, snapshot);
         let facts = entity(snapshot, index).and_then(|entity| instances.of_entity(entity));
@@ -1109,6 +1218,20 @@ impl Spot {
             && math::flat_distance(body, from) < math::flat_distance(spot.at, from)
         {
             spot.at = body;
+        }
+        // A rider gets on beside the creature and not at its feet.
+        if let Choice::Ride { seat } = choice
+            && let Some((body, _)) =
+                entity(snapshot, index).and_then(|creature| craft_of(snapshot, creature.id))
+            && let Some(mount) = level.vehicles().vehicle(body.class)
+        {
+            let far = |at: &Vec3| math::length(math::sub(*at, from));
+            let beside = (mount.exits(usize::from(seat)).into_iter())
+                .map(|at| body.body.point(at).map(|metres| metres as f32))
+                .min_by(|a, b| far(a).total_cmp(&far(b)));
+            spot.at = beside.unwrap_or(spot.at);
+            spot.reach = ride_reach(book.vehicles.seats.reach_m);
+            spot.within = spot.reach * ARRIVE;
         }
         spot
     }
@@ -1139,6 +1262,14 @@ fn arrival(choice: Choice, kind: ObjectKind) -> f32 {
         Choice::Disarm | Choice::Recover => trap_stand_off() + TRAP_ARRIVE_M,
         _ => reach(choice, kind) * ARRIVE,
     }
+}
+
+/// How far across the floor (metres) a character rides a creature from, when it
+/// reaches `reach` metres. The reach counts from the middle of the character,
+/// which is over the floor.
+fn ride_reach(reach: f32) -> f32 {
+    let high = crate::motion::SOLE_Z * UNIT;
+    (reach * reach - high * high).fmax(0.0).sqrt()
 }
 
 /// Whether `choice` is a skill's use the host breaks off when its user
@@ -1845,8 +1976,3 @@ impl Hold {
         self.target
     }
 }
-
-#[cfg(feature = "probes")]
-mod probes;
-#[cfg(feature = "probes")]
-pub use probes::{action_point_probes, cage_probes, drawn_probes, probes};

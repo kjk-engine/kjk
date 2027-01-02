@@ -1,0 +1,105 @@
+[mod]
+id = "settlers"
+name = "Settlers (Sample Project)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "k1"
+tier = 2
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "A world for a server with many players. Each settler has credits, a speeder that comes when it is called, and parts for ships that are never the same twice. The project's own program approves every trade."
+
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1", "kjk.economy@1", "kjk.vehicle@1", "kjk.faction@1", "kjk.view_tables@1"]
+
+[capabilities]
+scripts = true
+records = true
+kv = true
+ui = true
+inputs = true
+
+[kv]
+max_bytes = 256
+max_keys = 4
+all_peers_max_bytes = 0
+
+# Everybody who has got the first credits. The keys are permanent numbers of characters.
+[tables.settlers]
+key = "u64"
+value = "var:1"
+max_rows = 20_000
+
+# The speeder that a settler has called, with the permanent numbers of both.
+[tables.speeders]
+key = "u64"
+value = "var:24"
+max_rows = 20_000
+
+# Everybody whose speeder is on its way, by their permanent numbers.
+[tables.calls]
+key = "u64"
+value = "var:1"
+max_rows = 256
+
+# Who paid for the last engine of a ship, by the number of the ship.
+[tables.fittings]
+key = "u64"
+value = "var:24"
+max_rows = 4_096
+
+# What somebody has paid for and has not got yet, by the number of the trade.
+[tables.orders]
+key = "u64"
+value = "var:48"
+max_rows = 4_096
+
+[scripts]
+entry = "scripts/settlers.rhai"
+priority = 0
+# The remote control for the speeder. Only this item calls `on_item_use`.
+items = ["settlers_remote"]
+
+[events.subscribe]
+"screen.*" = true
+"trade.accepted" = true
+"trade.refused" = true
+"vehicle.created" = true
+"change.refused" = true
+
+# The key that opens the datapad.
+[inputs.datapad]
+name = "Datapad"
+default_key = "Shift+KeyP"
+kind = "action"
+tag = 1
+
+# The rules for a server that runs all the time. The program in `host/` approves the trades.
+[session]
+seats = 64
+guests = "character"
+clock = "fixed"
+trade_approval_s = 10
+conversations = "private"
+pause = "nobody"
+defeat = "safe_place"
+absent = "disappears"
+new_module = "group"
+save_every_min = 1
+players = "neutral"
+attack_mark_s = 180
+agreements = "asked"
+helpers = "joins"
+
+[session.belongs_to]
+credits = "character"
+items = "character"
+experience = "character"
+reputation = "character"
+quests = "world"
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

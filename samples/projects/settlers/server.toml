@@ -1,0 +1,21 @@
+# The settings of the server on one computer (docs/SERVER.md). Each star system has a process of
+# its own.
+folder = "saves"
+secret = "change this before others can reach the server"
+directory = "127.0.0.1:9200"
+seats = 64
+ship = "settlers:vehicle/ferry"
+ships = 4
+recordings = 60
+
+[[universes]]
+planet = "settlers:body/farhold"
+systems = ["settlers:system/farhold"]
+listen = "0.0.0.0:9201"
+address = "127.0.0.1:9201"
+
+[[universes]]
+planet = "settlers:body/brine"
+systems = ["settlers:system/brine"]
+listen = "0.0.0.0:9202"
+address = "127.0.0.1:9202"

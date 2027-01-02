@@ -3091,9 +3091,12 @@ impl ProbeMod {
 
     fn save(&self, file: &str, text: &str) -> Result<(), String> {
         let path = self.0.join(file);
-        (path.parent().map_or(Ok(()), std::fs::create_dir_all))
-            .and_then(|()| std::fs::write(&path, text))
-            .map_err(|error| format!("{}: {error}", path.display()))
+        (path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or(Ok(()), std::fs::create_dir_all))
+        .and_then(|()| std::fs::write(&path, text))
+        .map_err(|error| format!("{}: {error}", path.display()))
     }
 
     fn mods(&self) -> Vec<record::ModSource> {

@@ -1523,7 +1523,7 @@ fn determinism_save_load_and_live_mid_combat_switch() {
             *last = step(world, *tick, &inp, dt, StepReason::Authority);
         };
 
-    let (level, start): (Level, Snapshot) = sim::timing::crowd(6, true, 0);
+    let (level, start): (Level, Snapshot) = sim_probes::timing::crowd(6, true, 0);
     let level = level.with_combat_modes(classic_registry());
     let mut wa = SimWorld::from_snapshot(&start, level.clone()).expect("wa");
     let mut wb = SimWorld::from_snapshot(&start, level.clone()).expect("wb");

@@ -73,16 +73,31 @@ fn component_mount_limits_are_enforced_and_name_mods() {
     );
     assert!(session::mod_hooks::resolve_components(&[ok_auth]).is_ok());
 
-    // Over 512 B/char authority_only across two components: refused naming mod and 512 limit.
-    let over_auth = solved_with_components(
-        "auth-heavy",
-        "[components.a]\nmax = 300\nsync = \"authority_only\"\n\
-         [components.b]\nmax = 220\nsync = \"authority_only\"\n",
-    );
+    // 4 KiB authority_only in one mod: allowed. One byte more: refused naming mod and limit.
+    let blocks = |count: usize, last: usize| {
+        let block = |nth: usize, max: usize| {
+            format!("[components.c{nth}]\nmax = {max}\nsync = \"authority_only\"\n")
+        };
+        let whole: String = (1..count).map(|nth| block(nth, 512)).collect();
+        format!("{whole}{}", block(count, last))
+    };
+    let full = solved_with_components("auth-heavy", &blocks(8, 512));
+    assert!(session::mod_hooks::resolve_components(std::slice::from_ref(&full)).is_ok());
+    let over_auth = solved_with_components("auth-heavy", &blocks(9, 1));
     let err = session::mod_hooks::resolve_components(&[over_auth])
-        .expect_err("over 512 B/char authority_only must be refused");
+        .expect_err("over 4 KiB authority_only must be refused");
     assert!(err.contains("auth-heavy"), "{err}");
-    assert!(err.contains("512"), "{err}");
+    assert!(err.contains("4096"), "{err}");
+
+    // A mod within its own 512 B is not the one to blame when another mod takes too much.
+    let small = solved_with_components(
+        "auth-small",
+        "[components.notes]\nmax = 512\nsync = \"authority_only\"\n",
+    );
+    let err = session::mod_hooks::resolve_components(&[full, small])
+        .expect_err("over 4 KiB authority_only of two mods must be refused");
+    assert!(err.contains("auth-heavy"), "{err}");
+    assert!(!err.contains("auth-small"), "{err}");
 }
 
 #[derive(Clone, Copy)]

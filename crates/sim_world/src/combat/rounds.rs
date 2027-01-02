@@ -15,7 +15,9 @@
 //!   round holds one attack action a side of 1500 ms.
 //! - **A feat attack** swings its feat's own clip by the attacker's class
 //!   (`feat_swing`): a baton's Critical Strike and Power Attack `g1a1`, its
-//!   Flurry `g1a2`; a blade's `f<class>a1` to `f<class>a4`.
+//!   Flurry `g1a2`; a blade's `f<class>a1` to `f<class>a4`. KOTOR 2 has a
+//!   clip for each rank of the first three and names them with a letter at
+//!   the end, `f<class>a1a` for the basic feat, then `b` and `c`.
 //! - **The answer.** `combatanimations.2da`, by the swing's
 //!   `animations.2da` row, names the target's clip for a parry, a dodge and
 //!   a hit by the target's class (a creature model's is 0), and the
@@ -160,7 +162,8 @@ pub fn swing_name(class: u8, round: Round, variant: u8) -> String {
 }
 
 /// Ordered clip-name candidates for a feat attack by an attacker of `class`,
-/// from highest feat tier (`c` -> `b` -> base) down to K1-compatible fallback.
+/// from the feat's own rank (KOTOR 2's `c`, `b` or `a`) down to KOTOR 1's one
+/// clip for all ranks, which has no letter.
 pub fn feat_swing_candidates(feat: u16, class: u8) -> Vec<String> {
     use crate::combat::sheet::feats;
     if feats::RAPID_SHOT.contains(&feat) {
@@ -190,12 +193,8 @@ pub fn feat_swing_candidates(feat: u16, class: u8) -> Vec<String> {
     let mut out = Vec::new();
     let push_tiers = |out: &mut Vec<String>, prefix: &str| {
         if n != 4 {
-            if tier >= 2 {
-                out.push(format!("{prefix}{n}c"));
-            }
-            if tier >= 1 {
-                out.push(format!("{prefix}{n}b"));
-            }
+            let ranks = ['a', 'b', 'c'].iter().take(tier + 1).rev();
+            out.extend(ranks.map(|rank| format!("{prefix}{n}{rank}")));
         }
         out.push(format!("{prefix}{n}"));
     };
@@ -214,10 +213,19 @@ pub fn feat_swing_candidates(feat: u16, class: u8) -> Vec<String> {
     out
 }
 
-/// A feat attack's preferred clip name for an attacker of `class`
-/// (`feat_swing_candidates`).
-pub fn feat_swing(feat: u16, class: u8) -> Option<String> {
-    feat_swing_candidates(feat, class).into_iter().next()
+/// The feat attack the clip `name` (lowercase) swings, by its number: 1
+/// Critical Strike, 2 Flurry, 3 Power Attack, 4 the Force Jump. It reads the
+/// names of both games, `f<class>a<number>` and KOTOR 2's with the letter of
+/// the feat's rank at the end. None for any other clip.
+pub fn feat_attack_of(name: &str) -> Option<u8> {
+    let (class, attack) = name.strip_prefix('f')?.split_once('a')?;
+    if class.is_empty() || !class.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    match attack.as_bytes() {
+        [n @ b'1'..=b'4'] | [n @ b'1'..=b'3', b'a'..=b'c'] => Some(n - b'0'),
+        _ => None,
+    }
 }
 
 impl Table {
@@ -225,6 +233,14 @@ impl Table {
     #[inline]
     pub fn row(&self, name: &str) -> Option<u16> {
         self.rows.get(name).copied()
+    }
+
+    /// The row of the clip the feat attack `feat` swings for an attacker of
+    /// `class`: the first of `feat_swing_candidates` the table has.
+    pub fn feat_row(&self, feat: u16, class: u8) -> Option<u16> {
+        feat_swing_candidates(feat, class)
+            .iter()
+            .find_map(|name| self.row(name))
     }
 
     /// The row `by` swings or fires at `target`: its feat's clip where it uses
@@ -240,11 +256,7 @@ impl Table {
         die: impl FnOnce(u8) -> u8,
     ) -> Option<u16> {
         let class = by.class();
-        if let Some(row) = feat.and_then(|feat| {
-            feat_swing_candidates(feat, class)
-                .into_iter()
-                .find_map(|name| self.row(&name))
-        }) {
+        if let Some(row) = feat.and_then(|feat| self.feat_row(feat, class)) {
             return Some(row);
         }
         if by.ranged() {

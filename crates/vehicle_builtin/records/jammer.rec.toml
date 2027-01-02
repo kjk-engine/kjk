@@ -1,0 +1,21 @@
+schema = 1
+record = "kjk.vehicles:part/jammer"
+
+# A jammer against guided missiles (ECM). The key for the countermeasures starts it. It works for
+# the whole side. While it lasts, no enemy within its reach can lock a missile.
+[fields]
+name = "Jammer"
+kind = "utility"
+size = 1
+mass_kg = 180
+price = 2500
+points = 100
+power_draw = 1
+
+[fields.active]
+effect = "ecm"
+slot = "countermeasures"
+duration_ms = 5000
+cooldown_ms = 20000
+power_draw = 4
+reach_m = 2000

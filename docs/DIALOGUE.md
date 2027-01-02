@@ -7,7 +7,7 @@ through the snapshot and answer with a field of their command.
 
 ## The contract with the scripts
 
-Agreed before either side builds on it (AGENT.md, "contract first").
+Agreed before either side builds on it (AGENTS.md, "contract first").
 Additions are fine; a change to anything below is reported to the other
 side.
 
@@ -212,10 +212,16 @@ where they part, the choice is ours and named.
   less the arc and 1°, and not at all within the arc (its head follows,
   view side); a body on the head-follow lock list, or with no arc
   ([verify] a 0 arc read as a head that can't follow), turns fully; one
-  on the lock-orientation list does not turn. A creature turns by default.
-  A script's `SetOrientOnClick(FALSE)` stops it, and so does a
-  `NotReorienting` of 1 in its creature file
-  (`ObjectData::not_reorienting`). Both games use one flag for the file
+  on the lock-orientation list does not turn, and neither does one whose
+  creature file does not let it walk (walk rate 0). A conversation on a
+  computer's screen (`ConversationType` 1) turns nobody. A body that lies
+  down does not turn in kjk (`Character::lying`, QUIRKS.md Q-0791).
+  When a player uses a creature to start a conversation, the creature turns
+  fully to that player before its first line, whatever its head arc
+  (`face_asker`). Only this turn is switched off by a script's
+  `SetOrientOnClick(FALSE)` or by a `NotReorienting` of 1 in the creature
+  file (`ObjectData::not_reorienting`). The turns at the starts of lines go
+  on. Both games use one flag for the file
   field and the routine, so `SetOrientOnClick(TRUE)` turns it on again,
   even for a creature whose file says 1. A script's last call wins over
   the file (`State::orient_on_click`). Between starts nothing turns them,
@@ -225,8 +231,10 @@ where they part, the choice is ours and named.
   arcs, view side (`game::cast`'s `Head`): eased at 10 rad/s
   [verify the exe's "10"], after the body's pose, back ahead once the
   line's pair changes; not on the head-follow lock list, nor in an
-  animated cut or a staged conversation (its bodies on their stunt
-  clips).
+  animated cut, nor for a body that the shown line poses on a stunt clip
+  (`cast::on_stunts`). The other lines of a conversation with a
+  `StuntList` turn the heads as in any conversation (Kreia's
+  `101kreia`).
 - **Conditions** run for the owner. TSL's two combine by `Logic` (0 and,
   1 or), each turned by its `Not`. A missing script, or one that returns
   no int, counts as FALSE before its `Not` is applied, so a link with
@@ -410,8 +418,10 @@ where they part, the choice is ours and named.
   `GetCameraAnimationName` tables map each run's 29th clip to its 39th
   (`cut039*`; `QUIRKS.md` Q-0360), while creature `AnimList` clips use
   `CSWCAnimBase::GetAnimationName` (`cut029*`).
-- **Talking** (render only; outside animated cutscenes and staged
-  conversations): a conversation's speaker (`Conversation::speaker`, the
+- **Talking** (render only; outside animated cutscenes, and not on a line
+  that poses the speaker on a stunt clip, `cast::on_stunts`; a
+  `StuntList` alone stops nobody from talking, in either game): a
+  conversation's speaker (`Conversation::speaker`, the
   entry's; never the PC for its replies) loops its chain's `tlknorm`
   standing, from its first of the lines it says running until another
   speaks or the conversation ends, the replies offered between included,
@@ -847,6 +857,8 @@ kjk play --stage end_m01ab --arrive end_explode04 --skill computer=8 \
   system; clients predict it from the snapshot, so what the host's
   scripts decide is corrected: its start and end, and the turns a line's
   start gives a held player's yaw (a guest sees its body turn then).
+  The pilot of a ship stays in the seat, and the ship flies on with the
+  throttle or the order that it had (`docs/VEHICLES.md`).
 - **Co-op**. Two players can be in two conversations at once,
   and a player can leave one until it has locked them into the story.
   The scripts still see one PC, the host's character. One player

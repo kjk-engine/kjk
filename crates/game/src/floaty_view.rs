@@ -189,7 +189,16 @@ fn show(
             }),
         );
     }
-    let generation = swap.map(|swap| swap.generation);
+    let step = |was: Option<u32>| swap.as_ref()?.step_since(was?);
+    let generation = swap.as_ref().map(|swap| swap.generation);
+    // The numbers float on over the same characters after a step through a
+    // doorway.
+    if step(damages.generation).is_some() {
+        damages.generation = generation;
+    }
+    if step(mod_floaties.generation).is_some() {
+        mod_floaties.generation = generation;
+    }
     if damages.generation != generation {
         *damages = Damages {
             generation,

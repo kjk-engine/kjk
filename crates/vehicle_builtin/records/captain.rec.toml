@@ -1,0 +1,14 @@
+schema = 1
+record = "kjk.vehicles:pilot/captain"
+
+# Commands a large ship. It keeps the left or the right side to its enemy.
+[fields]
+model = "captain"
+sight_m = 12000.0
+keep_m = 3000.0
+side = "broadside"
+speed_share = 0.4
+turn_share = 1.0
+settle_s = 3.0
+avoid_s = 10.0
+chaff_m = 1000.0

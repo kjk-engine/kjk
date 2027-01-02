@@ -1,0 +1,33 @@
+[package]
+name = "settlers_host"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The program of the sample project Settlers: a server without a window that approves the trades of its players (samples/projects/settlers)."
+
+[[bin]]
+name = "settlers-server"
+path = "src/main.rs"
+
+# No Bevy app and no renderer. A project uses only these crates of kjk and only their public parts.
+[dependencies]
+ctrlc = { version = "3.5.2", features = ["termination"] }
+kjk_server.workspace = true
+record.workspace = true
+rules.workspace = true
+session = { workspace = true, features = ["script-mods"] }
+sim.workspace = true
+sim_core.workspace = true
+
+[features]
+# Players for the check `examples/settle.rs`.
+checks = ["kjk_server/probes"]
+
+[[example]]
+name = "settle"
+required-features = ["checks"]
+
+[lints]
+workspace = true

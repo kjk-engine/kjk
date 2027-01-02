@@ -35,7 +35,7 @@ pub fn skeleton() -> Result<SkeletonData, String> {
 /// every bone by an angle of its own. With `nudged`, the first lent frame
 /// turns its second bone 10 degrees further, so set a's first sequence
 /// differs by one key.
-pub(super) fn lent_skeleton(own: &SkeletonData, nudged: bool) -> Result<SkeletonData, String> {
+pub fn lent_skeleton(own: &SkeletonData, nudged: bool) -> Result<SkeletonData, String> {
     let bones = own.bones().len();
     let mut keys = Vec::new();
     let mut pool = Vec::new();
@@ -75,7 +75,7 @@ fn sequences(own_frames: i32, set: usize) -> [Option<Sequence>; SEQUENCES] {
 
 /// How `synthetic_as` builds the made-up sets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Variant {
+pub enum Variant {
     /// The sets as `synthetic` gives them.
     Same,
     /// The same sets with set b listed first, so set a is number 2.
@@ -100,7 +100,7 @@ pub fn synthetic(table: AnimTable) -> Result<AnimTable, String> {
 
 /// `synthetic`, with the sets built as `variant` says. The table's rows
 /// are the same in every variant.
-pub(super) fn synthetic_as(table: AnimTable, variant: Variant) -> Result<AnimTable, String> {
+pub fn synthetic_as(table: AnimTable, variant: Variant) -> Result<AnimTable, String> {
     let own = table.skeleton().ok_or("The table has no skeleton.")?;
     let own_frames = own.frame_count() as i32;
     let data = lent_skeleton(own, variant == Variant::Nudged)?;

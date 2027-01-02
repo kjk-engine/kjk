@@ -1131,6 +1131,11 @@ pub static GROUPS: &[Group] = &[
                 "Says whether a room stays dry in the rain.",
             ),
             edit(
+                "area echo <room> <kind>",
+                "changed the echo of the area",
+                "Changes how a room echoes: a room type from 0 to 23, a row of `soundeax.2da`. `none` for the type removes it, which is the same as type 0. `all` for the room changes every room of the level.",
+            ),
+            edit(
                 "area sky <sky>",
                 "changed the sky of the area",
                 "Picks a sky of Jedi Academy. `none` takes it away.",
@@ -1300,6 +1305,14 @@ pub static GROUPS: &[Group] = &[
             ),
             view("nav <switch:on|off>", "Shows or hides the walkable floor."),
             view("collision <switch:on|off>", "Shows or hides the collision."),
+            view(
+                "echo <switch:on|off>",
+                "Shows or hides the echo of the rooms, a colour for each kind of room.",
+            ),
+            view(
+                "carry <switch:on|off>",
+                "Shows or hides how loud the selected sound object is on every part of the floor.",
+            ),
             view("listen stop", "Stops the sound that Studio plays."),
             view(
                 "listen music <when:day|night|battle>",
@@ -1312,11 +1325,44 @@ pub static GROUPS: &[Group] = &[
             view("listen sound <template>", "Plays a sound object."),
             view("listen [selected]", "Plays the selected sound object."),
             view(
+                "listener <x> <y> <z>",
+                "Puts a listener in the level, whose ear is at this place.",
+            ),
+            view(
+                "listener here",
+                "Puts the listener where the view's camera is.",
+            ),
+            view("listener off", "Takes the listener out of the level."),
+            view(
+                "listener doors <doors:open|closed>",
+                "Opens the doors for the listener, or leaves them as the level starts.",
+            ),
+            view(
+                "listener all <switch:on|off>",
+                "Shows a line from the listener to every sound in earshot.",
+            ),
+            view(
+                "listener facing <degrees:n>",
+                "Turns the listener this way, as the facing of an object.",
+            ),
+            view(
+                "listener facing view",
+                "Turns the listener as the view turns.",
+            ),
+            view(
+                "listener play <switch:on|off>",
+                "Plays every sound object as the listener hears it.",
+            ),
+            view(
+                "listener headphones <switch:on|off>",
+                "Places sounds for headphones, or for speakers.",
+            ),
+            view(
                 "ui workspace <workspace:scene|scripts|agent>",
                 "Picks the workspace.",
             ),
             view(
-                "ui tool <tool:select|move|rotate|scale|measure>",
+                "ui tool <tool:select|move|rotate|scale|measure|listen>",
                 "Picks the tool of the mouse.",
             ),
             view(
