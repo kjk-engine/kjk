@@ -553,6 +553,18 @@ fn aimed_frame(held: &[Action]) -> Result<Orbit, String> {
         .ok_or_else(|| "no orbit".into())
 }
 
+/// The action bar uses `button` during a revive, with the camera turned 90
+/// degrees around the character.
+fn revive_frame(button: u16) -> Result<Orbit, String> {
+    let mut world = Scene::new().world;
+    world.insert_resource(Autopilot {
+        command: Some(sim::Command::default()),
+        breaks: sim::target::HOLD_BREAKS,
+        ..default()
+    });
+    turned_in(world, (&[], (button, 0)), (true, false))
+}
+
 /// Block held by a character that stands with the camera turned 90 degrees
 /// around it. `blocks` is whether it can block with what it has in hand.
 fn block_frame(blocks: bool) -> Result<Orbit, String> {
@@ -762,6 +774,14 @@ pub fn turn_probes() -> Checks {
         (
             "Block held with a blaster keeps the camera free",
             block_frame(false).and_then(kept),
+        ),
+        (
+            "a medpac used during a revive keeps the camera's turn",
+            revive_frame(sim::input::buttons::MEDPAC).and_then(kept),
+        ),
+        (
+            "a Force power used during a revive turns the character to the camera",
+            revive_frame(power).and_then(handed),
         ),
         (
             "a block on a walk to a target keeps the camera's turn",

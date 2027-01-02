@@ -1017,8 +1017,10 @@ fn attacks(
 }
 
 /// Whether an attack ends a walk to a target or a revive's hold this frame
-/// (`sim::target::steer`): the attack keys do, and what the action bar uses
-/// of the buttons that end it (`breaks`). The alternate attack's key does
+/// (`sim::target::steer`): the attack keys do, and a Force power from the
+/// action bar or the power wheel where it ends it (`breaks`). A medpac, a stim
+/// or a shield ends a revive too, but turns the character no more than it does
+/// at any other time, so it does not count here. The alternate attack's key does
 /// not while it blocks instead (`sim_host::share_button`): shared with
 /// Block, it attacks only for a character that cannot block (`blocks`).
 fn ends_walk(
@@ -1032,7 +1034,7 @@ fn ends_walk(
     actions.held(Action::Attack)
         || actions.held(Action::DuelAltAttack)
         || actions.held(Action::AltAttack) && (!blocks || !shared)
-        || bar.is_some_and(|bar| bar.buttons & breaks != 0)
+        || bar.is_some_and(|bar| bar.buttons & breaks & sim::input::buttons::FORCE_POWER != 0)
 }
 
 /// The way the movement keys or the left stick move the character this
