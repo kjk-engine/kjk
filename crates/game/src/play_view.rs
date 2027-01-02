@@ -383,6 +383,22 @@ fn kept_at_head(place: [f32; 3], eyes: &[[f32; 3]]) -> [f32; 3] {
     }
 }
 
+/// `place` on a glide to the third-person camera at `to`, once the view is in
+/// third person: pushed out to `VIEW_HEAD_CLEAR` from the eyes at `eye`. A
+/// view turned half way round during the glide puts the head between where the
+/// glide began (`from`) and the camera. A camera that a wall holds nearer the
+/// eyes is the limit then, so the glide still ends where the camera is.
+fn clear_of_head(place: [f32; 3], from: [f32; 3], to: [f32; 3], eye: [f32; 3]) -> [f32; 3] {
+    let eye = Vec3::from_array(eye);
+    let out = Vec3::from_array(place) - eye;
+    let least = (VIEW_HEAD_CLEAR + 0.002).min(Vec3::from_array(to).distance(eye));
+    if out.length() >= least {
+        return place;
+    }
+    let back = (Vec3::from_array(from) - eye).normalize_or(Vec3::Z);
+    (eye + out.normalize_or(back) * least).to_array()
+}
+
 /// Whether the camera at `place` is at the head for the view to turn: within
 /// `VIEW_HEAD_CLEAR` (and the rounding of `short_of_head`) of any of `eyes`.
 fn at_head(place: [f32; 3], eyes: &[[f32; 3]]) -> bool {
@@ -1102,6 +1118,9 @@ pub struct View {
     view_glide: Option<ViewGlide>,
     /// The camera's shot last frame, where a glide starts from.
     last_shot: Option<TalkShot>,
+    /// The own character in the newest snapshot, and what the sim added to
+    /// its look there (yaw, `MotionState::view_offset`).
+    view_offset: Option<(SimId, i16)>,
     /// The player looked through the own eyes last frame. The orbit key
     /// then turns the head alone (`camera_tune::Orbit::first`).
     own_eyes: bool,
@@ -1497,6 +1516,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             following: false,
             view_glide: None,
             last_shot: None,
+            view_offset: None,
             own_eyes: false,
             holstered: true,
             grenade: false,
@@ -2749,6 +2769,7 @@ impl View {
         self.grenade = false;
         self.casting = false;
         self.last_shot = None;
+        self.view_offset = None;
         self.first.restart();
         self.me = None;
         self.watched = None;
@@ -2932,7 +2953,21 @@ fn follow_keys(
 pub(crate) fn settle_orbit(orbit: &mut crate::camera_tune::Orbit, free_orbit: Option<f32>) {
     let settles = orbit.standing || orbit.walking || orbit.settles;
     if let Some(yaw) = free_orbit.filter(|_| orbit.may_stand && settles) {
-        orbit.yaw = yaw;
+        // `yaw` is from the last frame drawn. The camera turns by the mouse's
+        // turn of this frame as well (`View::looked`).
+        orbit.yaw = crate::camera_tune::around(yaw - orbit.turned.x);
+    }
+}
+
+/// The sim turned the running character by `turn` degrees (to the left above
+/// 0) without being asked to, or undid that much of a turn it was asked for:
+/// a saber lock, a grab and some lightsaber moves hold the character's
+/// facing. The orbit takes the same turn the other way, as the camera stays
+/// put. The next `camera_tune::steer` then asks for the lost turn again, and
+/// the character runs the way the keys point once the sim lets it turn.
+pub(crate) fn keep_camera(orbit: &mut crate::camera_tune::Orbit, turn: f32) {
+    if orbit.may_stand && orbit.running {
+        orbit.yaw = crate::camera_tune::around(orbit.yaw - turn);
     }
 }
 
@@ -3047,6 +3082,18 @@ fn view_keys(
             view.free_orbit = None;
         }
         settle_orbit(orbit, view.free_orbit);
+        // What the sim adds to the player's look changes only when the sim
+        // turns the character or holds its facing.
+        let offset = (view.history.last())
+            .and_then(|newest| newest.body(view.cast.seat))
+            .and_then(|body| Some((body.id, body.player?.view_offset[1])));
+        if let (Some((was, before)), Some((now, after))) = (view.view_offset, offset)
+            && was == now
+        {
+            let turn = sim::math::short_to_degrees(after.wrapping_sub(before));
+            keep_camera(orbit, turn);
+        }
+        view.view_offset = offset;
         view.piloted = orbit.piloted;
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = locked;
@@ -4308,12 +4355,13 @@ fn draw(
         active.0 = mod_active;
     }
     taken_shot.shot = shot;
-    view.last_shot = shot;
     let in_third = view.camera_mode == CameraMode::Third;
     // A conversation, photo mode, a script's camera, a camera rig, a mod's
-    // camera or another player watched takes the view from a glide: it ends at once where it was
-    // headed, in first person or third.
+    // camera or another player watched takes the view from a glide: it ends
+    // at once where it was headed, in first person or third. No glide starts
+    // from such a camera's shot either.
     let taken = photo.is_some() || talk.is_some() || view.fixed || watching || view.rigged;
+    view.last_shot = shot.filter(|_| !taken);
     if let Some(glide) = view.view_glide.as_mut() {
         if taken {
             glide.share = 1.0;
@@ -4660,6 +4708,7 @@ pub fn view_probes() -> sim::probe::Checks {
     vec![
         ("glide_in_stays_out_of_the_head", glide_stays_out()),
         ("glide_out_clears_the_posed_head", glide_clears_posed_head()),
+        ("glide_out_goes_round_the_head", glide_goes_round_head()),
         ("glide_turns_past_half_way_round", glide_turns_on()),
         ("camera_in_use", camera_in_use_steps()),
     ]
@@ -4749,6 +4798,34 @@ fn glide_clears_posed_head() -> Result<String, String> {
             "at the head at the posed eyes, the standing eyes and clear of both: {at:?}; \
              a long frame stands {out:.3} m out"
         ),
+    )
+}
+
+/// A glide from one side of the head to a third-person camera on the other
+/// side never stands within 0.3 m of the eyes and ends where that camera is.
+/// It also ends there when a wall holds the camera 0.2 m from the eyes.
+#[cfg(feature = "probes")]
+fn glide_goes_round_head() -> Result<String, String> {
+    let (eye, from) = ([0.0, 0.0, 1.7], [-0.5, 0.0, 1.7]);
+    let walk = |to: [f32; 3]| {
+        let places: Vec<[f32; 3]> = (0..=50)
+            .map(|step| {
+                let share = step as f32 / 50.0;
+                let place = std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share);
+                clear_of_head(place, from, to, eye)
+            })
+            .collect();
+        let nearest = (places.iter())
+            .map(|place| Vec3::from_array(*place).distance(Vec3::from_array(eye)))
+            .fold(f32::MAX, f32::min);
+        let end = places.last().copied().unwrap_or(from);
+        let missed = Vec3::from_array(end).distance(Vec3::from_array(to));
+        (nearest, missed)
+    };
+    let (open, walled) = (walk([2.0, 0.1, 1.9]), walk([0.2, 0.0, 1.7]));
+    sim::probe::check(
+        open.0 >= VIEW_HEAD_CLEAR && open.1 < 1e-3 && walled.0 >= 0.199 && walled.1 < 1e-3,
+        format!("(nearest to the eyes, off the end) in the open {open:?}, by a wall {walled:?}"),
     )
 }
 
@@ -7564,7 +7641,12 @@ fn place_camera(
                     Toward::Out if first.is_some() => {
                         shot.0 = kept_at_head(shot.0, &ends.heads);
                     }
-                    Toward::Out | Toward::Settle => {}
+                    Toward::Out => {
+                        for head in ends.heads {
+                            shot.0 = clear_of_head(shot.0, from.0, to.0, head);
+                        }
+                    }
+                    Toward::Settle => {}
                 }
                 shot
             }

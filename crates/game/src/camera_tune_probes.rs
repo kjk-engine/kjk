@@ -43,6 +43,8 @@ struct Input {
     walk: Option<f32>,
     /// The orbit key held.
     orbit: bool,
+    /// The sim holds the character's facing, as in a saber lock.
+    locked: bool,
 }
 
 /// The character's view and the camera's own heading (yaw, degrees, to
@@ -97,6 +99,10 @@ impl Scene {
         // walk's turn replaces the turn handed to the character.
         match input.walk.filter(|_| !input.forward) {
             Some(to) => self.view += around(to - self.view).clamp(-WALK_TURN, WALK_TURN),
+            None if input.locked => {
+                let undone = orbit.hand.x;
+                crate::play_view::keep_camera(&mut orbit, undone);
+            }
             None => self.view = around(self.view - orbit.hand.x),
         }
         crate::play_view::settle_orbit(&mut orbit, self.free_orbit);
@@ -157,6 +163,57 @@ fn walk_then_run(then: &[(u32, Input)]) -> Result<String, String> {
     )
 }
 
+/// The camera turned 10 degrees a frame up to the frame before [Forward]
+/// goes down. The character must run where the camera looks, with none of
+/// the last frame's turn lost.
+fn turn_then_run() -> Result<String, String> {
+    let mut scene = Scene::new();
+    let look = Input {
+        look: 10.0,
+        ..Input::default()
+    };
+    scene.run(5, look)?;
+    let forward = Input {
+        forward: true,
+        ..Input::default()
+    };
+    scene.run(1, forward)?;
+    let (heading, off) = (scene.heading, scene.off());
+    check(
+        (heading + 50.0).abs() < NEAR && off.abs() < NEAR,
+        format!("the camera looks at {heading:.1} degrees, the character {off:.1} from there"),
+    )
+}
+
+/// The camera turned 90 degrees aside, then [Forward] held through a saber
+/// lock that holds the character's facing. When the lock ends the character
+/// must run where the camera looks.
+fn lock_then_run() -> Result<String, String> {
+    let mut scene = Scene::new();
+    let look = Input {
+        look: 10.0,
+        ..Input::default()
+    };
+    scene.run(9, look)?;
+    let lock = Input {
+        forward: true,
+        locked: true,
+        ..Input::default()
+    };
+    scene.run(30, lock)?;
+    let held = scene.off();
+    let forward = Input {
+        forward: true,
+        ..Input::default()
+    };
+    scene.run(2, forward)?;
+    let off = scene.off();
+    check(
+        (held - 90.0).abs() < NEAR && off.abs() < NEAR,
+        format!("{held:.1} degrees from the camera in the lock, {off:.1} after it"),
+    )
+}
+
 /// The orbit's probes.
 pub fn orbit_probes() -> Checks {
     let forward = Input {
@@ -176,6 +233,14 @@ pub fn orbit_probes() -> Checks {
         (
             "forward after a walk to a target and a rest runs where the camera looks",
             walk_then_run(&[(20, Input::default())]),
+        ),
+        (
+            "forward right after a turn of the camera runs where the camera looks",
+            turn_then_run(),
+        ),
+        (
+            "forward held through a saber lock runs where the camera looks",
+            lock_then_run(),
         ),
     ]
 }
