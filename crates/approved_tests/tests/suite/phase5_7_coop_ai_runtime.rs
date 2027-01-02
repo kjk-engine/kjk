@@ -241,7 +241,7 @@ fn stationary_and_moving_actors_pick_clips_and_cross_fade() {
             AnimationRigMode::JaHybrid,
             AnimationRigMode::OdysseyNative,
             1000.0,
-            pose.clone(),
+            (Some(1), pose.clone()),
         );
         let half = 1000.0 + CROSS_FADE_DURATION_MS / 2.0;
         assert!(runtime.is_cross_fading(id, half), "{id:?} fades");

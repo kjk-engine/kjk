@@ -172,8 +172,8 @@ pub struct RigModeCrossFade {
     transition_start_ms: Option<f64>,
     duration_ms: f64,
     from_pose: Vec<BonePose>,
-    /// The body `from_pose` was captured from, by an id of the caller's, or
-    /// `None` when the caller gave none.
+    /// The body `from_pose` was captured from. The caller chooses the id.
+    /// `None` when no fade is under way, or for a body with no bones.
     from_body: Option<u64>,
 }
 
@@ -196,15 +196,23 @@ impl RigModeCrossFade {
         }
     }
 
-    /// Notes the body the pose was captured from. The pose is a list by bone
-    /// number, so it fits that body alone.
-    pub fn captured_from(&mut self, body: Option<u64>) {
-        self.from_body = body;
+    /// Ends the fade. The incoming mode's own pose is drawn from now on.
+    fn end(&mut self) {
+        self.previous = None;
+        self.transition_start_ms = None;
+        self.from_pose.clear();
+        self.from_body = None;
     }
 
-    /// The body the pose was captured from ([`Self::captured_from`]).
-    pub const fn from_body(&self) -> Option<u64> {
-        self.from_body
+    /// Ends the fade if the actor no longer has the body the pose was captured
+    /// from, and says whether it ended. The pose is a list by bone number, so
+    /// it fits that body alone.
+    pub fn end_on_other_body(&mut self, body: Option<u64>) -> bool {
+        let other = self.from_body != body;
+        if other {
+            self.end();
+        }
+        other
     }
 
     /// Active target rig mode.
@@ -228,9 +236,7 @@ impl RigModeCrossFade {
     pub fn set_target(&mut self, target: AnimationRigMode, now_ms: f64) -> bool {
         if target == self.current {
             if self.blend_weight(now_ms) >= 1.0 {
-                self.previous = None;
-                self.transition_start_ms = None;
-                self.from_pose.clear();
+                self.end();
             }
             return false;
         }
@@ -265,8 +271,9 @@ impl RigModeCrossFade {
     }
 
     /// Snapshots the outgoing bone local `(translation, rotation)` transforms
-    /// at the exact instant a mode transition begins.
-    pub fn capture_from_pose(&mut self, pose: Vec<BonePose>) {
+    /// of `body` at the exact instant a mode transition begins.
+    pub fn capture_from_pose(&mut self, body: Option<u64>, pose: Vec<BonePose>) {
+        self.from_body = body;
         self.from_pose = pose
             .into_iter()
             .map(|(t, r)| (finite_vec3(t), safe_normalize(r)))
@@ -299,9 +306,7 @@ impl RigModeCrossFade {
     /// Clears transition state once `blend_weight(now_ms) >= 1.0`.
     pub fn finish_if_complete(&mut self, now_ms: f64) -> bool {
         if self.blend_weight(now_ms) >= 1.0 {
-            self.previous = None;
-            self.transition_start_ms = None;
-            self.from_pose.clear();
+            self.end();
             true
         } else {
             false
@@ -1854,8 +1859,10 @@ impl OdysseyAnimRuntime {
         self.mode
     }
 
-    /// Captures an actor's pose as drawn on screen (`from_pose`) and starts a
-    /// 0.15 s cross-fade from it to `next_mode` at `now_ms`.
+    /// Captures the pose of an actor's `body` as drawn on screen (`from_pose`)
+    /// and starts a 0.15 s cross-fade from it to `next_mode` at `now_ms`. The
+    /// fade ends early if the actor gets another body
+    /// ([`RigModeCrossFade::end_on_other_body`]).
     ///
     /// The fade starts at weight `0.0` even when it reverses a fade still in
     /// flight, because the captured pose already shows the part of that fade
@@ -1866,13 +1873,13 @@ impl OdysseyAnimRuntime {
         prev_mode: AnimationRigMode,
         next_mode: AnimationRigMode,
         now_ms: f64,
-        from_pose: Vec<BonePose>,
+        (body, from_pose): (Option<u64>, Vec<BonePose>),
     ) {
         let cf = self
             .cross_fades
             .entry(id)
             .or_insert_with(|| RigModeCrossFade::new(prev_mode));
-        cf.capture_from_pose(from_pose);
+        cf.capture_from_pose(body, from_pose);
         cf.set_target(next_mode, now_ms);
         cf.restart_from_capture(now_ms);
     }
