@@ -1535,6 +1535,8 @@ pub struct Figure {
     /// Its weapons readied for a fight as last steered (`weapons::armed`,
     /// alive), not only carried.
     readied: bool,
+    /// It was steered at least once, so `readied` is known.
+    steered: bool,
     /// A fight is near it: it is a party member that the sim's own
     /// in-combat test counts as embattled (`embattled`). Its gun stays in
     /// the ready hold for as long (`gun_aim`).
@@ -1929,6 +1931,7 @@ impl Figure {
             posture: None,
             blade: false,
             readied: false,
+            steered: false,
             embattled: false,
             busy_ms: None,
             deflected: None,
@@ -4411,6 +4414,12 @@ impl Cast {
         self.figure(id).is_some_and(|figure| figure.readied)
     }
 
+    /// Whether `id` was drawn at least once since it came into this place, so
+    /// that `readied` is known.
+    pub fn steered(&self, id: SimId) -> bool {
+        self.figure(id).is_some_and(|figure| figure.steered)
+    }
+
     /// Whether `id` has a gun readied: drawn for a fight, not only carried
     /// or holstered.
     pub fn gun_readied(&self, id: SimId) -> bool {
@@ -4427,6 +4436,13 @@ impl Cast {
             .iter()
             .filter_map(|(&id, member)| Some((id, member.as_ref()?.body.root)))
             .collect()
+    }
+
+    /// The head node of `id` as drawn, and how far the head's top stands over
+    /// it (`BodyHeads`).
+    pub fn head(&self, id: SimId) -> Option<(Entity, f32)> {
+        let body = &self.members.get(&id)?.as_ref()?.body;
+        Some((body.head_node?, body.head_rise?))
     }
 
     /// Every drawn character's head node and its rise (`BodyHeads`).
@@ -6076,6 +6092,7 @@ impl Cast {
                 .map_or([None; 2], Wielded::holsters);
             let readied = armed && at.alive;
             member.figure.readied = readied;
+            member.figure.steered = true;
             member.figure.embattled = self
                 .embattled_cache
                 .as_ref()

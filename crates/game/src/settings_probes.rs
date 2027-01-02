@@ -35,6 +35,10 @@ pub(super) fn checks() -> sim::probe::Checks {
         ("lb layer", lb_layer()),
         ("pad modifier", pad_modifier()),
         ("automatic low ready times", low_ready_times()),
+        (
+            "each camera faces forward and starts in its own view",
+            camera_modes(),
+        ),
     ]
 }
 
@@ -1684,6 +1688,97 @@ fn next_feat_style() -> Result<String, String> {
         format!(
             "style button sent by the next-feat key with one blade, with anything else, \
              by the saber style key with one blade, with anything else: {seen:?}"
+        ),
+    )
+}
+
+/// Each camera's Always Face Forward and First/Third Person
+/// (`CameraTune::stands_free`, `Enter::first_person`,
+/// `Settings::keep_view`):
+/// - By default every camera faces forward and keeps the current view, and
+///   the view does not glide.
+/// - The melee camera's Always Face Forward off lets the character stand
+///   free with a melee weapon only; locked on, it still faces forward.
+/// - The default camera's Always Face Forward off lets the character stand
+///   free with the weapons away only, also with "Use Default Camera
+///   Settings" on for the melee camera.
+/// - First Person and Third Person always start there; Keep Current View
+///   stays in the view now, whatever the camera was last in; Remember
+///   starts in the view the camera was last in, else the view now.
+/// - Each camera keeps its own last view: keeping the melee camera's
+///   leaves the default camera's and the guns' as they were.
+/// - The view changed in a weapon's camera is the one the game starts in
+///   (`play_view::keep_view`), while the default camera keeps the current
+///   view; on Remember, the default camera's own stays.
+fn camera_modes() -> Result<String, String> {
+    use crate::camera_tune::{Enter, Kind};
+    let kinds = [Kind::Default, Kind::Melee, Kind::Guns];
+    let defaults = Settings::defaults().camera();
+    let at_rest = (
+        kinds.map(|kind| defaults.faces_forward(kind)),
+        kinds.map(|kind| defaults.enters(kind)),
+        defaults.view_glide,
+    );
+
+    let mut settings = Settings::defaults();
+    settings.apply("camera.melee.face_forward", "false");
+    let tune = settings.camera();
+    // (free, locked on) for each camera.
+    let free = kinds.map(|kind| (tune.stands_free(kind, false), tune.stands_free(kind, true)));
+    settings.apply("camera.melee.face_forward", "true");
+    settings.apply("camera.melee.same", "true");
+    settings.apply("camera.face_forward", "false");
+    let tune = settings.camera();
+    let shared = kinds.map(|kind| tune.stands_free(kind, false));
+
+    settings.apply("camera.enter", "remember");
+    settings.apply("camera.gun.enter", "first");
+    settings.apply("camera.melee.enter", "third");
+    let tune = settings.camera();
+    let enters = kinds.map(|kind| tune.enters(kind));
+    let starts = [
+        Enter::First.first_person(Some(false), false),
+        Enter::Third.first_person(Some(true), true),
+        Enter::Remember.first_person(Some(true), false),
+        Enter::Remember.first_person(None, true),
+        Enter::Keep.first_person(Some(true), false),
+        Enter::Keep.first_person(Some(false), true),
+    ];
+
+    let mut kept = Settings::defaults();
+    let before = kinds.map(|kind| kept.kept_view(kind));
+    kept.keep_view(Kind::Melee, true);
+    let after = kinds.map(|kind| kept.kept_view(kind));
+
+    let started = ["", "remember"].map(|enter| {
+        let mut settings = Settings::defaults();
+        settings.apply("camera.enter", enter);
+        [true, false].map(|first| {
+            let tune = settings.camera();
+            crate::play_view::keep_view(&mut settings, &tune, Kind::Melee, first);
+            (settings.first_person(), settings.kept_view(Kind::Melee))
+        })
+    });
+
+    check(
+        at_rest == ([true; 3], [Enter::Keep; 3], false)
+            && free == [(false, false), (true, false), (false, false)]
+            && shared == [true, false, false]
+            && enters == [Enter::Remember, Enter::Third, Enter::First]
+            && starts == [true, false, true, true, false, true]
+            && after == [before[0], Some(true), before[2]]
+            && started
+                == [
+                    [(true, Some(true)), (false, Some(false))],
+                    [(false, Some(true)), (false, Some(false))],
+                ],
+        format!(
+            "defaults {at_rest:?}; (free, locked) with melee off {free:?}; \
+             standing free with the default off and the melee camera on Use Default {shared:?}; \
+             enters {enters:?}; starts {starts:?}; kept views {before:?} then {after:?}; \
+             (the game starts in first person, the melee camera's view) after a switch to \
+             first and to third person with a melee weapon, by the default camera's Keep \
+             Current View and Remember: {started:?}"
         ),
     )
 }

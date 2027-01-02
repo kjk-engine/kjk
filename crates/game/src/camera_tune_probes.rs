@@ -41,6 +41,12 @@ struct Input {
     /// A walk to a target under way, turning the character toward this yaw
     /// (degrees, to the left above 0).
     walk: Option<f32>,
+    /// The orbit key held.
+    orbit: bool,
+    /// [Attack] held.
+    attack: bool,
+    /// The sim holds the character's facing, as in a saber lock.
+    locked: bool,
 }
 
 /// The character's view and the camera's own heading (yaw, degrees, to
@@ -78,6 +84,8 @@ impl Scene {
         let mut actions = Actions::default();
         actions.look = Vec2::new(input.look, 0.0);
         actions.set_held(Action::Forward, input.forward);
+        actions.set_held(Action::Orbit, input.orbit);
+        actions.set_held(Action::Attack, input.attack);
         self.world.insert_resource(actions);
         self.world.resource_mut::<Autopilot>().command =
             input.walk.map(|_| sim::Command::default());
@@ -94,7 +102,13 @@ impl Scene {
         // walk's turn replaces the turn handed to the character.
         match input.walk.filter(|_| !input.forward) {
             Some(to) => self.view += around(to - self.view).clamp(-WALK_TURN, WALK_TURN),
-            None => self.view = around(self.view - orbit.hand.x),
+            None => {
+                let mouse = if orbit.facing { orbit.turned.x } else { 0.0 };
+                let turn = -orbit.hand.x - mouse;
+                let undone = if input.locked { -turn } else { 0.0 };
+                self.view = around(self.view + turn + undone);
+                crate::play_view::keep_camera(&mut orbit, [undone, 0.0]);
+            }
         }
         crate::play_view::settle_orbit(&mut orbit, self.free_orbit);
         self.heading = around(self.heading - orbit.turned.x);
@@ -154,6 +168,61 @@ fn walk_then_run(then: &[(u32, Input)]) -> Result<String, String> {
     )
 }
 
+/// The camera turned 10 degrees a frame up to the frame before [Forward]
+/// goes down. The character must run where the camera looks, with none of
+/// the last frame's turn lost.
+fn turn_then_run() -> Result<String, String> {
+    let mut scene = Scene::new();
+    let look = Input {
+        look: 10.0,
+        ..Input::default()
+    };
+    scene.run(5, look)?;
+    let forward = Input {
+        forward: true,
+        ..Input::default()
+    };
+    scene.run(1, forward)?;
+    let (heading, off) = (scene.heading, scene.off());
+    check(
+        (heading + 50.0).abs() < NEAR && off.abs() < NEAR,
+        format!("the camera looks at {heading:.1} degrees, the character {off:.1} from there"),
+    )
+}
+
+/// The camera turned 90 degrees aside, then [Forward], or [Attack] with the
+/// camera still turning (`attack`), held through a saber lock that holds the
+/// character's facing. When the lock ends the character must face where the
+/// camera looks.
+fn held_through_lock(attack: bool) -> Result<String, String> {
+    let mut scene = Scene::new();
+    let look = Input {
+        look: 10.0,
+        ..Input::default()
+    };
+    scene.run(9, look)?;
+    let lock = Input {
+        forward: !attack,
+        attack,
+        look: if attack { 1.0 } else { 0.0 },
+        locked: true,
+        ..Input::default()
+    };
+    scene.run(30, lock)?;
+    let held = scene.off();
+    let after = Input {
+        look: 0.0,
+        locked: false,
+        ..lock
+    };
+    scene.run(2, after)?;
+    let off = scene.off();
+    check(
+        (held - if attack { 120.0 } else { 90.0 }).abs() < NEAR && off.abs() < NEAR,
+        format!("{held:.1} degrees from the camera in the lock, {off:.1} after it"),
+    )
+}
+
 /// The orbit's probes.
 pub fn orbit_probes() -> Checks {
     let forward = Input {
@@ -173,6 +242,18 @@ pub fn orbit_probes() -> Checks {
         (
             "forward after a walk to a target and a rest runs where the camera looks",
             walk_then_run(&[(20, Input::default())]),
+        ),
+        (
+            "forward right after a turn of the camera runs where the camera looks",
+            turn_then_run(),
+        ),
+        (
+            "forward held through a saber lock runs where the camera looks",
+            held_through_lock(false),
+        ),
+        (
+            "an attack held through a saber lock turns the character to the camera",
+            held_through_lock(true),
         ),
     ]
 }
@@ -292,6 +373,350 @@ pub fn minigame_probes() -> Checks {
         (
             "outside a minigame the mouse turns the camera around the character",
             standing_frame(),
+        ),
+    ]
+}
+
+/// One frame of `steer` with the camera turned 90 degrees around the
+/// character standing free of it (Always Face Forward off), unless `loose`
+/// is false. `held` are the keys held and `buttons` what the action bar or
+/// the power wheel holds down (button bits and hold bits). `entering` is a glide into the own eyes under
+/// way. Returns the orbit after the frame.
+fn turned_frame(used: (&[Action], (u16, u16)), state: (bool, bool)) -> Result<Orbit, String> {
+    turned_in(Scene::new().world, used, state)
+}
+
+/// `turned_frame` with the power wheel open, the keys `held` and a glide into
+/// the own eyes under way if `entering`.
+fn wheel_open_frame(held: &[Action], entering: bool) -> Result<Orbit, String> {
+    let mut world = Scene::new().world;
+    world.insert_resource(crate::hud_api::ActionWheelState {
+        open: true,
+        ..default()
+    });
+    turned_in(world, (held, (0, 0)), (true, entering))
+}
+
+/// `turned_frame` in `world`.
+fn turned_in(
+    mut world: World,
+    (held, (buttons, holds)): (&[Action], (u16, u16)),
+    (loose, entering): (bool, bool),
+) -> Result<Orbit, String> {
+    let mut actions = Actions::default();
+    for &action in held {
+        actions.set_held(action, true);
+    }
+    world.insert_resource(actions);
+    world.insert_resource(crate::hud_api::BarUse {
+        buttons,
+        holds,
+        ..default()
+    });
+    world.insert_resource(Orbit {
+        free: true,
+        may_stand: loose && !entering,
+        loose,
+        standing: loose,
+        entering,
+        yaw: 90.0,
+        ..default()
+    });
+    world
+        .run_system_once(steer)
+        .map_err(|error| format!("steer did not run: {error}"))?;
+    world
+        .remove_resource::<Orbit>()
+        .ok_or_else(|| "no orbit".to_string())
+}
+
+/// The camera turned 30 degrees aside, then a walk to a target that turns the
+/// character 60 degrees with the power wheel open, or with the orbit key held
+/// (`wheel` false). The orbit must end as far from the character's facing as
+/// the camera is, so the next attack turns the character to the camera.
+fn walk_meanwhile(wheel: bool) -> Result<String, String> {
+    let mut scene = Scene::new();
+    let look = Input {
+        look: 10.0,
+        ..Input::default()
+    };
+    scene.run(3, look)?;
+    scene.run(20, Input::default())?;
+    scene
+        .world
+        .insert_resource(crate::hud_api::ActionWheelState {
+            open: wheel,
+            ..default()
+        });
+    let walk = Input {
+        walk: Some(60.0),
+        orbit: !wheel,
+        ..Input::default()
+    };
+    scene.run(30, walk)?;
+    let (yaw, off) = (scene.world.resource::<Orbit>().yaw, scene.off());
+    check(
+        off.abs() > 60.0 && around(yaw + off).abs() < NEAR,
+        format!("the character faces {off:.0} degrees from the camera, the orbit is at {yaw:.0}"),
+    )
+}
+
+/// `held` pressed on a walk to a target, with the camera turned 90 degrees
+/// around the character. The button Block shares with the alternate attack
+/// attacks if `shared_attacks`, and blocks if not.
+fn walk_frame(held: &[Action], shared_attacks: bool) -> Result<Orbit, String> {
+    let mut world = Scene::new().world;
+    world.insert_resource(Autopilot {
+        command: Some(sim::Command::default()),
+        breaks: sim::target::WALK_BREAKS,
+        ..default()
+    });
+    let mut actions = Actions::default();
+    actions.block_shared = true;
+    for &action in held {
+        actions.set_held(action, true);
+    }
+    world.insert_resource(actions);
+    world.insert_resource(Orbit {
+        free: true,
+        may_stand: true,
+        loose: true,
+        shared_attacks,
+        yaw: 90.0,
+        ..default()
+    });
+    world
+        .run_system_once(steer)
+        .map_err(|error| format!("steer did not run: {error}"))?;
+    world
+        .remove_resource::<Orbit>()
+        .ok_or_else(|| "no orbit".into())
+}
+
+/// One frame of `steer` with the keys `held`, for a character that was
+/// running with the camera turned 90 degrees around it, while a Force power
+/// of its own is under way (`Orbit::aimed`).
+fn aimed_frame(held: &[Action]) -> Result<Orbit, String> {
+    let mut world = Scene::new().world;
+    let mut actions = Actions::default();
+    for &action in held {
+        actions.set_held(action, true);
+    }
+    world.insert_resource(actions);
+    world.insert_resource(Orbit {
+        free: true,
+        may_stand: true,
+        loose: true,
+        running: true,
+        aimed: true,
+        yaw: 90.0,
+        ..default()
+    });
+    world
+        .run_system_once(steer)
+        .map_err(|error| format!("steer did not run: {error}"))?;
+    world
+        .remove_resource::<Orbit>()
+        .ok_or_else(|| "no orbit".into())
+}
+
+/// The view cuts to the own eyes while the character runs along `key` with
+/// Always Face Forward off. The next `steer` must hand it no turn.
+fn cut_while_running(key: Action, yaw: f32) -> Result<String, String> {
+    let mut world = Scene::new().world;
+    let mut actions = Actions::default();
+    actions.set_held(key, true);
+    world.insert_resource(actions);
+    let mut orbit = Orbit {
+        free: true,
+        may_stand: true,
+        loose: true,
+        running: true,
+        yaw,
+        ..default()
+    };
+    orbit.drop_turn();
+    world.insert_resource(orbit);
+    world
+        .run_system_once(steer)
+        .map_err(|error| format!("steer did not run: {error}"))?;
+    let orbit = world.resource::<Orbit>();
+    check(
+        orbit.hand == Vec2::ZERO && orbit.yaw == 0.0,
+        format!(
+            "handed {:.0} degrees, turned {:.0}",
+            orbit.hand.x, orbit.yaw
+        ),
+    )
+}
+
+/// An attack, then the orbit key held for `seconds` and the camera turned 90
+/// degrees around the character, then the key let go. `attacking` holds the
+/// attack throughout.
+fn orbit_after_attack(seconds: f32, attacking: bool) -> Result<Orbit, String> {
+    let mut world = Scene::new().world;
+    world.insert_resource(Orbit {
+        free: true,
+        may_stand: true,
+        ..default()
+    });
+    let attack = [Action::Attack].into_iter().filter(|_| attacking);
+    let frames: [(Vec<Action>, f32); 3] = [
+        (vec![Action::Attack], 0.016),
+        (attack.clone().chain([Action::Orbit]).collect(), seconds),
+        (attack.collect(), 0.016),
+    ];
+    for (index, (held, seconds)) in frames.into_iter().enumerate() {
+        if index == 2 {
+            world.resource_mut::<Orbit>().yaw = 90.0;
+        }
+        let mut actions = Actions::default();
+        for action in held {
+            actions.set_held(action, true);
+        }
+        world.insert_resource(actions);
+        let mut time = Time::<()>::default();
+        time.advance_by(std::time::Duration::from_secs_f32(seconds));
+        world.insert_resource(time);
+        world
+            .run_system_once(steer)
+            .map_err(|error| format!("steer did not run: {error}"))?;
+    }
+    world
+        .remove_resource::<Orbit>()
+        .ok_or_else(|| "no orbit".into())
+}
+
+/// What turns a character to face where the camera looks, in the same frame:
+/// an attack, a Force power or the wrist launcher with Always Face Forward off, and a glide into
+/// the own eyes, also with the orbit key held and with Always Face Forward
+/// on. With nothing used the camera stays free of the character, and the
+/// orbit key alone keeps its turn.
+pub fn turn_probes() -> Checks {
+    let power = sim::input::buttons::FORCE_POWER;
+    let handed = |orbit: Orbit| {
+        check(
+            orbit.hand.x == -90.0 && orbit.yaw == 0.0 && !orbit.held,
+            format!(
+                "handed {:.0} degrees, the camera keeps {:.0}, orbit held: {}",
+                orbit.hand.x, orbit.yaw, orbit.held
+            ),
+        )
+    };
+    let kept = |orbit: Orbit| {
+        check(
+            orbit.hand == Vec2::ZERO && orbit.yaw == 90.0,
+            format!(
+                "handed {:.0} degrees, the camera keeps {:.0}",
+                orbit.hand.x, orbit.yaw
+            ),
+        )
+    };
+    vec![
+        (
+            "an attack turns the character to the camera",
+            turned_frame((&[Action::Attack], (0, 0)), (true, false)).and_then(handed),
+        ),
+        (
+            "a Force power turns the character to the camera",
+            turned_frame((&[], (power, 0)), (true, false)).and_then(handed),
+        ),
+        (
+            "the wrist launcher turns the character to the camera",
+            turned_frame((&[], (0, sim::holds::LAUNCHER)), (true, false)).and_then(handed),
+        ),
+        (
+            "standing with nothing used keeps the camera free",
+            turned_frame((&[], (0, 0)), (true, false)).and_then(kept),
+        ),
+        (
+            "a glide into the eyes turns the character to the camera",
+            turned_frame((&[], (0, 0)), (true, true)).and_then(handed),
+        ),
+        (
+            "a glide into the eyes with the orbit key held turns it too",
+            turned_frame((&[Action::Orbit], (0, 0)), (true, true)).and_then(handed),
+        ),
+        (
+            "a glide into the eyes turns it with Always Face Forward on",
+            turned_frame((&[Action::Orbit], (0, 0)), (false, true)).and_then(handed),
+        ),
+        (
+            "a cut to first person while running left turns nothing",
+            cut_while_running(Action::Left, -90.0),
+        ),
+        (
+            "a cut to first person while running back turns nothing",
+            cut_while_running(Action::Backward, 180.0),
+        ),
+        (
+            "a walk with the power wheel open leaves the orbit at the camera",
+            walk_meanwhile(true),
+        ),
+        (
+            "a walk with the orbit key held leaves the orbit at the camera",
+            walk_meanwhile(false),
+        ),
+        (
+            "a block on a walk to a target keeps the camera's turn",
+            walk_frame(&[Action::Block], false).and_then(kept),
+        ),
+        (
+            "the shared button blocking on a walk keeps the camera's turn",
+            walk_frame(&[Action::AltAttack, Action::Block], false).and_then(kept),
+        ),
+        (
+            "the shared button attacking on a walk turns the character",
+            walk_frame(&[Action::AltAttack, Action::Block], true).and_then(handed),
+        ),
+        (
+            "a pad's own alternate attack on a walk turns the character",
+            walk_frame(&[Action::AltAttack], false).and_then(handed),
+        ),
+        (
+            "an attack on a walk turns the character",
+            walk_frame(&[Action::Attack], false).and_then(handed),
+        ),
+        (
+            "a Force power under way turns the character to the camera",
+            aimed_frame(&[]).and_then(handed),
+        ),
+        (
+            "a Force power with the orbit key held keeps the run",
+            aimed_frame(&[Action::Left, Action::Orbit]).and_then(|orbit| {
+                check(
+                    orbit.running && orbit.hand == Vec2::ZERO,
+                    format!("running {}, handed {:?}", orbit.running, orbit.hand),
+                )
+            }),
+        ),
+        (
+            "the orbit key after an attack leaves the camera where it is",
+            orbit_after_attack(1.0, false).and_then(kept),
+        ),
+        (
+            "the orbit key let go just after an attack leaves it there too",
+            orbit_after_attack(0.1, false).and_then(kept),
+        ),
+        (
+            "the orbit key let go with an attack held turns the character",
+            orbit_after_attack(0.1, true).and_then(handed),
+        ),
+        (
+            "an attack with the power wheel open turns the character",
+            wheel_open_frame(&[Action::Attack], false).and_then(handed),
+        ),
+        (
+            "a glide into the eyes with the power wheel open turns it too",
+            wheel_open_frame(&[], true).and_then(handed),
+        ),
+        (
+            "the power wheel open alone keeps the camera's turn",
+            wheel_open_frame(&[], false).and_then(kept),
+        ),
+        (
+            "the orbit key alone keeps the camera's turn",
+            turned_frame((&[Action::Orbit], (0, 0)), (false, false)).and_then(kept),
         ),
     ]
 }

@@ -206,7 +206,9 @@ walker going round a body it overlapped stopped and started step by step). `moti
   Camera Sway off, Camera Follow on Tight, and Interaction Stepping on
   (UI.md). Always Face Forward is the exception and stays on, as in
   v0.25.0. v0.25.0's camera remains available as options: Camera Glide
-  On, Camera Sway on, and Camera Follow Loose. A settings file saved
+  Quick, Camera Sway on, and Camera Follow Loose. Quick has v0.25.0's
+  speeds, but it keeps the weapon's camera during a weapon swap, a grenade,
+  an item in use, a lock and a mine. A settings file saved
   under older defaults migrates once on load: each value matching the
   defaults of the version that saved it is dropped so today's defaults
   stand, and the file is saved with `camera.revision = 2`
@@ -229,10 +231,13 @@ walker going round a body it overlapped stopped and started step by step). `moti
   camera uses the default camera's framing, and its sliders and preset are
   grayed. The melee camera uses the default camera's settings by default.
   The guns' camera has its own settings by default, over the shoulder.
-- The default camera's page has an "Always Face Forward" button
-  (`camera.face_forward`, on by default). While it is on, the character
-  always turns with the camera, as in JA and v0.25.0. While it is off and the watched
-  character stands still with its weapons put away, the mouse (a pad's
+- Each camera's page has an "Always Face Forward" button
+  (`camera.face_forward`, `camera.melee.face_forward`,
+  `camera.gun.face_forward`, each on by default). "Use Default Camera
+  Settings" leaves the weapon cameras' own. While it is on for the camera
+  in use, the character always turns with the camera, as in JA and
+  v0.25.0. While it is off and the watched character stands still, the
+  mouse (a pad's
   right stick, a run's `ui look`) turns the camera around the character,
   not the character, so the player can look at it from any side. The
   camera stays where it is turned. As the character moves, it turns to face
@@ -248,33 +253,66 @@ walker going round a body it overlapped stopped and started step by step). `moti
   its heading while the view it follows catches up with each turn
   (`View::pay_owed`), so it neither flicks back for a frame nor drags.
   The camera picks what to use (a door, a creature, a container) along its
-  own line, wherever it is turned. A blaster drawn or a grenade readied
-  turns the character to face where the camera looks. The crosshair
-  follows the Reticle page (UI.md) in either setting.
-  Drawing a weapon turns the character to face where the camera looks:
-  the melee and guns' cameras always face forward, even when
-  they use the default camera's settings. A headless run keeps JA's
-  behaviour unless it names a settings file. `dump` writes an `orbit` fact
-  (its turn, `held`, `may_stand`, `standing`, `running`, `walking`) and the camera's heading,
-  what it still owes and its blend in `play` (`camera_looking`,
-  `camera_owed`, `camera_armed`, `camera_gun`) and its framing in
-  `camera_frame`, whether the crosshair looks and shows in `crosshair`,
+  own line, wherever it is turned. Locked on, the character always faces
+  the enemy. A swing, a shot, Block or Aim held, a Force power or the wrist
+  launcher in use, or a grenade readied turns it to face where the camera
+  looks, whatever the camera's option says (`camera_tune::Orbit::facing`).
+  On a walk to a target only an attack does, as it ends the walk. After an attack button is let
+  go it keeps facing there for 0.6 s (`ATTACK_FACING`), so the swing or
+  the shot ends where it was aimed. Moving and jumping alone still turn it
+  the way it goes, and a run after any of these goes where the camera
+  looks. The
+  crosshair follows the Reticle page (UI.md) in either setting.
+- Each camera's page has a "First/Third Person" box with arrows
+  (`camera.enter`, `camera.melee.enter`, `camera.gun.enter`): the view the
+  camera starts in as it comes into use. Keep Current View (`keep`, the
+  default) stays in the view of the moment, as v0.25.0 did, and the game
+  starts in it again (`play_view::keep_view`). Remember
+  starts in the view that camera was last in, kept for each camera apart
+  (`camera.view`, `camera.melee.view`, `camera.gun.view`); First Person
+  and Third Person always start there. The view key and the zoom still
+  switch views at any time. "Use Default Camera Settings" leaves the
+  weapon cameras' own. First/Third Person Glide on the camera page
+  (`camera.view_glide`, off by default, as v0.25.0 cut) glides every change
+  of view, the key's, the zoom's and a camera's start alike, over 0.3
+  seconds (`play_view::ViewGlide`); off, the view cuts. The view turns where
+  the camera passes the back of the head (0.3 m from the eyes), so the
+  camera never stands in a head that is drawn. A glide waits while a screen
+  or the console is open. The view cuts on a break, while a combat
+  mode's camera rig or a mod's camera places the camera, for a character
+  without a head, and into first person on a walk to a target. A glide in turns
+  the character to face where the camera looks, also while the orbit key is
+  held, and the camera waits at the head until the character has turned.
+  The `camera_frame` fact's `view_glide` shows a glide under way. A headless
+  run keeps JA's behaviour unless it names a settings file. `dump` writes an
+  `orbit` fact (its turn, `held`, `may_stand`, `standing`, `running`,
+  `walking`, `attacking`, the seconds left in which the character keeps
+  facing where the camera looks, and `facing`, whether it does) and the camera's heading, what it still
+  owes and its blend in `play` (`camera_looking`, `camera_owed`,
+  `camera_armed`, `camera_gun`) and its framing in `camera_frame` (with the
+  camera in use, `in_use`, the one its view was last set for, `entered`,
+  `stands_free`, `locked` and `first_person`), whether the crosshair looks
+  and shows in `crosshair`,
   and a run holds the movement keys with `ui key hold forward`
   (`backward`, `left`, `right`).
 - The Camera Glide button on the camera page (`camera.glide`,
   `camera_tune::Glide`) has three choices: Steady (`steady`, the
-  default), On (`true`) and Off (`false`).
-- With Camera Glide On, the camera glides as v0.25.0's did. When the
-  watched character readies a weapon whose camera has its own settings,
-  the camera glides to that camera's framing over 0.3 seconds. As soon as
-  the weapon no longer counts as readied, the camera glides back to the
-  default camera over 1.2 seconds. That happens when the weapon is put
-  away, and also while the weapon is hidden for a grenade or for a clip
-  that hides the weapons, such as Security on a lock (`acting::hides_weapons`). A swap between a melee weapon
-  and a blaster, both with cameras of their own, glides the framing over
-  0.3 seconds toward the guns' camera and over 1.2 seconds toward the
-  melee camera. The steady glide below still decides the crosshair and
-  the character's facing.
+  default), Quick (`true`) and Off (`false`).
+- With Camera Glide Quick, the camera glides at v0.25.0's speeds. When the
+  watched character readies a weapon whose camera has its own settings, the
+  camera glides to that camera's framing over 0.3 seconds. When the weapon
+  is put away, the camera glides back to the default camera over 1.2
+  seconds. Whenever Steady counts a weapon as still out, Quick keeps the
+  camera where it is: during a swap between two weapons, and while a weapon
+  is only tucked away for a grenade, an item in use, Security on a lock or a
+  mine. Quick also keeps the camera there through a shot of the wrist
+  launcher. v0.25.0 glided back to the default camera in each of these
+  cases, and out again afterwards. Steady and Off also go to the melee camera for
+  a grenade readied with the weapons away. Quick does not. A swap between a melee weapon and
+  a blaster, both with cameras of their own, glides the framing over 0.3
+  seconds toward the guns' camera and over 1.2 seconds toward the melee
+  camera. The steady glide below still decides the crosshair and the
+  character's facing.
 - The rest of this list is Camera Glide Steady (the default), the camera
   overhaul's glide. When the watched character readies a weapon whose camera has its own
   settings, the camera glides to that camera's framing over 0.5 seconds.

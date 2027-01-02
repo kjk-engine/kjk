@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use bevy::app::AppExit;
 use bevy::prelude::*;
 use sim::combat::saber::SaberRules;
 use ui::intent::Intent;
@@ -1363,6 +1364,9 @@ pub struct Settings {
     /// The combat mode of the mod manager's profile that kjk plays. It takes
     /// the place of `game.combat_mode`, and a held mode comes before it.
     profile_mode: Option<ProfileMode>,
+    /// A camera's last view changed as another came into use, and the file
+    /// does not have it yet (`save_views`).
+    views_unsaved: bool,
 }
 
 /// Each setting the screens change, and its default. KOTOR 2's "Use Small
@@ -2093,6 +2097,7 @@ impl Settings {
             held_rules: HELD_RULES.get().copied(),
             held_combat_mode: HELD_COMBAT_MODE.get().cloned(),
             profile_mode: None,
+            views_unsaved: false,
         }
     }
 
@@ -2283,6 +2288,7 @@ impl Settings {
             held_rules: None,
             held_combat_mode: None,
             profile_mode: None,
+            views_unsaved: false,
         };
         let named = self.value("display.preset").unwrap_or("custom");
         !preset.apply_graphics_preset(named)
@@ -2873,9 +2879,10 @@ impl Settings {
         shown
     }
 
-    /// The player looks through its own eyes (`play_view::CameraMode`).
+    /// The player looks through its own eyes (`play_view::CameraMode`): the
+    /// view the default camera was in last, which the game starts in.
     pub fn first_person(&self) -> bool {
-        self.values.get("camera.view").is_some_and(|v| v == "first")
+        self.kept_view(camera_tune::Kind::Default) == Some(true)
     }
 
     /// The third-person camera the options ask for.
@@ -2883,9 +2890,30 @@ impl Settings {
         camera_tune::CameraTune::from_settings(|key| self.value(key))
     }
 
-    /// Keeps whether the player looks through its own eyes.
-    pub fn keep_first_person(&mut self, first: bool) {
-        self.apply("camera.view", if first { "first" } else { "third" });
+    /// Whether camera `kind` was last in the own eyes (`camera_tune::VIEW`
+    /// and the like), none while it has not been used yet.
+    pub fn kept_view(&self, kind: camera_tune::Kind) -> Option<bool> {
+        let kept = self.values.get(kind.profile().view)?;
+        Some(kept == "first")
+    }
+
+    /// Keeps whether the player looks through its own eyes in camera
+    /// `kind`, for its Remember (`camera_tune::Enter`). The file takes it with
+    /// `save_views`: a swap of weapons may change it, and the game would wait
+    /// for the disk in the middle of a fight.
+    pub fn keep_view(&mut self, kind: camera_tune::Kind, first: bool) {
+        if self.kept_view(kind) != Some(first) {
+            let view = if first { "first" } else { "third" };
+            self.values.insert(kind.profile().view.into(), view.into());
+            self.views_unsaved = true;
+        }
+    }
+
+    /// Writes the views kept since the last time (`keep_view`) to the file.
+    pub fn save_views(&mut self) {
+        if std::mem::take(&mut self.views_unsaved) {
+            self.save();
+        }
     }
 
     /// A slider's setting, 0 to 1 (`default` when unset or not a number).
@@ -3842,6 +3870,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.camera())
             .insert_resource(settings)
             .add_systems(Startup, show)
+            .add_systems(Last, save_views)
             .add_systems(
                 Update,
                 (
@@ -3861,6 +3890,23 @@ impl Plugin for SettingsPlugin {
 /// the end of the frame, where `ui_view` drops it unread.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Applied;
+
+/// Writes the views the cameras were last in to the file
+/// (`Settings::save_views`) as a screen opens and as the game ends. The view
+/// key and the zoom write theirs at once (`play_view`).
+fn save_views(
+    settings: Option<ResMut<Settings>>,
+    screens: Option<Res<crate::ui_view::UiOpen>>,
+    mut exits: MessageReader<AppExit>,
+) {
+    let exiting = exits.read().next().is_some();
+    if let Some(mut settings) = settings
+        && settings.views_unsaved
+        && (exiting || screens.is_some_and(|open| open.0))
+    {
+        settings.save_views();
+    }
+}
 
 /// The settings as the screens show them.
 fn show(settings: Res<Settings>, mod_inputs: Option<Res<ActiveModInputs>>, ui: Option<ResMut<Ui>>) {

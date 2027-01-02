@@ -1207,7 +1207,8 @@ impl<'a> Painter<'a> {
     /// The words a control shows (`words`), the shorter ones in turn
     /// (`ControlState::shorter`) where they wrap past its box. With shorter
     /// words to offer, a word wider than the box is cut to fit, ending in a
-    /// full stop ("Cander."), rather than broken across two lines.
+    /// full stop ("Cander."), rather than broken across two lines. A button
+    /// with arrows has one line of the room between them.
     pub fn shown_words(&mut self, control: &Control, state: &ControlState) -> Vec<u8> {
         let words = self.words(control, state);
         let (Some(text), false) = (&control.text, state.shorter.is_empty()) else {
@@ -1218,8 +1219,16 @@ impl<'a> Painter<'a> {
             return words;
         };
         // The box the words are drawn in: inside the control's frame.
-        let [_, _, width, height] = self.inside_frame(control);
-        let lines = ((height / font.line_height().max(1.0)).floor() as usize).max(1);
+        let [_, _, mut width, height] = self.inside_frame(control);
+        if state.arrows {
+            let [minus, plus] = button_arrow_rects(control);
+            width = width.min(plus[0] - minus[0] - minus[2]);
+        }
+        let lines = if state.arrows {
+            1
+        } else {
+            ((height / font.line_height().max(1.0)).floor() as usize).max(1)
+        };
         let fits = |words: &[u8]| wrap(&font, words, width).len() <= lines;
         std::iter::once(words)
             .chain(state.shorter.iter().cloned())

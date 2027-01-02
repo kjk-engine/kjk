@@ -1798,6 +1798,16 @@ pub fn hides_weapons(fighter: &sim::combat::Fighter, ms: f64) -> bool {
         || thrown
 }
 
+/// How long ago `fighter`'s weapon came back into its hand after a shot of
+/// the wrist launcher hid it (`hides_weapons`), at `ms` (sim ms): below 0
+/// while the shot still hides it, none when a shot was not the last item
+/// used.
+pub fn launched_ms(fighter: &sim::combat::Fighter, ms: f64) -> Option<f64> {
+    let (row, at) = fighter.pack.last;
+    (at > 0 && sim::combat::grenades::needs_launcher(row))
+        .then(|| ms - (at + THROW_HIDES_MS) as f64)
+}
+
 /// A body's scripted clips, bound to its nodes, by constant.
 pub type Bound = Vec<(u16, Animator)>;
 
