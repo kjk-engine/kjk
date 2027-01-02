@@ -62,7 +62,8 @@ pub fn immortal() -> Sheet {
     }
 }
 
-/// `level` as the module `name` with these creatures. They find their way on the
+/// `level` as the module `name` with these creatures. The level has the name of the module, as in
+/// the games, because the universe finds the area of a module by it. They find their way on the
 /// floor between the corners `low` and `high`, at the height `z`. Those of the
 /// faction `FOES` attack the players. All of it is in metres.
 pub fn module(
@@ -76,6 +77,7 @@ pub fn module(
     let floor = NavMesh::build(&[[a, b, c], [a, c, d]], sim::walk::CLEARANCE * UNIT);
     let ground = sim::determinism::proving_ground();
     let ground = ground.module().expect("it is a module");
+    let level = level.renamed(name);
     level.with_nav(floor).with_module(ModuleData {
         name: name.into(),
         entry: Spot {

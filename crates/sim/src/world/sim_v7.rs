@@ -3,6 +3,7 @@
 //! `kjk_combat_tick` / `kjk_on_mode_change` / ABI v7 `kjk_on_action` dispatch
 //! (PR 5.2).
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use std::cell::OnceCell;
 use std::collections::BTreeMap;
@@ -11,18 +12,20 @@ use std::sync::Arc;
 use bevy_ecs::prelude::*;
 use collision::UNIT;
 use script_ncs::vm::ObjectId;
+use sim_core::campaign::{Campaign, ModRequest};
+use sim_core::cold_cx::{ColdCx, DeferredModEvent, Moment, PausedCx};
 use sim_core::hooks::wasm::{
     SIM_ERR_INVALID_CMD, SIM_ERR_NOT_FOUND, SIM_ERR_PAUSED_FORBIDDEN, SIM_ERR_PERMISSION,
 };
 use sim_core::hooks::{
     CombatSheetView, CombatStepCtx, CombatantEntry, ConsumableEntry, ExtraDamageView,
     ModCombatExchangeEntry, ModCombatLogEntry, ModFloatingFeedbackEntry, ModeChangeCtx, NO_ID,
-    OnHitView, RoundAnimResult, ScriptQueueHead, SimActorSummary, SimSettingValue, SimV7Host,
-    UNTYPED, ValidatedSimCmd, WeaponView, actor_flags, advance_status, blow_flags, cast_flags,
-    cc_flags, combat_ctx_flags, combatant_flags, consumable_flags, consumable_kind, exchange_flags,
-    mode_change_flags, nav_flags, pause_flags, relation, script_action_kind, script_event_flags,
-    script_event_kind, script_queue_flags, sheet_flags, temp_mod_flags, weapon_flags,
-    weapon_flags_ext,
+    OnHitView, PendingModNotice, RoundAnimResult, ScriptQueueHead, SimActorSummary,
+    SimSettingValue, SimV7Host, UNTYPED, ValidatedSimCmd, WeaponView, actor_flags, advance_status,
+    blow_flags, cast_flags, cc_flags, combat_ctx_flags, combatant_flags, consumable_flags,
+    consumable_kind, exchange_flags, mode_change_flags, nav_flags, pause_flags, relation,
+    script_action_kind, script_event_flags, script_event_kind, script_queue_flags, sheet_flags,
+    temp_mod_flags, weapon_flags, weapon_flags_ext,
 };
 use sim_world::classic_bridge::{
     CREATURE_SIZE_MEDIUM, DEFAULT_EXCHANGE_DURATION_MS, MAX_EXCHANGE_DURATION_MS,
@@ -34,6 +37,7 @@ use sim_world::{
     ClassicUseItem,
 };
 
+use super::mod_campaign::{CampaignBackend, Reader, Stores};
 use super::{
     Avatar, Clock, Fighting, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet, Progressed,
     RuleBookRes, SeatsHeld, Static,
@@ -99,12 +103,18 @@ struct ActorSnap {
     manual_move: bool,
 }
 
+/// Whether the body of a creature is a model of a creature and no human one.
+pub(super) fn is_creature_model(facts: &ObjectData) -> bool {
+    facts.has_creature_model()
+}
+
 /// `SimActorSummary::life` and the flag for it.
 fn life_for_mods(life: Life) -> (u8, u32) {
     match life {
         Life::Alive => (0, actor_flags::ALIVE),
         Life::Dead => (1, actor_flags::DEAD),
         Life::Downed => (2, actor_flags::DOWNED),
+        Life::Unconscious => (3, actor_flags::UNCONSCIOUS),
     }
 }
 
@@ -113,7 +123,7 @@ impl ActorSnap {
         let book = Arc::clone(&world.resource::<RuleBookRes>().0);
         let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
         let mut map = BTreeMap::new();
-        let mut q = world.query::<(
+        let mut q = world.kept::<(
             &Id,
             Option<&Avatar>,
             Option<&Object>,
@@ -144,9 +154,7 @@ impl ActorSnap {
                 faction,
                 party: in_party,
             };
-            let creature_model = facts.as_ref().is_some_and(|f| {
-                f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some())
-            });
+            let creature_model = facts.as_ref().is_some_and(|f| is_creature_model(f));
             // The seat whose commands move this body: the companion leading
             // the party answers to the leader's seat, and the leader's own
             // character then answers to none.
@@ -199,7 +207,7 @@ struct ObjectTargetSnap {
 impl ObjectTargetSnap {
     fn from_world(world: &mut World) -> BTreeMap<u32, ObjectTargetSnap> {
         let level = world.resource::<Static>().0.clone();
-        let mut q = world.query_filtered::<(&Id, &Object), Without<Fighting>>();
+        let mut q = world.kept_filtered::<(&Id, &Object), Without<Fighting>>();
         let scripts_state = &world.resource::<super::scripts::Scripts>().state;
         let regard = super::objects::Regard::of(&level, scripts_state);
         let mut map = BTreeMap::new();
@@ -247,8 +255,51 @@ impl ObjectTargetSnap {
 
 pub(super) fn collect_door_states(world: &mut World) -> Option<Vec<u8>> {
     let level = world.resource::<Static>().0.clone();
-    let mut q = world.query::<&Object>();
+    let mut q = world.kept::<&Object>();
     level.states(q.iter(world).map(|object| (object.index, &object.state)))
+}
+
+/// The events and the notices of hooks that ran with a [`WorldSimV7Host`].
+#[derive(Default)]
+struct ColdOut {
+    events: Vec<DeferredModEvent>,
+    /// The notices of finished calls, each with the index of its mod.
+    notices: Vec<(u32, PendingModNotice)>,
+    /// The notices of the running call.
+    current: Vec<PendingModNotice>,
+    /// What undoes the changes of the running call.
+    paused: PausedCx,
+}
+
+impl ColdOut {
+    /// Puts the events into the queue for `Stage::ModEvents`, and the notices among those of
+    /// the tick.
+    fn tell(self, world: &mut World) {
+        if !self.events.is_empty() {
+            let mut queue = world.resource_mut::<crate::kv::DeferredModEvents>();
+            queue.0.extend(self.events);
+        }
+        if self.notices.is_empty() {
+            return;
+        }
+        let seats = world.resource::<SeatsHeld>().0;
+        let mut sink = ModNoticeSink::new();
+        for (mod_index, notice) in self.notices {
+            if let Ok(mod_index) = u16::try_from(mod_index) {
+                sink.push(
+                    notice.seat.map(Seat),
+                    mod_index,
+                    notice.tag,
+                    notice.payload,
+                    seats,
+                );
+            }
+        }
+        let mut notices = world.resource_mut::<Notices>();
+        for (seat, notice) in sink.drain() {
+            notices.0.push((seat, Notice::Mod(notice)));
+        }
+    }
 }
 
 /// Deterministic `SimV7Host` backed by an authoritative snapshot of the ECS
@@ -269,6 +320,16 @@ pub(crate) struct WorldSimV7Host<'a> {
     components: &'a mut crate::components::ModComponentTables,
     mod_kv: &'a mut crate::kv::ModKvStore,
     pending_cmds: Vec<(u32, ValidatedSimCmd)>,
+    /// What the hooks told with `emit_event` and `emit_notice`.
+    cold: ColdOut,
+    /// What the hooks can read of the campaign and of the vehicles. Only `kjk_on_action` can.
+    campaign: Option<&'a dyn Campaign>,
+    /// What the hooks asked for in this tick.
+    requests: Vec<ModRequest>,
+    /// The moment that an event of a hook gets.
+    moment: Moment,
+    /// The priority of the hook that runs. It orders the events of a tick.
+    priority: i32,
     /// Seat calling the currently executing `kjk_on_action` hook, if any
     /// (used by [`SimV7Host::may_command`]).
     caller_seat: Option<Seat>,
@@ -314,11 +375,55 @@ impl<'a> WorldSimV7Host<'a> {
             components,
             mod_kv,
             pending_cmds: Vec::new(),
+            cold: ColdOut::default(),
+            campaign: None,
+            requests: Vec::new(),
+            moment: Moment::default(),
+            priority: 0,
             caller_seat: None,
             pazaak_busy: Vec::new(),
             combatants: OnceCell::new(),
             portal_neighbors: None,
         }
+    }
+
+    fn at(mut self, moment: Moment) -> Self {
+        self.moment = moment;
+        self
+    }
+
+    /// Lets the hooks read the campaign and ask for changes. `requests` has what the mods asked
+    /// for before in this tick, which counts for the limits.
+    fn with_campaign(mut self, campaign: &'a dyn Campaign, requests: Vec<ModRequest>) -> Self {
+        self.campaign = Some(campaign);
+        self.requests = requests;
+        self
+    }
+
+    /// Runs `f` with the context of the running call of the mod `mod_index`.
+    fn cold_cx<R>(&mut self, mod_index: u32, f: impl FnOnce(ColdCx<'_>) -> R) -> Option<R> {
+        let mod_id = self.mod_ids.get(&mod_index)?;
+        let mut backend = CampaignBackend {
+            inner: crate::kv::WorldColdBackend {
+                kv: self.mod_kv,
+                components: self.components,
+                events: &mut self.cold.events,
+                notices: &mut self.cold.current,
+            },
+            campaign: self.campaign,
+            requests: &mut self.requests,
+            is_paused: self.paused,
+            elsewhere: None,
+        };
+        let cx = ColdCx::new(
+            mod_id.as_str(),
+            mod_index,
+            self.priority,
+            false,
+            &mut backend,
+        );
+        let earlier = std::mem::take(&mut self.cold.paused);
+        Some(f(cx.at(self.moment).resume(earlier)))
     }
 
     fn with_portal_neighbors(
@@ -351,7 +456,9 @@ impl<'a> WorldSimV7Host<'a> {
                 match self.relation_between(anchor, snap) {
                     Relation::Hostile => flags |= combatant_flags::HOSTILE,
                     Relation::Party | Relation::Itself => flags |= combatant_flags::PARTY,
-                    Relation::Outsider { .. } => flags |= combatant_flags::NEUTRAL,
+                    Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                        flags |= combatant_flags::NEUTRAL;
+                    }
                 }
             } else {
                 flags |= combatant_flags::NEUTRAL;
@@ -359,6 +466,7 @@ impl<'a> WorldSimV7Host<'a> {
             match snap.fighter.life {
                 Life::Alive => flags |= combatant_flags::ALIVE,
                 Life::Downed => flags |= combatant_flags::DOWNED,
+                Life::Unconscious => flags |= combatant_flags::UNCONSCIOUS,
                 Life::Dead => {}
             }
             if snap.fighter.combat_until > self.now || snap.fighter.target.is_some() {
@@ -407,9 +515,7 @@ impl<'a> WorldSimV7Host<'a> {
     }
 
     fn standing(&self) -> Option<crate::module::Standing<'_>> {
-        self.level
-            .module()
-            .map(|m| m.repute.with(&self.scripts_state.reputation))
+        self.level.standing(&self.scripts_state.reputation)
     }
 
     fn relation_between(&self, a: &ActorSnap, b: &ActorSnap) -> Relation {
@@ -598,6 +704,23 @@ impl<'a> WorldSimV7Host<'a> {
 }
 
 impl SimV7Host for WorldSimV7Host<'_> {
+    fn with_cold(&mut self, mod_index: u32, f: &mut dyn FnMut(&mut ColdCx<'_>)) {
+        let paused = self.cold_cx(mod_index, |mut cx| {
+            f(&mut cx);
+            cx.pause()
+        });
+        self.cold.paused = paused.unwrap_or_else(PausedCx::default);
+    }
+
+    fn end_cold(&mut self, mod_index: u32, is_good: bool) {
+        self.cold_cx(mod_index, |cx| match is_good {
+            true => cx.commit(),
+            false => cx.rollback(),
+        });
+        let told = self.cold.current.drain(..);
+        (self.cold.notices).extend(told.map(|notice| (mod_index, notice)));
+    }
+
     fn is_paused(&self) -> bool {
         self.paused
     }
@@ -700,6 +823,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
         }
         if self.scripts_state.party.solo {
             af |= actor_flags::SOLO;
+        }
+        if f.lock.is_some() {
+            af |= actor_flags::HELD;
         }
         if f.pack
             .shield
@@ -1137,12 +1263,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                         continue;
                     }
                 } else {
-                    let in_party_bag =
-                        item.holder == crate::inventory::PARTY && item.slot.is_none();
-                    let on_self = item.holder == entity_id;
-                    let on_party_bag = item.slot.is_none()
-                        && self.actors.get(&item.holder).is_some_and(|a| a.in_party);
-                    if !(in_party_bag || on_self || on_party_bag) {
+                    let is_member = |id| self.actors.get(&id).is_some_and(|a| a.in_party);
+                    let state = self.scripts_state;
+                    if !item_accessible_to_actor(state, item, entity_id, true, &is_member) {
                         continue;
                     }
                 }
@@ -1222,7 +1345,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             };
             return Some(code);
         }
@@ -1239,7 +1364,9 @@ impl SimV7Host for WorldSimV7Host<'_> {
                 Relation::Itself => relation::ITSELF,
                 Relation::Party => relation::PARTY,
                 Relation::Hostile => relation::HOSTILE,
-                Relation::Outsider { .. } => relation::OUTSIDER,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => {
+                    relation::OUTSIDER
+                }
             },
         )
     }
@@ -1460,6 +1587,7 @@ impl SimV7Host for WorldSimV7Host<'_> {
         if !self.components.descriptors()[table_idx]
             .size
             .matches_len(bytes.len())
+            || !self.components.takes(table_idx, SimId(entity_id))
         {
             return Err(SIM_ERR_INVALID_CMD);
         }
@@ -1660,7 +1788,7 @@ fn apply_sim_cmds(world: &mut World, cmds: Vec<(u32, ValidatedSimCmd)>, now: u64
     let seat_count = world.resource::<SeatsHeld>().0;
     let mut notice_sink = ModNoticeSink::new();
     let mut actors_by_id: BTreeMap<u32, Entity> = world
-        .query::<(Entity, &Id)>()
+        .kept::<(Entity, &Id)>()
         .iter(world)
         .map(|(e, id)| (id.0.0, e))
         .collect();
@@ -1968,6 +2096,8 @@ fn exec_deal_combat_blow(
         shield_drain: if landed { c.shield_drain } else { 0 },
         first_attack: c.flags & blow_flags::FIRST_ATTACK != 0,
         off_hand: c.flags & blow_flags::OFF_HAND != 0,
+        silent: c.flags & blow_flags::SILENT != 0,
+        aimed: false,
     };
     world.resource_mut::<Hits>().0.push(Hit {
         attacker: SimId(c.attacker),
@@ -2154,7 +2284,7 @@ fn exec_start_cast_power(
             return;
         };
         let eff = effects::sheet_now_with_rules(caster_sheet, &f.0, now, &book);
-        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some();
+        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held();
         (f.0.alive(), immob, eff)
     };
     if !alive || immobilized {
@@ -2166,7 +2296,7 @@ fn exec_start_cast_power(
     }
     if !cheat_free
         && level
-            .module()
+            .script_module()
             .is_some_and(|m| m.power_barred(c.spell_row, effective_sheet.gear.force_items))
     {
         return;
@@ -2196,7 +2326,7 @@ fn exec_start_cast_power(
     }
     // Check affordability before starting the conjure animation; FP is spent
     // at the cast point once `conjure_ms` elapses (F8).
-    if !cheat_free && let Some(module) = level.module() {
+    if !cheat_free && let Some(module) = level.script_module() {
         let in_party = super::in_party(
             world.get::<Avatar>(caster_ent),
             world.get::<Fighting>(caster_ent).map(|f| &f.0).unwrap(),
@@ -2267,7 +2397,9 @@ fn exec_start_cast_power(
                 .get::<Fighting>(te)
                 .is_some_and(|tf| super::in_party(world.get::<Avatar>(te), &tf.0))
         });
-        !(caster_party && target_party)
+        let are_rivals =
+            (world.resource::<sim_world::FactionReputation>().0).parts(c.caster, target_id);
+        !(caster_party && target_party) || are_rivals
     };
     let hostile_or_in_combat = target_is_hostile || world.resource::<super::InCombat>().0;
     let mut cast_duration_ms = DEFAULT_EXCHANGE_DURATION_MS as u16;
@@ -2385,7 +2517,7 @@ fn finish_classic_cast(
             return;
         };
         let eff = effects::sheet_now_with_rules(caster_sheet, &f.0, now, &book);
-        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some();
+        let immob = f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held();
         (f.0.alive(), immob, eff)
     };
     if !alive || immobilized {
@@ -2397,7 +2529,7 @@ fn finish_classic_cast(
     }
     if !cheat_free
         && level
-            .module()
+            .script_module()
             .is_some_and(|m| m.power_barred(pending.spell_row, effective_sheet.gear.force_items))
     {
         return;
@@ -2418,7 +2550,7 @@ fn finish_classic_cast(
             return;
         }
     }
-    if !cheat_free && let Some(module) = level.module() {
+    if !cheat_free && let Some(module) = level.script_module() {
         let in_party = super::in_party(
             world.get::<Avatar>(caster_ent),
             world.get::<Fighting>(caster_ent).map(|f| &f.0).unwrap(),
@@ -2445,7 +2577,7 @@ fn finish_classic_cast(
             }
         }
     }
-    let to_shaped = match (level.scripts(), level.module()) {
+    let to_shaped = match (level.scripts(), level.script_module()) {
         (Some(library), Some(_)) => {
             let shapes = crate::combat::force::Shapes::of(Some(&**library));
             shapes.of_mod_row(pending.spell_row).is_some()
@@ -2595,14 +2727,13 @@ fn spawn_classic_grenade(
 fn tick_pending_classic_casts(world: &mut World, now: u64) {
     let mut due: Vec<(u32, Entity, crate::combat::force::PendingCast)> = Vec::new();
     {
-        let mut query = world.query::<(Entity, &Id, &mut Fighting)>();
+        let mut query = world.kept::<(Entity, &Id, &mut Fighting)>();
         for (entity, id, mut fighting) in query.iter_mut(world) {
             let Some(pending) = fighting.0.force.pending_cast else {
                 continue;
             };
-            let immob = fighting.0.force.stunned(now)
-                || fighting.0.saber.floored()
-                || fighting.0.grapple.is_some();
+            let immob =
+                fighting.0.force.stunned(now) || fighting.0.saber.floored() || fighting.0.is_held();
             if !fighting.0.alive() || immob {
                 fighting.0.force.pending_cast = None;
             } else if now >= pending.due_ms {
@@ -2616,7 +2747,7 @@ fn tick_pending_classic_casts(world: &mut World, now: u64) {
     }
     due.sort_by_key(|(id, _, _)| *id);
     let actors: BTreeMap<u32, Entity> = world
-        .query_filtered::<(Entity, &Id), With<Fighting>>()
+        .kept_filtered::<(Entity, &Id), With<Fighting>>()
         .iter(world)
         .map(|(e, id)| (id.0.0, e))
         .collect();
@@ -2848,7 +2979,7 @@ fn exec_lob_grenade(
         return;
     };
     let can_throw = world.get::<Fighting>(actor_ent).is_some_and(|f| {
-        f.0.alive() && !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some())
+        f.0.alive() && !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held())
     });
     // A grenade that could not be numbered stays with its holder.
     if !can_throw || !world.resource::<super::NextId>().any_left() {
@@ -2935,8 +3066,7 @@ fn exec_apply_item_use(
     };
     let can_use = world.get::<Fighting>(actor_ent).is_some_and(|f| {
         f.0.alive()
-            && (instant
-                || !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.grapple.is_some()))
+            && (instant || !(f.0.force.stunned(now) || f.0.saber.floored() || f.0.is_held()))
     });
     if !can_use {
         return;
@@ -3352,7 +3482,8 @@ fn exec_lay_mine(
             return;
         };
         let held_ok = kit.slot.is_none()
-            && (kit.holder == c.actor || (actor_in_party && kit.holder == crate::inventory::PARTY));
+            && (kit.holder == c.actor
+                || (actor_in_party && kit.holder == scripts.state.pack_of(c.actor)));
         if !held_ok || kit.stack == 0 {
             return;
         }
@@ -3449,7 +3580,7 @@ fn exec_lay_mine(
             .creatures()
             .collect();
         let mut ids: Vec<u32> = world
-            .query::<(&Id, Option<&Avatar>)>()
+            .kept::<(&Id, Option<&Avatar>)>()
             .iter(world)
             .filter_map(|(id, avatar)| {
                 let in_party = avatar.is_some() || party_creatures.contains(&id.0.0);
@@ -3588,7 +3719,7 @@ fn exec_switch_weapon_set(
     let Some(f) = world.get::<Fighting>(actor_ent) else {
         return;
     };
-    if !f.0.alive() || f.0.grapple.is_some() {
+    if !f.0.alive() || f.0.is_held() {
         return;
     }
     let in_combat = f.0.combat_until > now;
@@ -3749,6 +3880,10 @@ fn exec_request_pause(
     if c.flags & (pause_flags::RESUME | pause_flags::FORCE) != 0 {
         return;
     }
+    // A project whose game nobody can pause does not let a mod do it either.
+    if !world.resource::<sim_world::party::Pauses>().of_mods() {
+        return;
+    }
     let seat = super::LEADER_SEAT;
     let did_set = {
         let mut party = world.resource_mut::<super::party::PartyState>();
@@ -3793,7 +3928,7 @@ pub(crate) fn cleanup_deactivated_mod(world: &mut World, mod_index: u16) {
         .resource_mut::<ModFacingGoals>()
         .0
         .retain(|_, entry| entry.owner_mod != mod_index);
-    let mut q = world.query::<&mut Fighting>();
+    let mut q = world.kept::<&mut Fighting>();
     for mut fighting in q.iter_mut(world) {
         end_mod_rounds(&mut fighting.0, mod_index);
     }
@@ -3850,7 +3985,8 @@ pub(crate) fn dispatch_mode_changes(
     let mut mod_kv = world
         .remove_resource::<crate::kv::ModKvStore>()
         .expect("ModKvStore resource missing");
-    let cmds = {
+    let moment = super::state::moment(world);
+    let (cmds, told) = {
         let hooks = world.resource::<Hooks>();
         let scripts = world.resource::<super::scripts::Scripts>();
         let settings = world.resource::<ModSettings>();
@@ -3871,7 +4007,8 @@ pub(crate) fn dispatch_mode_changes(
             &mut components,
             &mut mod_kv,
         )
-        .with_portal_neighbors(portal_neighbors);
+        .with_portal_neighbors(portal_neighbors)
+        .at(moment);
         for &(mod_index, is_active, is_initial) in transitions {
             let mut flags = 0u32;
             if is_initial {
@@ -3890,14 +4027,16 @@ pub(crate) fn dispatch_mode_changes(
             };
             for (key, hook) in hooks.mode_change.keyed() {
                 if key.mod_index == u32::from(mod_index) {
+                    host.priority = key.priority;
                     hook.on_mode_change(&ctx, is_active, &mut host);
                 }
             }
         }
-        host.take_cmds()
+        (host.take_cmds(), std::mem::take(&mut host.cold))
     };
     world.insert_resource(components);
     world.insert_resource(mod_kv);
+    told.tell(world);
     apply_sim_cmds(world, cmds, now, paused);
 }
 
@@ -3938,23 +4077,24 @@ fn door_used(world: &mut World) -> bool {
     if doors.is_empty() && battered_ids.is_empty() {
         return false;
     }
-    let mut objects = world.query::<(&Id, &super::Object)>();
+    let mut objects = world.kept::<(&Id, &super::Object)>();
     objects.iter(world).any(|(id, object)| {
         object.kind == crate::module::ObjectKind::Door
             && (doors.contains(&object.index) || battered_ids.contains(&id.0))
     })
 }
 
-/// Computes actors currently busy at a Pazaak table and whether every seated
-/// player is busy at a table.
+/// Computes actors who take no part in rounds, and whether every seated player is busy at a
+/// Pazaak table. These actors are at a Pazaak table, or in a closed seat of a vehicle.
 fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
+    let shut_in = super::craft_minds::shut_in(world);
     let tabled = world.resource::<super::Tabled>().0.clone();
     if tabled.is_empty() {
-        return (Vec::new(), false);
+        return (shut_in, false);
     }
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
     let mut actors: Vec<(SimId, Option<Seat>)> = world
-        .query_filtered::<(&Id, Option<&Avatar>), With<Fighting>>()
+        .kept_filtered::<(&Id, Option<&Avatar>), With<Fighting>>()
         .iter(world)
         .map(|(id, avatar)| (id.0, avatar.map(|a| a.0)))
         .collect();
@@ -3987,6 +4127,7 @@ fn collect_pazaak_busy(world: &mut World) -> (Vec<u32>, bool) {
     }
     let all_busy =
         !seat_bodies.is_empty() && seat_bodies.iter().all(|&(_, body)| busy.contains(&body));
+    busy.extend(shut_in);
     (busy, all_busy)
 }
 
@@ -4070,6 +4211,7 @@ fn classic_party_info(world: &World) -> (bool, bool, i32) {
 }
 
 fn item_accessible_to_actor(
+    state: &crate::script::State,
     item: &crate::inventory::Item,
     entity_id: u32,
     in_party: bool,
@@ -4078,9 +4220,15 @@ fn item_accessible_to_actor(
     if !in_party {
         return item.holder == entity_id;
     }
-    let in_party_bag = item.holder == crate::inventory::PARTY && item.slot.is_none();
+    let pack = state.pack_of(entity_id);
+    let in_party_bag = item.holder == pack && item.slot.is_none();
     let on_self = item.holder == entity_id;
-    let on_party_bag = item.slot.is_none() && is_party_member(item.holder);
+    // What another player carries for themselves is not for this one.
+    let is_shared = state.is_shared_pack(pack);
+    let on_party_bag = is_shared
+        && item.slot.is_none()
+        && is_party_member(item.holder)
+        && state.pack_of(item.holder) == pack;
     in_party_bag || on_self || on_party_bag
 }
 
@@ -4140,7 +4288,7 @@ fn classic_find_consumable(
     let state = &world.resource::<super::scripts::Scripts>().state;
 
     let match_item = |item: &crate::inventory::Item| -> Option<(u16, u16, u16, u8)> {
-        if !item_accessible_to_actor(item, entity_id, in_party, is_party_member) {
+        if !item_accessible_to_actor(state, item, entity_id, in_party, is_party_member) {
             return None;
         }
         let facts = state.item_facts(catalog, &item.template)?;
@@ -4557,7 +4705,8 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                 let mut mod_kv = world
                     .remove_resource::<crate::kv::ModKvStore>()
                     .expect("ModKvStore resource missing");
-                let cmds = {
+                let moment = super::state::moment(world);
+                let (cmds, told) = {
                     let hooks = world.resource::<Hooks>();
                     let scripts = world.resource::<super::scripts::Scripts>();
                     let settings = world.resource::<ModSettings>();
@@ -4579,19 +4728,22 @@ pub(crate) fn run_mod_combat_stage(world: &mut World) {
                         &mut mod_kv,
                     )
                     .with_pazaak_busy(pazaak_busy)
-                    .with_portal_neighbors(portal_neighbors);
+                    .with_portal_neighbors(portal_neighbors)
+                    .at(moment);
                     for (key, hook) in hooks.combat_tick.keyed() {
                         if active_wasm_combat_mods
                             .iter()
                             .any(|&idx| u32::from(idx) == key.mod_index)
                         {
+                            host.priority = key.priority;
                             hook.combat_tick(&ctx, &mut host);
                         }
                     }
-                    host.take_cmds()
+                    (host.take_cmds(), std::mem::take(&mut host.cold))
                 };
                 world.insert_resource(components);
                 world.insert_resource(mod_kv);
+                told.tell(world);
                 apply_sim_cmds(world, cmds, now, false);
             }
         }
@@ -4744,17 +4896,13 @@ fn run_mod_actions_with_v7(
     let level = world.resource::<Static>().0.clone();
     let book = Arc::clone(&world.resource::<RuleBookRes>().0);
     let lent = super::lent(&world.resource::<super::scripts::Scripts>().state.party);
-    let mut components = world
-        .remove_resource::<crate::components::ModComponentTables>()
-        .expect("ModComponentTables resource missing");
-    let mut mod_kv = world
-        .remove_resource::<crate::kv::ModKvStore>()
-        .expect("ModKvStore resource missing");
-    let mut scripts = world
-        .remove_resource::<super::scripts::Scripts>()
-        .expect("Scripts resource missing");
+    let mut stores = Stores::taken_from(world);
 
-    let (cmds, pending_applied, pending_removed, pending_next_effect) = {
+    let moment = super::state::moment(world);
+    let (cmds, told, requests, pending_applied, pending_removed, pending_next_effect) = {
+        let world = &*world;
+        let reader = Reader::new(vec![world]);
+        let scripts = world.resource::<super::scripts::Scripts>();
         let hooks = world.resource::<Hooks>();
         let settings = world.resource::<ModSettings>();
         let weapon_sets = world.resource::<ModWeaponSets>();
@@ -4774,10 +4922,12 @@ fn run_mod_actions_with_v7(
             &hooks.mod_ids,
             settings,
             weapon_sets,
-            &mut components,
-            &mut mod_kv,
+            &mut stores.components,
+            &mut stores.kv,
         )
-        .with_portal_neighbors(portal_neighbors);
+        .with_portal_neighbors(portal_neighbors)
+        .with_campaign(&reader, std::mem::take(&mut stores.requests))
+        .at(moment);
         for (seat, action) in actions {
             let Action::Mod {
                 mod_index,
@@ -4801,6 +4951,21 @@ fn run_mod_actions_with_v7(
             let target_id = target.map_or(NO_ID, |id| id.0);
             let extra = extras.get(seat).copied().unwrap_or(0);
             let slice = &payload[..payload.len().min(sim_core::hooks::MAX_MOD_ACTION_PAYLOAD)];
+            let mut caller = sim_core::hooks::ActionCtx::encode_caller(seat.0, host.is_paused());
+            // The player's game sends such an action only from the right seat, but the host
+            // believes nobody.
+            let mut with_seat = Vec::new();
+            let slice = match hooks.action_channels.get(&(*mod_index, *tag)) {
+                Some(channel) => {
+                    let sits = super::craft_seats::seat_with(world, SimId(actor.0), channel);
+                    let Some(sits) = sits else { continue };
+                    caller |= sim_core::hooks::ActionCtx::CALLER_IN_CRAFT;
+                    with_seat.extend(slice);
+                    with_seat.extend(sits.encode());
+                    &with_seat[..]
+                }
+                None => slice,
+            };
             let ctx = sim_core::hooks::ActionCtx {
                 now_ms: now,
                 inputs: hooks.mod_inputs(u32::from(*mod_index), extra),
@@ -4808,11 +4973,12 @@ fn run_mod_actions_with_v7(
                 target: target_id,
                 tag: *tag,
                 payload_len: slice.len() as u16,
-                reserved: sim_core::hooks::ActionCtx::encode_caller(seat.0, host.is_paused()),
+                reserved: caller,
             };
             host.caller_seat = Some(*seat);
             for (key, hook) in hooks.action.keyed() {
                 if key.mod_index == u32::from(*mod_index) {
+                    host.priority = key.priority;
                     crate::hooks::run_one_mod_action_v7(
                         hooks,
                         key,
@@ -4831,8 +4997,19 @@ fn run_mod_actions_with_v7(
             }
             host.caller_seat = None;
         }
-        (host.take_cmds(), applied_out, removed_out, next_effect)
+        let told = std::mem::take(&mut host.cold);
+        (
+            host.take_cmds(),
+            told,
+            std::mem::take(&mut host.requests),
+            applied_out,
+            removed_out,
+            next_effect,
+        )
     };
+    stores.requests = requests;
+    stores.put_back(world);
+    let mut scripts = world.resource_mut::<super::scripts::Scripts>();
     scripts.state.next_effect = pending_next_effect;
     let base_applied = scripts.state.applied.len() as u32;
     scripts.state.applied.extend(pending_applied);
@@ -4842,8 +5019,6 @@ fn run_mod_actions_with_v7(
             .removed
             .push((who, id, base_applied + rel_after));
     }
-    world.insert_resource(scripts);
-    world.insert_resource(components);
-    world.insert_resource(mod_kv);
+    told.tell(world);
     apply_sim_cmds(world, cmds, now, paused);
 }

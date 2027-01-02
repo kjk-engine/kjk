@@ -43,7 +43,7 @@ use asset_odyssey::anim::AnimationIr;
 use asset_odyssey::model::ModelIr;
 use asset_odyssey::texture::{Blending, Encoding, TextureIr};
 use bevy::asset::UntypedHandle;
-use bevy::math::{Mat4, Quat, Vec2, Vec3};
+use bevy::math::{Affine3A, Mat4, Quat, Vec2, Vec3};
 use bevy::prelude::{Assets, Entity, Handle, Mesh};
 use bevy::prelude::{GlobalTransform, Projection};
 use bevy::render::storage::ShaderBuffer;
@@ -2276,6 +2276,26 @@ impl Spray {
     /// What `clip` keys on its emitter `at` seconds in, over its values.
     pub fn key(&mut self, fx: &ModelFx, clip: &str, at: f32) {
         self.values.key(&fx.emitters[self.emitter], clip, at);
+    }
+
+    /// It goes on under `parent`, in another scene. Its places are moved by `by`
+    /// when they count from there, and not from its emitter.
+    pub(crate) fn go_on(&mut self, fx: &ModelFx, parent: Entity, by: Affine3A) {
+        self.parent = parent;
+        self.looked = None;
+        self.particles.was = self.particles.was.map(|was| by.transform_point3(was));
+        self.particles.moving = by.transform_vector3(self.particles.moving);
+        if !fx.emitters[self.emitter].world {
+            return;
+        }
+        for particle in &mut self.particles.list {
+            for at in [&mut particle.at, &mut particle.from, &mut particle.trail] {
+                *at = by.transform_point3(*at);
+            }
+            for way in [&mut particle.velocity, &mut particle.heading] {
+                *way = by.transform_vector3(*way);
+            }
+        }
     }
 
     /// Its emitter's own values again and no particles, as new (its rolls

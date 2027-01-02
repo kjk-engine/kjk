@@ -50,6 +50,18 @@ pub struct Face {
 }
 
 impl Face {
+    /// Goes on where `before` was, the same face in the scene before a step
+    /// through a doorway. The entities of its nodes go into `twins`.
+    pub(crate) fn go_on(&mut self, before: &Face, twins: &mut crate::doorways::Twins) {
+        self.phase = before.phase;
+        if before.rest.len() == self.rest.len() {
+            let entities = |face: &Face| -> Vec<Entity> {
+                face.rest.iter().map(|(entity, ..)| *entity).collect()
+            };
+            twins.pair(entities(before), entities(self));
+        }
+    }
+
     /// The face of `head` with its body's `clips` and its standing and dead
     /// clips (`idle`) bound; none when the head has no animated node. When a
     /// clip keys a node of `rigid.rest_turns` only at the rest of the model the

@@ -1,0 +1,28 @@
+schema = 1
+record = "kjk.vehicles:vehicle/workshop"
+
+# A workshop for vehicles on the ground. It has no handling record, so nothing moves it. A vehicle
+# drives in from the front, under the crane. The ground is 1.8 m under its middle.
+[fields]
+name = "Workshop"
+mass_kg = 9000
+hull = [
+    # The bench with the controls at the rear.
+    { at = [-3.2, 0.0, -0.8], half = [0.5, 2.2, 1.0] },
+    # The four posts.
+    { at = [2.4, 2.6, 0.0], half = [0.2, 0.2, 1.8] },
+    { at = [2.4, -2.6, 0.0], half = [0.2, 0.2, 1.8] },
+    { at = [-2.4, 2.6, 0.0], half = [0.2, 0.2, 1.8] },
+    { at = [-2.4, -2.6, 0.0], half = [0.2, 0.2, 1.8] },
+    # The beams on the posts, and the crane between them.
+    { at = [0.0, 2.6, 1.95], half = [2.8, 0.25, 0.15] },
+    { at = [0.0, -2.6, 1.95], half = [2.8, 0.25, 0.15] },
+    { at = [0.0, 0.0, 2.2], half = [0.35, 2.85, 0.1] },
+    { at = [0.0, 0.4, 1.75], half = [0.3, 0.3, 0.35] },
+    # The crates beside it.
+    { at = [-1.4, 3.6, -1.35], half = [0.6, 0.6, 0.45] },
+    { at = [-2.7, 3.5, -1.2], half = [0.5, 0.5, 0.6] },
+]
+# It repairs every vehicle that stands under the crane or beside it.
+workshop_m = 7.0
+spared = true

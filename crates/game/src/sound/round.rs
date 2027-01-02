@@ -35,7 +35,7 @@ const ONE_M: f32 = 0.05;
 /// How much of what a wall does to a sound is left after a way round it: the
 /// least, and all of it once the way has turned by so much (degrees).
 const LEAST: f32 = 0.25;
-const TURNS: f32 = 270.0;
+pub(super) const TURNS: f32 = 270.0;
 /// A sound whose own floor no route leads to, such as one over a stage, is
 /// reached by the floor within this distance of it (metres). Of the spots there,
 /// the best this many are looked at.
@@ -172,19 +172,25 @@ impl<'a> Rounds<'a> {
         });
         let mut points = under.or_else(|| self.beside(at, &seen))?;
         points.push(at);
-        let mut turns = 0.0;
-        let mut before: Option<Vec3> = None;
-        let mut from = self.ear;
-        for point in &points {
-            let along = (*point - from).with_z(0.0);
-            if along.length() > ONE_M {
-                turns += before.map_or(0.0, |before| before.angle_between(along).to_degrees());
-                before = Some(along);
-            }
-            from = *point;
-        }
+        let turns = turns(self.ear, &points);
         Some(Round { points, turns })
     }
+}
+
+/// How much the way from `ear` over `points` turns in all (degrees).
+pub(super) fn turns(ear: Vec3, points: &[Vec3]) -> f32 {
+    let mut turns = 0.0;
+    let mut before: Option<Vec3> = None;
+    let mut from = ear;
+    for point in points {
+        let along = (*point - from).with_z(0.0);
+        if along.length() > ONE_M {
+            turns += before.map_or(0.0, |before| before.angle_between(along).to_degrees());
+            before = Some(along);
+        }
+        from = *point;
+    }
+    turns
 }
 
 impl Round {

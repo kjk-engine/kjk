@@ -228,6 +228,7 @@ pub fn probes() -> Vec<Case> {
         trigger_call_waits_for_host()
             .unwrap_or_else(|why| vec![("trigger_call_waits_for_host", Err(why))]),
     );
+    cases.push(("conversations_as_the_project_wants", project_rules()));
     cases.push(("click_pattern_kept", click_pattern_kept()));
     cases.push(("unspoken_begins_nothing", unspoken_begins_nothing()));
     cases.push(("ending_begins_nothing", ending_begins_nothing()));
@@ -2316,6 +2317,48 @@ fn held(run: &mut Run) -> Result<Vec<Case>, String> {
             check(freed.len() == 2 && least > 0.25, format!("moved {freed:?}")),
         ),
     ])
+}
+
+/// The rule of a project about conversations (`SessionRules::conversations`). While the host
+/// talks alone, the guest's companion walks on, but not when the conversation stops the place.
+/// A cutscene brings the companion to the host, but not when conversations are private. The
+/// companion walks on then too.
+fn project_rules() -> Result<String, String> {
+    use sim_core::campaign::Conversations;
+    let mut seen = Vec::new();
+    for rule in [
+        Conversations::Gather,
+        Conversations::StopPlace,
+        Conversations::Private,
+    ] {
+        let mut run = Run::new(2, Some(Seat(1)))?;
+        let mut hooks = crate::hooks::Hooks::default();
+        hooks.session.conversations = rule;
+        run.world.set_hooks(hooks);
+        let (host, buddy) = (run.body(0)?, run.body(1)?);
+        // Too far away to join in.
+        run.put(buddy, FAR);
+        run.step(&[]);
+        run.click(0, TALK_FROM, 0.0)?;
+        let is_alone = run.talk().is_some_and(|c| !c.party);
+        let walks = run.run_toward(180.0, 25).get(&buddy).copied();
+        run.goodbye();
+        run.put(host, HOST_ASIDE);
+        run.put(buddy, FAR);
+        run.step(&[]);
+        run.cutscene()?;
+        let in_scene = run.run_toward(180.0, 25).get(&buddy).copied();
+        let is_near = between(&run, host, buddy) < 10.0;
+        run.goodbye();
+        let walked = |far: Option<f32>| far.is_some_and(|far| far > 0.25);
+        seen.push((rule, is_alone, walked(walks), is_near, walked(in_scene)));
+    }
+    let wanted = [
+        (Conversations::Gather, true, true, true, false),
+        (Conversations::StopPlace, true, false, true, false),
+        (Conversations::Private, true, true, false, true),
+    ];
+    check(seen == wanted, format!("{seen:?}"))
 }
 
 /// P7: a one-liner is a bark over its speaker, and holds nobody.

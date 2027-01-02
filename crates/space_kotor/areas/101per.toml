@@ -1,0 +1,98 @@
+# The airlock at the port of Peragus. It is there only in a world with flights.
+#
+# The middle of its opening is on the floor at [46.2, -78.4, 12.46], and people come out of it in
+# the direction 90 degrees. The record of the port has the same numbers
+# (`records/peragus_mine.rec.toml`). The opening is 1.6 m wide and 2.5 m high, like the
+# dock ports. The hatch closes the airlock while no ship is there. It is 0.95 m or more behind the
+# opening, because the fastest shot flies 0.71 m in one step of the simulation. A shot that
+# goes into the ship must not hit the hatch.
+schema_version = 1
+module = "101per"
+
+[[panel]]
+name = "kjk.space.airlock-left"
+texture = "per_tr02"
+position = [45.175, -78.865, 12.46]
+size = [0.45, 1.17, 2.95]
+yaw = 0.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-right"
+texture = "per_tr02"
+position = [47.225, -78.865, 12.46]
+size = [0.45, 1.17, 2.95]
+yaw = 0.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-top"
+texture = "per_tr02"
+position = [46.2, -78.865, 14.96]
+size = [1.6, 1.17, 0.45]
+yaw = 0.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-hatch"
+texture = "per_fl05"
+position = [46.2, -79.41, 12.46]
+size = [1.6, 0.08, 2.5]
+yaw = 0.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-trim-left"
+texture = "per_tr03"
+position = [45.3, -78.26, 12.46]
+size = [0.2, 0.04, 2.7]
+yaw = 0.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-right"
+texture = "per_tr03"
+position = [47.1, -78.26, 12.46]
+size = [0.2, 0.04, 2.7]
+yaw = 0.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-top"
+texture = "per_tr03"
+position = [46.2, -78.26, 14.96]
+size = [1.6, 0.04, 0.2]
+yaw = 0.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-lamp"
+texture = "per_lt01"
+position = [46.2, -78.25, 15.2]
+size = [1.0, 0.06, 0.14]
+yaw = 0.0
+scale = 1.0
+tile = 0.5
+offset = [0.0, 0.0]
+solid = false

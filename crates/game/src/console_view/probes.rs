@@ -7,6 +7,7 @@ use bevy::ecs::system::RunSystemOnce;
 use bevy::input::ButtonState;
 use bevy::input::keyboard::{Key, KeyboardInput};
 use bevy::prelude::*;
+use sim::action::{Action, CheatOrder};
 
 use super::{Asked, ConsoleLog, Overlay, Press, Scripted, capture};
 
@@ -95,6 +96,95 @@ fn framed(overlay: &mut Overlay, facts: &commands::Facts, presses: Vec<Press>) -
 
 fn text(words: &str) -> Press {
     Press::Text(words.into())
+}
+
+/// The game of a player who plays alone and has the host in the same program, `joining`, asks this
+/// host for the rule of the cheats, and tells the player why the host refuses something. A guest in
+/// the session of another program asks for nothing.
+/// `level` and `start` are the place where the session begins.
+pub fn asks_its_own_host(
+    joining: crate::net_join::Joining,
+    level: sim::Level,
+    start: sim::Snapshot,
+) -> Result<String, String> {
+    let mut world = world(true);
+    // The host records its stage in there.
+    let folder = std::env::temp_dir().join(format!("kjk-own-host-{}", std::process::id()));
+    world.insert_resource(console::RunFolder(folder.clone()));
+    world.init_resource::<crate::loot::Outgoing>();
+    world.init_resource::<super::WarpMark>();
+    let driver = crate::sim_host::Driver::Player(None);
+    crate::net_join::install(&mut world, joining, level, start, driver, None);
+    let asks = |world: &mut World| -> Result<Vec<Action>, String> {
+        (world.run_system_once(super::send_rule)).map_err(|why| why.to_string())?;
+        let mut outgoing = world.resource_mut::<crate::loot::Outgoing>();
+        Ok(std::mem::take(&mut outgoing.0))
+    };
+    let alone = asks(&mut world)?;
+    // The program of a guest has no host.
+    let host = (world.resource_mut::<crate::net_join::Joined>().joining)
+        .own_host
+        .take();
+    let guest = asks(&mut world)?;
+    drop(host);
+    let _ = std::fs::remove_dir_all(&folder);
+    let told = tells_why(&mut world);
+    let wanted = [Action::Cheat(CheatOrder::Policy(sim::cheats::Rule::Host))];
+    sim::probe::check(
+        alone == wanted && guest.is_empty() && told == ["That is out of reach."],
+        format!(
+            "alone the game asks for {alone:?}, as a guest for {guest:?}. When the host of the stage refuses something, the player reads {told:?}"
+        ),
+    )
+}
+
+/// What the player reads when the host of the stage in this program says that something is out of
+/// reach.
+fn tells_why(world: &mut World) -> Vec<String> {
+    use crate::own_host::{Order, OwnHost, Word};
+    let refused = Word::Notice(sim::Seat(0), sim::notice::Notice::OutOfReach);
+    let (host, asked) = OwnHost::that_told(vec![refused]);
+    let mut joined = world.resource_mut::<crate::net_join::Joined>();
+    joined.joining.own_host = Some(host);
+    world.init_resource::<crate::campaign_view::Writes>();
+    world.init_resource::<crate::campaign_view::Asked>();
+    world.init_resource::<crate::campaign_view::Kept>();
+    world.init_resource::<crate::sim_host::VehicleReload>();
+    world.init_resource::<crate::sim_host::ModCostsAsked>();
+    world.init_resource::<Time<Real>>();
+    let mut frame = Schedule::default();
+    frame.add_systems(crate::campaign_view::systems());
+    frame.run(world);
+    let texts = asked.try_iter().filter_map(|order| match order {
+        Order::Say(sim::Seat(0), text) => Some(text),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// The console's facts name every star system to which a ship can jump, every planet and station that
+/// it can fly to, and every landing place.
+pub fn knows_the_places(universe: &space_api::UniverseCatalog) -> Result<String, String> {
+    let [places, systems] = super::places_in(universe);
+    let can_jump = |name: &String| universe.arrival_at(sim::InternId::of(name)).is_some();
+    let missing: Vec<_> = (universe.systems())
+        .filter(|system| universe.arrival_at(system.id).is_some())
+        .filter(|system| !systems.contains(&system.name))
+        .map(|system| &system.name)
+        .collect();
+    let landings = universe.landable().count();
+    sim::probe::check(
+        missing.is_empty()
+            && systems.len() > 1
+            && systems.iter().all(can_jump)
+            && landings > 0
+            && places.len() > landings,
+        format!(
+            "{} star systems and {} places, of which {landings} are for landing. Missing: {missing:?}",
+            systems.len(),
+            places.len()
+        ),
+    )
 }
 
 pub fn probes() -> sim::probe::Checks {

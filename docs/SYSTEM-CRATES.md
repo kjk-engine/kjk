@@ -3,7 +3,8 @@
 This page is for a person who moves a rendering system out of the rendering
 hub (`crates/game_render`) into a crate of its own. The grass
 (`crates/game_grass`) was the first such crate, and it is the example
-throughout. The effects (`crates/game_effects`) are the second.
+throughout. The effects (`crates/game_effects`) are the second. The sky of
+open space (`crates/game_space`) is the third.
 
 ## Why a system lives in a crate of its own
 
@@ -42,7 +43,7 @@ kjk_studio` and `cargo tree -e normal -p game_render` show no system crate.
   under their `disk-shaders` feature.
 - **The programs.** Each program hands its commit stamp and its systems to
   its library. Add the new system after the systems already there:
-  `kjk::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM])` in
+  `kjk::run(stamp, &[game_grass::SYSTEM, game_effects::SYSTEM, game_space::SYSTEM])` in
   `crates/launcher/src/kjk.rs`, and the same list in
   `crates/studio/src/kjk_studio.rs`.
 
@@ -198,6 +199,13 @@ tied to the scene's laid-out content goes at `Step::SceneEffects`, which
 runs after the menu's camera is back. The effects register theirs this way
 (`crates/game_effects`), and so does the rendering hub for the warm-up and
 the scene.
+
+A resource that only has to be empty again in the next session needs no
+function of its own. Its plugin registers it with
+`app.init_session_resource::<T>()` (`teardown::SessionResources`) instead of
+`init_resource`. The game then sets it back to its default when a session
+ends. Do not keep such state in a `Local` of a system, because nothing can
+reset a `Local` from outside.
 
 ## Ordering against the game
 

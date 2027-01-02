@@ -28,8 +28,8 @@ use sim::combat::missiles::Missile;
 use sim::combat::sheet::{Sheet, Weapon};
 use sim::interest::AddedInterest;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, PortalSpec,
-    RecordedCellLifecycle, Seat, SimId, SimWorld, Snapshot, TickInput, Universe,
+    Announcement, CellFrame, CellId, CellKind, Command, DeferredModEvent, FrameMotion, Level,
+    PortalSpec, Seat, SimId, SimWorld, Snapshot, TickInput, Universe, UniverseHead,
     UniverseLoadPolicy, UniverseRecording, WorldConfig,
 };
 
@@ -38,6 +38,8 @@ use super::liar::Liar;
 use super::player::{Line, Player};
 use super::times::times;
 use crate::host::{CellChange, Cells, HostEvent, Landed, NewCell, UniverseHost, Used};
+use crate::keeper::Keeper;
+use crate::storage::Gone;
 
 /// The time between two turns of the session, and between two frames of a
 /// client's game.
@@ -58,7 +60,7 @@ const UNUSED: u64 = 125;
 
 /// Where the first character begins, in metres. The others begin beside it
 /// along x, and all of them on the first cell's side of the doorway.
-const SPAWN: [f32; 3] = [-5.0, 0.0, 0.0];
+pub const SPAWN: [f32; 3] = [-5.0, 0.0, 0.0];
 
 /// How far two neighbours are apart in the universe, in sim units along x.
 const APART: i32 = 200;
@@ -130,16 +132,6 @@ impl Planned {
     }
 }
 
-/// Puts the frame of a ship's inside where the hull is in `worlds`.
-fn follow_hull(frame: &mut CellFrame, worlds: &BTreeMap<CellId, Arc<Snapshot>>) {
-    if let FrameMotion::Anchored { cell, entity } = frame.motion
-        && let Some(hull) = worlds.get(&cell).and_then(|world| world.get(entity))
-    {
-        frame.parent = Some(cell);
-        frame.origin_mm = (hull.position).map(|at| (f64::from(at) * 1_000.0).round() as i64);
-    }
-}
-
 /// What a session is made of.
 pub struct Setup {
     pub seats: u8,
@@ -187,10 +179,21 @@ impl Setup {
     }
 
     /// The universe before its first tick, changed by `change`. Only the first
-    /// cell is active. A session with one cell has the universe that a module
-    /// of KOTOR has.
+    /// cell is active. The others are stored until the host runs them. They have
+    /// their creatures already.
     fn universe(&mut self, change: impl FnOnce(&mut Universe)) -> Universe {
-        let most = self.cells.len() as u8;
+        let mut universe = self.with_all(change);
+        for planned in &self.cells[1..] {
+            let stored = universe.demote_cell(planned.id);
+            stored.unwrap_or_else(|error| panic!("cell {:?}: {error}", planned.id));
+        }
+        universe
+    }
+
+    /// The same with all cells active. A session with one cell has the universe
+    /// that a module of KOTOR has.
+    fn with_all(&mut self, change: impl FnOnce(&mut Universe)) -> Universe {
+        let most = self.cells.len() as u16;
         let (seats, sheet) = (self.seats, self.sheet);
         let config = |planned: &Planned| WorldConfig {
             seats,
@@ -206,7 +209,7 @@ impl Setup {
             _ => Universe::new_multi_cell(most, first.id, first.frame(), begun, level),
         };
         let mut universe = universe.unwrap_or_else(|error| panic!("the first cell: {error}"));
-        for planned in &mut *others {
+        for planned in others {
             if let Some(ship) = &mut planned.ship {
                 let world = universe
                     .cell_mut(first.id)
@@ -225,39 +228,69 @@ impl Setup {
         }
         change(&mut universe);
         universe.set_portals_wait(true);
-        // The others are stored until the host runs them. They have their
-        // creatures already.
-        for planned in others {
-            let stored = universe.demote_cell(planned.id);
-            stored.unwrap_or_else(|error| panic!("cell {:?}: {error}", planned.id));
-        }
         universe
     }
 
-    fn cells(&self) -> Box<RigCells> {
+    pub(super) fn cells(&self) -> Box<RigCells> {
         let cells = self.cells.iter().map(|cell| (cell.id, cell.clone()));
         Box::new(RigCells {
             cells: cells.collect(),
             unused: BTreeMap::new(),
             moves: self.moves.clone(),
             room: self.room,
+            living: 0,
+            max_active: usize::MAX,
             no_room: BTreeSet::new(),
+            called: BTreeSet::new(),
         })
     }
 
-    fn levels(&self) -> Levels {
+    pub(super) fn levels(&self) -> Levels {
         let levels = self.cells.iter().map(|cell| (cell.id, cell.level.clone()));
         levels.collect()
     }
 
-    fn frames(&self) -> BTreeMap<CellId, CellFrame> {
-        let frames = self.cells.iter().map(|cell| (cell.id, cell.frame()));
-        frames.collect()
+    /// This session as a save that was made before its first tick. All its cells
+    /// ran when `ran` says so, and otherwise only the first one.
+    pub fn saved(mut self, ran: bool) -> Saved {
+        let mut universe = match ran {
+            true => self.with_all(|_| {}),
+            false => self.universe(|_| {}),
+        };
+        Saved {
+            head: universe.to_head(),
+            area: None,
+            levels: self.levels(),
+            cells: self.cells(),
+            added: self.added,
+        }
     }
 }
 
 /// The levels of a universe.
-type Levels = BTreeMap<CellId, Level>;
+pub type Levels = BTreeMap<CellId, Level>;
+
+/// A universe with what a session needs besides.
+pub struct Begun {
+    pub seats: u8,
+    pub link: Conditions,
+    pub universe: Universe,
+    pub levels: Levels,
+    /// Says which cells run.
+    pub cells: Box<dyn Cells>,
+    pub added: AddedInterest,
+}
+
+/// A game that was saved, with what a session needs besides.
+pub struct Saved {
+    pub head: UniverseHead,
+    /// The module that the players load first when the save was made in no module, as in open
+    /// space. Its level is that of no cell.
+    pub area: Option<Level>,
+    pub levels: Levels,
+    pub cells: Box<dyn Cells>,
+    pub added: AddedInterest,
+}
 
 /// Open space, in which nothing is built.
 pub fn open_space() -> Level {
@@ -286,14 +319,20 @@ pub fn begins(cell: CellId) -> f32 {
 }
 
 /// The cells of a session's game.
-struct RigCells {
+pub(super) struct RigCells {
     cells: BTreeMap<CellId, Planned>,
     /// Since when no player uses a cell that runs.
     unused: BTreeMap<CellId, u64>,
     moves: Vec<(u64, CellId, [i32; 3])>,
     room: usize,
+    /// Active cells run by the universe itself (`Universe::living_cells`).
+    living: usize,
+    /// The universe's `max_active_cells` cap, as reported by the host.
+    max_active: usize,
     /// The cells for which a character waits and that have no room.
     no_room: BTreeSet<CellId>,
+    /// The cells of the modules that players wait for.
+    called: BTreeSet<CellId>,
 }
 
 impl Cells for RigCells {
@@ -310,6 +349,25 @@ impl Cells for RigCells {
         })
     }
 
+    fn active_budget(&mut self, living: usize, max_active: usize) {
+        self.living = living;
+        self.max_active = max_active;
+    }
+
+    fn modules_wanted(&mut self, modules: &[String]) -> Vec<String> {
+        let mut missing = modules.to_vec();
+        missing.retain(|name| {
+            let has = |cell: &&Planned| {
+                let module = cell.level.module();
+                module.is_some_and(|module| module.name.eq_ignore_ascii_case(name))
+            };
+            let cell = self.cells.values().find(has).map(|cell| cell.id);
+            self.called.extend(cell);
+            cell.is_none()
+        });
+        missing
+    }
+
     fn choose(
         &mut self,
         tick: u64,
@@ -319,10 +377,17 @@ impl Cells for RigCells {
         let mut changes = Vec::new();
         // The cells for which a character waits come first. Without room, a
         // cell that is only near is stored for them.
-        let (first, others): (Vec<CellId>, Vec<CellId>) = (used.keys())
+        let called = std::mem::take(&mut self.called);
+        let all: BTreeSet<&CellId> = used.keys().chain(&called).collect();
+        let is_first = |cell: &CellId| {
+            called.contains(cell) || used.get(cell).is_some_and(|used| used.waited_for)
+        };
+        let (first, others): (Vec<CellId>, Vec<CellId>) = (all.into_iter())
             .filter(|cell| !active.contains(cell))
-            .partition(|cell| used[cell].waited_for);
-        let free = self.room.saturating_sub(active.len());
+            .partition(|cell| is_first(cell));
+        let limit = self.room.min(self.max_active);
+        let occupied = active.len().saturating_add(self.living);
+        let free = limit.saturating_sub(occupied);
         self.no_room.clear();
         if free == 0 && !first.is_empty() {
             let near = |cell: &&CellId| used.get(cell).is_some_and(|used| used.is_only_near());
@@ -356,8 +421,11 @@ impl Cells for RigCells {
         changes
     }
 
-    fn failed(&mut self, cell: CellId, _: &str) {
-        self.cells.remove(&cell);
+    fn failed(&mut self, cell: CellId, error: &str) {
+        eprintln!("{cell:?}: {error}");
+        if !error.contains("max_active_cells") {
+            self.cells.remove(&cell);
+        }
     }
 
     fn has_no_room(&self, cell: CellId) -> bool {
@@ -372,6 +440,8 @@ pub struct Guest {
     /// Where the character goes to, in sim units along x from the beginning of
     /// the first cell. None: it stands.
     pub goal: Option<f32>,
+    /// The whole command of a player who does not walk in a lane.
+    pub steers: Option<Command>,
     /// What the player does besides walking.
     pub held: Command,
     /// The characters that are always in exactly one of the client's cells.
@@ -389,7 +459,7 @@ pub struct Guest {
 impl Guest {
     /// The player starts the game again. What was wrong before is not forgotten.
     pub fn connect_again(&mut self, now: NetTime, nonce: u64) {
-        let new = CellClient::connect(now, nonce);
+        let new = CellClient::connect(now, nonce, None);
         let old = std::mem::replace(&mut self.client, new);
         self.client.loads = old.loads;
         self.client.cells.errors = old.cells.errors;
@@ -433,6 +503,9 @@ impl Guest {
 
     /// The command of this frame: a step towards the goal in the player's lane.
     fn command(&self) -> Command {
+        if let Some(command) = self.steers {
+            return command;
+        }
         steer(self.client.seat, self.goal, self.place(), self.held)
     }
 
@@ -443,7 +516,8 @@ impl Guest {
         for Made { cell, tick, .. } in made {
             let here = self.client.cells.cells.get(&cell);
             let made = here.and_then(|here| here.ring.get(tick));
-            (self.seen).look(cell, made, past, classic.map(|last| last.tick));
+            let last = classic.map(|last| last.tick);
+            (self.seen).look(self.client.seat, cell, made, past, last);
         }
         let newest = classic.filter(|_| !self.client.switched);
         if let Some(newest) = newest.filter(|newest| Some(newest.tick) != self.classic_at) {
@@ -481,10 +555,7 @@ impl Guest {
 /// Changes the world of a cell that runs.
 pub fn change_world(universe: &mut Universe, cell: CellId, change: impl FnOnce(&mut Snapshot)) {
     let cell = universe.cell_mut(cell).expect("it is active").sim_mut();
-    let mut snapshot = cell.snapshot();
-    change(&mut snapshot);
-    let level = cell.level().clone();
-    cell.restore_from(&snapshot, &level).expect("it restores");
+    cell.change(change).expect("it restores");
 }
 
 /// The command that takes a character from `place` to `goal`. Each seat walks
@@ -537,6 +608,8 @@ pub struct Rig {
     pub guests: Vec<Guest>,
     /// The players with the game's client.
     pub players: Vec<Player>,
+    /// How many clients there were so far.
+    joined: u32,
     pub link: Conditions,
     /// Only a session with one cell has it.
     pub mirror: Option<Mirror>,
@@ -557,6 +630,9 @@ pub struct Rig {
     pub jobs: Vec<(usize, f64)>,
     pub host_events: Vec<HostEvent>,
     pub server_events: Vec<ServerEvent>,
+    /// What the mods were told in the finished ticks. It stays empty until the universe keeps
+    /// its events (`Universe::keep_mod_events`).
+    pub mod_events: Vec<DeferredModEvent>,
     /// How often a player's character went to another cell.
     pub crossings: u32,
     /// What did not happen in time.
@@ -567,14 +643,35 @@ impl Rig {
     /// A session without players. `change` changes the universe before its first
     /// tick.
     pub fn new(mut setup: Setup, change: impl FnOnce(&mut Universe)) -> Rig {
-        let mut universe = setup.universe(change);
+        let universe = setup.universe(change);
+        Self::begin(Begun {
+            seats: setup.seats,
+            link: setup.link,
+            universe,
+            levels: setup.levels(),
+            cells: setup.cells(),
+            added: setup.added,
+        })
+    }
+
+    /// The same for a universe that was made elsewhere.
+    pub fn begin(begun: Begun) -> Rig {
+        let Begun {
+            seats,
+            link,
+            mut universe,
+            levels,
+            cells,
+            added,
+        } = begun;
         let recording = UniverseRecording::start(&mut universe);
-        let stage = LevelRequest::Stage(setup.cells[0].level.id());
-        let mut server = Server::new(config_of(setup.seats), stage.clone());
+        let stage = LevelRequest::Stage(levels[&universe.primary_cell()].id());
+        let mut server = Server::new(config_of(seats), stage.clone());
         let now = NetTime(1_000_000);
-        let (cells, levels, frames) = (setup.cells(), setup.levels(), setup.frames());
-        let mirror = (setup.cells.len() == 1).then(|| {
-            let mut server = Server::new(config_of(setup.seats), stage);
+        // Open space is never in the classic form.
+        let is_classic = !levels[&universe.primary_cell()].is_open_space();
+        let mirror = (levels.len() == 1 && is_classic).then(|| {
+            let mut server = Server::new(config_of(seats), stage);
             let first = universe.cell_mut(universe.primary_cell());
             let first = first.expect("it is active").shared_snapshot();
             server.stepped_shared(now, &TickInput::default(), first);
@@ -584,24 +681,26 @@ impl Rig {
                 differ: 0,
             }
         });
-        let host = UniverseHost::start(now, &mut server, universe, cells, setup.added);
+        let host = UniverseHost::start(now, &mut server, universe, cells, added);
         Rig {
             now,
             server,
             host,
             guests: Vec::new(),
             players: Vec::new(),
-            link: setup.link,
+            joined: 0,
+            link,
             mirror,
             past: BTreeMap::new(),
             compares: true,
-            frames,
+            frames: BTreeMap::new(),
             recordings: vec![(recording, levels)],
             took: Vec::new(),
             serve_us: 0.0,
             jobs: Vec::new(),
             host_events: Vec::new(),
             server_events: Vec::new(),
+            mod_events: Vec::new(),
             crossings: 0,
             missed: Vec::new(),
         }
@@ -609,23 +708,70 @@ impl Rig {
 
     /// Another player joins. Returns its place in `guests`.
     pub fn join(&mut self) -> usize {
+        let guest = self.newcomer(None);
+        self.guests.push(guest);
+        self.guests.len() - 1
+    }
+
+    /// A player with a seat of a server that stopped joins this one.
+    pub fn join_with(&mut self, token: Option<u64>) {
+        let guest = self.newcomer(token);
+        self.guests.push(guest);
+    }
+
+    /// The player `guest` is not in this session any more, for example because the host sent
+    /// the player to another server.
+    pub fn let_go(&mut self, guest: usize) -> Guest {
+        self.guests.remove(guest)
+    }
+
+    /// The universe has another cell with this level, for the replay of the recording.
+    pub fn learn(&mut self, cell: CellId, level: Level) {
+        let (_, levels) = self.recordings.last_mut().expect("a universe");
+        levels.insert(cell, level);
+    }
+
+    /// From now on `keeper` saves the universe.
+    pub fn save_with(&mut self, keeper: Keeper) {
+        let landed = self.host.save_with(self.now, &mut self.server, keeper);
+        self.land(landed);
+    }
+
+    /// The players `gone` had left with a ship before the server started again.
+    pub fn remember_gone(&mut self, gone: &[Gone]) {
+        (self.host).remember_gone(self.now, &mut self.server, gone);
+    }
+
+    /// The world of `cell` on the host after `tick`.
+    pub fn world_at(&self, cell: CellId, tick: u64) -> Option<&Snapshot> {
+        self.past.get(&cell)?.past.at(tick).map(|(_, world)| world)
+    }
+
+    /// The player `lost`, who lost the connection, joins again from another address and
+    /// has the same place in `guests`. Returns what the old client was.
+    pub fn join_again(&mut self, lost: usize) -> Guest {
+        let guest = self.newcomer(self.guests[lost].client.token);
+        std::mem::replace(&mut self.guests[lost], guest)
+    }
+
+    fn newcomer(&mut self, token: Option<u64>) -> Guest {
         let number = self.next_number();
-        let mut client = CellClient::connect(self.now, number.into());
+        let mut client = CellClient::connect(self.now, number.into(), token);
         if self.is_crowd() {
             client.rings = Rings::SHORT;
         }
-        self.guests.push(Guest {
+        Guest {
             client,
             line: Line::new(number, self.link),
             goal: None,
+            steers: None,
             held: Command::default(),
             watched: Vec::new(),
             classic_at: None,
             frame_at: self.now,
             seen: Compared::new(self.compares_every()),
             liar: None,
-        });
-        self.guests.len() - 1
+        }
     }
 
     /// Whether so many can play that their snapshots need much memory.
@@ -655,8 +801,11 @@ impl Rig {
         self.players.len() - 1
     }
 
-    fn next_number(&self) -> u32 {
-        (self.guests.len() + self.players.len()) as u32 + 1
+    /// The number of the next client. No two clients of a session have the same
+    /// one.
+    fn next_number(&mut self) -> u32 {
+        self.joined += 1;
+        self.joined
     }
 
     fn lines(&mut self) -> impl Iterator<Item = &mut Line> {
@@ -799,15 +948,8 @@ impl Rig {
                 view_us: stepped.view_us,
                 serve_us: std::mem::take(&mut self.serve_us),
             });
-            for change in &stepped.lifecycle {
-                if let RecordedCellLifecycle::RebaseFrame { cell, steps } = change {
-                    let frame = self.frames.get_mut(cell).expect("the cell ran");
-                    frame.move_origin(*steps).expect("a place in the universe");
-                }
-            }
-            for frame in self.frames.values_mut() {
-                follow_hull(frame, &stepped.step.snapshots);
-            }
+            self.frames.extend(tick.frames);
+            self.mod_events.extend(tick.events);
             for (cell, snapshot) in &stepped.step.snapshots {
                 let world = self.past.entry(*cell).or_default();
                 world.newest = Some(snapshot.clone());
@@ -890,6 +1032,11 @@ impl Rig {
         })
     }
 
+    /// Notes something that went wrong, so that the session fails and says what it was.
+    pub fn fault(&mut self, what: String) {
+        self.missed.push(what);
+    }
+
     /// Waits until the client of `seat` has loaded `cell`.
     pub fn wait_live(&mut self, seat: u8, cell: CellId) -> f64 {
         let what = format!("cell {} is live for player {seat}", cell.0);
@@ -938,11 +1085,22 @@ impl Rig {
 
     /// The other module is there. The session goes on in the universe of
     /// `setup`, whose first level must be a module.
-    pub fn install(&mut self, mut setup: Setup) {
+    pub fn install(&mut self, setup: Setup) {
+        self.load(setup.saved(false));
+    }
+
+    /// The session goes on in a game that was saved. The level of its primary
+    /// cell must be a module, unless the save names an area.
+    pub fn load(&mut self, saved: Saved) {
+        let Saved {
+            mut head,
+            area,
+            levels,
+            cells,
+            added,
+        } = saved;
         // The session's ticks go on in the new universe.
-        let mut head = setup.universe(|_| {}).to_head();
         head.tick = self.host.tick();
-        let levels = setup.levels();
         let level = |cell| levels[&cell].clone();
         let loaded = Universe::from_head(&head, level, UniverseLoadPolicy::default());
         let mut universe = loaded
@@ -950,22 +1108,34 @@ impl Rig {
             .universe;
         universe.set_portals_wait(true);
         let first = universe.cell_mut(head.primary_cell).expect("it is active");
-        let after = first.snapshot();
-        let level = &levels[&head.primary_cell];
+        let mut after = first.snapshot();
+        if let Some(area) = &area {
+            let config = WorldConfig {
+                seats: self.server.seats(),
+                ..WorldConfig::one_seat()
+            };
+            let world = SimWorld::new(config, area.clone());
+            after = world.unwrap_or_else(|why| panic!("{why}")).snapshot();
+            after.tick = head.tick;
+        }
+        let level = area.as_ref().unwrap_or(&levels[&head.primary_cell]);
         let announced = Announcement::new(level, None, &after).expect("a module");
-        self.server.set_hidden(setup.added.hidden.clone());
-        self.server.installed(self.now, announced, &after);
+        self.server.set_by_sensors(added.by_sensors);
+        self.server.set_hidden(added.hidden.clone());
+        match &area {
+            Some(_) => (self.server).reloaded_outside(self.now, announced, &after),
+            None => self.server.installed(self.now, announced, &after),
+        }
         let recording = UniverseRecording::start(&mut universe);
         for player in &mut self.players {
             player.levels.clone_from(&levels);
-            player.installs = Some(head.primary_cell);
+            player.installs = Some(level.clone());
         }
         self.recordings.push((recording, levels));
         self.past.clear();
-        self.frames = setup.frames();
-        let cells = setup.cells();
+        self.frames.clear();
         let (now, server) = (self.now, &mut self.server);
-        self.host = UniverseHost::start(now, server, universe, cells, setup.added);
+        self.host = UniverseHost::start(now, server, universe, cells, added);
     }
 
     /// The time that the median tick and the slowest 1% of the ticks took, for
@@ -1065,6 +1235,38 @@ impl Rig {
         }
     }
 
+    /// Makes a recording of each cell alone and replays it. The answer has how many ticks the
+    /// cells took, how many of them no recording of a cell has, and what was wrong.
+    pub fn judge_cells(&self) -> (usize, usize, Vec<String>) {
+        let (mut ticks, mut missing, mut wrong) = (0, 0, Vec::new());
+        for (recording, levels) in &self.recordings {
+            let level = |cell: CellId| levels[&cell].clone();
+            let cells: BTreeSet<CellId> = (recording.ticks.iter())
+                .flat_map(|tick| tick.step3_deltas.keys().copied())
+                .collect();
+            for cell in cells {
+                let alone = match recording.alone(cell, level) {
+                    Ok(alone) => alone,
+                    Err(why) => {
+                        wrong.push(format!("cell {}: {why}", cell.0));
+                        continue;
+                    }
+                };
+                let had = (recording.ticks.iter())
+                    .filter(|tick| tick.step3_deltas.contains_key(&cell))
+                    .count();
+                if had != alone.ticks() + alone.missing.len() {
+                    wrong.push(format!("cell {} has {had} ticks", cell.0));
+                }
+                ticks += had;
+                missing += alone.missing.len();
+                let replays = alone.parts.iter().map(|part| part.replay(level));
+                wrong.extend(replays.filter_map(Result::err));
+            }
+        }
+        (ticks, missing, wrong)
+    }
+
     /// Ends the session and checks it (`judge`). `pass` and `detail` are what
     /// the caller saw.
     pub fn end(self, probes: &mut Probes, name: &str, expect: &str, pass: bool, detail: &str) {
@@ -1105,4 +1307,58 @@ impl fmt::Display for Judged {
             self.compared, self.faults, self.ticks, self.differ
         )
     }
+}
+
+pub fn probe_rig_cells_accounts_for_living_cells_and_max_active_budget() {
+    let setup = Setup::row(1, Conditions::default(), &[(0, 0), (0, 0), (0, 0)]);
+    let mut cells = setup.cells();
+    let active = BTreeSet::from([CellId(0)]);
+
+    // 2 living cells + 1 managed active cell fills max_active = 3.
+    cells.active_budget(2, 3);
+    let used = BTreeMap::from([
+        (
+            CellId(0),
+            Used {
+                occupied: true,
+                waited_for: false,
+                seen: true,
+            },
+        ),
+        (
+            CellId(1),
+            Used {
+                occupied: false,
+                waited_for: true,
+                seen: true,
+            },
+        ),
+        (CellId(2), Used::default()),
+    ]);
+    let changes = cells.choose(0, &used, &active);
+    assert!(changes.is_empty());
+    assert!(cells.has_no_room(CellId(1)));
+
+    // If the managed active cell is only near, store it to make room without over-activating.
+    let mut evictable = used.clone();
+    evictable.insert(CellId(0), Used::default());
+    let changes = cells.choose(0, &evictable, &active);
+    assert_eq!(changes.len(), 1);
+    assert!(matches!(changes[0], CellChange::Store(CellId(0))));
+    assert!(!cells.has_no_room(CellId(1)));
+
+    // When one living cell leaves, only 1 free slot remains so only waited Cell(1) activates.
+    cells.active_budget(1, 3);
+    let changes = cells.choose(0, &used, &active);
+    assert_eq!(changes.len(), 1);
+    assert!(matches!(&changes[0], CellChange::Activate(new) if new.cell == CellId(1)));
+
+    // Transient max_active_cells failure preserves the cell; other errors remove it.
+    cells.failed(
+        CellId(2),
+        "cannot activate cell CellId(2): already at max_active_cells=3",
+    );
+    assert!(cells.about(CellId(2)).is_some());
+    cells.failed(CellId(2), "broken level");
+    assert!(cells.about(CellId(2)).is_none());
 }

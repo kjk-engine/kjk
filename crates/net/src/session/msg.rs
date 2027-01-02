@@ -47,6 +47,16 @@
 //!  25 ClientMods count varint, (mod_id text)*  (client to host: active
 //!                client-only mod IDs for lobby display)
 //!  26 to 28, 30 to 32   a session with several active cells (`cells_msg`)
+//!  33 SeatContacts contacts             (host to client: what the sensors
+//!                of the player's craft have found, `contacts`)
+//!  34 SeatPlace  place                (host to client: where the cell of the
+//!                player's character is in the galaxy, `places`)
+//!  35 SeatPorts  ports                (host to client: which crafts are at
+//!                the ports that lead into the cell of the player's
+//!                character, `ports`)
+//!  36 Told       a notice (`sim::notice::Notice`)   (host to client: what
+//!                became of the player's action, from a server that has no
+//!                words for it. The player's game puts it into words)
 //!  29 CellSnapshot cell varint, epoch u16, tick varint, part varint,
 //!                parts varint, bytes   (host to client: a snapshot too
 //!                large for 3, in parts: `parts`)
@@ -74,11 +84,12 @@
 
 use std::ops::{Deref, DerefMut};
 
-use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput};
+use sim::{Announcement, Command, LevelId, MAX_SEATS, Seat, TickInput, VehicleAxes};
 
 use super::cells_msg::{
     CellAction, CellActivate, CellDeactivate, CellLoaded, CellNotice, CellPrepare,
 };
+use super::contacts::SeatContacts;
 use super::parts::{Assembly, CellPart, MAX_PARTS, PART, Part};
 use crate::codec::{Check, Form, FrameHeader, MAX_ENTITIES};
 use crate::wire::{self, Reader, WireError, put_text, put_u16, put_u64, put_varint, put_zigzag};
@@ -122,6 +133,10 @@ const CELL_SNAPSHOT: u8 = 29;
 const CELL_DEACTIVATE: u8 = 30;
 const CELL_ACTION: u8 = 31;
 const CELL_NOTICE: u8 = 32;
+const SEAT_CONTACTS: u8 = 33;
+const SEAT_PLACE: u8 = 34;
+const SEAT_PORTS: u8 = 35;
+const TOLD: u8 = 36;
 
 /// Maximum payload bytes accepted in one notice inside `Message::ModNotices`.
 pub const MAX_MOD_NOTICE_PAYLOAD: usize = 256;
@@ -325,6 +340,9 @@ pub enum Message<'a> {
     /// What became of a player's action, or a script's words, for that
     /// player.
     Notice(String),
+    /// The same from a server that has no words for it (host to client). A notice without
+    /// bytes of its own (`sim::notice::Notice::to_bytes`) is not sent in this way.
+    Told(sim::notice::Notice),
     /// A screen a script opens for that player.
     Screen(sim::notice::Screen),
     /// A sound a script plays, for that player to hear.
@@ -378,9 +396,16 @@ pub enum Message<'a> {
     CellDeactivate(CellDeactivate),
     /// Something the player asks of a cell (client to host).
     CellAction(CellAction),
-    /// A screen, a sound, an explosion or a batch of mod notices in a cell
-    /// (host to client).
+    /// A screen, a sound, an explosion, a batch of mod notices, the contacts of
+    /// the player's craft, the place or the crafts at the ports in a cell (host
+    /// to client).
     CellNotice(CellNotice<'a>),
+    /// What the sensors of the player's craft have found (host to client).
+    SeatContacts(SeatContacts),
+    /// Where the cell of the player's character is in the galaxy (host to client).
+    SeatPlace(sim::InGalaxy),
+    /// The crafts at the ports that lead into the cell of the player's character (host to client).
+    SeatPorts(Vec<sim::CraftAtPort>),
 }
 
 impl Message<'_> {
@@ -450,6 +475,10 @@ impl Message<'_> {
             Message::Notice(text) => {
                 out.push(NOTICE);
                 put_text(out, text);
+            }
+            Message::Told(notice) => {
+                out.push(TOLD);
+                out.extend_from_slice(&notice.to_bytes().unwrap_or_else(Vec::new));
             }
             Message::Screen(screen) => {
                 out.push(SCREEN);
@@ -548,6 +577,18 @@ impl Message<'_> {
                 out.push(CELL_NOTICE);
                 notice.put(out);
             }
+            Message::SeatContacts(contacts) => {
+                out.push(SEAT_CONTACTS);
+                contacts.put(out);
+            }
+            Message::SeatPlace(place) => {
+                out.push(SEAT_PLACE);
+                super::places::put(place, out);
+            }
+            Message::SeatPorts(crafts) => {
+                out.push(SEAT_PORTS);
+                super::ports::put(crafts, out);
+            }
         }
     }
 
@@ -617,6 +658,10 @@ impl Message<'_> {
                     .map_err(|_| WireError::Invalid { what: "action" })?,
             ),
             NOTICE => Message::Notice(input.text("notice")?),
+            TOLD => Message::Told(
+                sim::notice::Notice::from_bytes(input.rest())
+                    .map_err(|_| WireError::Invalid { what: "notice" })?,
+            ),
             SCREEN => Message::Screen(
                 sim::notice::Screen::from_bytes(input.rest())
                     .map_err(|_| WireError::Invalid { what: "screen" })?,
@@ -699,6 +744,9 @@ impl Message<'_> {
             CELL_DEACTIVATE => Message::CellDeactivate(CellDeactivate::read(&mut input)?),
             CELL_ACTION => Message::CellAction(CellAction::read(&mut input)?),
             CELL_NOTICE => Message::CellNotice(CellNotice::read(&mut input)?),
+            SEAT_CONTACTS => Message::SeatContacts(SeatContacts::read(&mut input)?),
+            SEAT_PLACE => Message::SeatPlace(super::places::read(&mut input)?),
+            SEAT_PORTS => Message::SeatPorts(super::ports::read(&mut input)?),
             got => {
                 return Err(WireError::Kind {
                     what: "message",
@@ -713,7 +761,10 @@ impl Message<'_> {
 
 /// Whether a message of this type can be inside message 32 (`CellNotice`).
 pub(super) fn can_be_of_a_cell(kind: u8) -> bool {
-    matches!(kind, SCREEN | SOUND | EXPLOSION | MOD_NOTICES)
+    matches!(
+        kind,
+        SCREEN | SOUND | EXPLOSION | MOD_NOTICES | SEAT_CONTACTS | SEAT_PLACE | SEAT_PORTS
+    )
 }
 
 pub(super) fn announcement(bytes: &[u8]) -> Result<Announcement, WireError> {
@@ -736,7 +787,8 @@ const SELECT: u16 = 1 << 7;
 const AIM: u16 = 1 << 8;
 const HOLDS: u16 = 1 << 9;
 const EXTRA: u16 = 1 << 10;
-const ALL: u16 = (EXTRA << 1) - 1;
+const VEHICLE: u16 = 1 << 11;
+const ALL: u16 = (VEHICLE << 1) - 1;
 
 /// Appends `command` coded against `before`: a varint mask of the fields
 /// that changed (one byte while only the first seven do), then each.
@@ -755,6 +807,7 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
         aim,
         holds,
         extra,
+        vehicle_axes,
     } = *command;
     let mut body = Vec::new();
     let mut mask = 0;
@@ -796,6 +849,10 @@ pub fn put_command(out: &mut Vec<u8>, before: &Command, command: &Command) {
     if extra != before.extra {
         mask |= EXTRA;
         put_varint(&mut body, extra);
+    }
+    if vehicle_axes != before.vehicle_axes {
+        mask |= VEHICLE;
+        put_varint(&mut body, u64::from(vehicle_axes.0));
     }
     put_varint(out, u64::from(mask));
     out.extend(body);
@@ -875,6 +932,15 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
             return Err(WireError::Invalid { what: "extra" });
         }
     }
+    let mut vehicle_axes = before.vehicle_axes;
+    if mask & VEHICLE != 0 {
+        vehicle_axes = VehicleAxes(input.varint32("vehicle axes")?);
+        if vehicle_axes == before.vehicle_axes {
+            return Err(WireError::Invalid {
+                what: "vehicle axes",
+            });
+        }
+    }
     let [forward, right, up] = axes;
     Ok(Command {
         angles,
@@ -888,6 +954,7 @@ pub fn read_command(input: &mut Reader<'_>, before: &Command) -> Result<Command,
         aim,
         holds,
         extra,
+        vehicle_axes,
     })
 }
 
@@ -1201,13 +1268,19 @@ impl<'a> Payload<'a> {
     /// The seat commands, coded against `base` (the baseline's; empty for
     /// a keyframe).
     pub fn read_seats(&self, base: &TickInput) -> Result<TickInput, WireError> {
-        self.read_behind(base).map(|(commands, _)| commands)
+        self.read_all(base).map(|(commands, ..)| commands)
     }
 
     /// The seat commands, and the places of the rows that wait
     /// (`codec::CellState::waiting`). A classic payload does not say which
     /// rows wait.
     pub fn read_behind(&self, base: &TickInput) -> Result<(TickInput, Vec<u32>), WireError> {
+        (self.read_all(base)).map(|(commands, waiting, _)| (commands, waiting))
+    }
+
+    /// `read_behind`, and the places of the crafts that the player only sees, which `drawn::read`
+    /// reads.
+    pub fn read_all(&self, base: &TickInput) -> Result<(TickInput, Vec<u32>, &'a [u8]), WireError> {
         let mut input = Reader::new(self.seats);
         let count = input.count("seats", usize::from(MAX_SEATS))?;
         let mut commands = TickInput::default();
@@ -1222,17 +1295,20 @@ impl<'a> Payload<'a> {
             commands.insert(Seat(seat), read_command(&mut input, &before)?);
         }
         let mut waiting = Vec::new();
+        let mut drawn = &[][..];
         if self.form == Form::Cell {
             waiting = read_waiting(&mut input)?;
-            // What the player only sees, and what only the player knows. A
-            // later host may send some, which this build does not read.
-            for what in ["view only", "private"] {
+            let mut section = |what| {
                 let len = input.count(what, MAX_PARTS * PART)?;
-                input.take(len, what)?;
-            }
+                input.take(len, what)
+            };
+            drawn = section("view only")?;
+            // What only the player knows. A later host may send some, which this
+            // build does not read.
+            section("private")?;
         }
         input.finish()?;
-        Ok((commands, waiting))
+        Ok((commands, waiting, drawn))
     }
 }
 
@@ -1300,7 +1376,8 @@ pub fn put_payload_body_for(
 
 /// Appends what follows the cell form of a snapshot (`parts`): the seat
 /// commands, the places of the rows that wait (`codec::CellState::waiting`),
-/// and the two sections that are always empty yet. A place is written as its
+/// the crafts that the player only sees (`drawn::Chosen::places`), and a section
+/// that is always empty yet. The place of a row is written as its
 /// distance from the row after the last one, so it needs one byte unless more
 /// than 127 rows are between them.
 pub fn put_cell_seats(
@@ -1309,6 +1386,7 @@ pub fn put_cell_seats(
     base: &TickInput,
     only_seat: Option<Seat>,
     waiting: impl ExactSizeIterator<Item = u32>,
+    drawn: &[u8],
 ) {
     put_seats(out, commands, base, only_seat);
     put_varint(out, waiting.len() as u64);
@@ -1317,7 +1395,9 @@ pub fn put_cell_seats(
         put_varint(out, u64::from(at - next));
         next = at + 1;
     }
-    out.extend_from_slice(&[0, 0]);
+    put_varint(out, drawn.len() as u64);
+    out.extend_from_slice(drawn);
+    out.push(0);
 }
 
 fn put_seats(out: &mut Vec<u8>, commands: &TickInput, base: &TickInput, only_seat: Option<Seat>) {

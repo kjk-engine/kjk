@@ -1,0 +1,21 @@
+schema = 1
+record = "kjk.vehicles:loadout/freighter_gunship"
+
+# The freighter with two guns of different kinds on its top turret. A part on another part is
+# named by both places.
+[fields]
+name = "Armed freighter"
+vehicle = "kjk.vehicles:vehicle/freighter"
+
+[fields.parts]
+gun_front = "kjk.vehicles:part/light_laser_cannon"
+turret_top = "kjk.vehicles:part/modular_turret"
+"turret_top/left" = "kjk.vehicles:part/light_ion_cannon"
+turret_bottom = "kjk.vehicles:part/twin_laser_turret"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+engine = "kjk.vehicles:part/ion_engine"
+pod_left = "kjk.vehicles:part/one_person_pod"
+pod_right = "kjk.vehicles:part/one_person_pod"
+pod_top_left = "kjk.vehicles:part/one_person_pod"
+pod_top_right = "kjk.vehicles:part/one_person_pod"

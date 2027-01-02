@@ -7,6 +7,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use sim::components::ComponentSection;
+use sim::craft::Order;
 use sim::hooks::ComponentSize;
 use sim::{CellFrame, CellId, CellKind, Parts, SimId, SimRng, Snapshot};
 
@@ -18,6 +19,7 @@ use super::{
 use crate::probes::{Probes, mutate, quietly};
 use crate::session::cells_probes::viewer::{self, Lane, Past, bytes_of, send};
 use crate::session::cells_rows::Wish;
+use crate::session::drawn_probes;
 
 /// The cell that the recorded run stands for.
 pub(super) const CELL: CellId = CellId(3);
@@ -39,8 +41,8 @@ pub(crate) fn probes() -> Probes {
 
 /// The snapshots of a run with 4 seats, and the frame of their cell. A third
 /// of the entities changes only in every eighth tick. The entities have
-/// three components, one of which comes and goes. The frame moves in every
-/// fourth tick.
+/// three components, one of which comes and goes. Six ships fight there. The
+/// frame moves in every fourth tick.
 fn recorded() -> Vec<(Snapshot, Arc<[u8]>)> {
     let run = determinism_run(4, 240);
     let shots = run.shots.iter().filter(|shot| shot.epoch == 0);
@@ -88,6 +90,7 @@ fn recorded() -> Vec<(Snapshot, Arc<[u8]>)> {
                     rows: rows(every, slow, size),
                 });
             }
+            drawn_probes::fight(&mut snapshot, 6);
             let frame = CellFrame::at_mm(CELL, [tick as i64 / 4 * 31, -5, 1 << 40])
                 .of_kind(CellKind::Interior);
             (snapshot, sim::cell_frame_bytes(&frame).into())
@@ -226,7 +229,7 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         .filter(|(_, row)| row.id != RARE)
         .map(|(at, _)| Pick::Now(at))
         .collect();
-    let redacted = snapshot.redacted(&[RARE].into());
+    let redacted = snapshot.redacted(&[RARE].into(), &BTreeSet::new());
     // How often the number is in the bytes that leave the host, and the
     // snapshot that the client rebuilds.
     let told = |redacted: Option<&sim::Redacted>| {
@@ -259,20 +262,35 @@ fn hidden_entity(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
         ]
     });
     let expected = [picks.len(), 1, 1, 1, 1, 1, 0, 0, 0, 0, 0];
-    let stranger = snapshot.redacted(&[SimId(RARE.0 - 1)].into());
+    // The other ship, its order and the place where its target was. Then whom the
+    // other character fights, and what the two were asked.
+    let others = without.as_ref().map(|(_, seen)| {
+        let pilot = seen.crafts.iter().find_map(|(_, craft)| craft.pilot);
+        let all = seen.standing.allegiances.as_ref();
+        (
+            seen.crafts.len(),
+            pilot.map(|pilot| (matches!(pilot.order, Order::Attack(_)), pilot.vel)),
+            all.map(|all| [all.people.len(), all.rivals.len(), all.asked.len()]),
+        )
+    });
+    let of_others = (1, Some((true, [0.0; 3])), Some([1, 0, 1]));
+    let stranger = snapshot.redacted(&[SimId(RARE.0 - 1)].into(), &BTreeSet::new());
     let same = stranger.is_some_and(|told| {
         told.tail == state.parts.tail && told.tail_cold(&state.parts) == state.parts.tail_cold
     });
-    let nobody = snapshot.redacted(&BTreeSet::new()).is_none();
+    let nobody = snapshot
+        .redacted(&BTreeSet::new(), &BTreeSet::new())
+        .is_none();
     probes.check(
         "rows: an entity that the receiver may not know of",
         "its number is nowhere in the bytes that leave the host, although the tail names it in every place that can name an entity; what is about other entities stays; and a tail that names no hidden entity is unchanged",
         counts[0].is_some_and(|count| count > 30)
             && counts[1] == Some(0)
             && kept == Some(expected)
+            && others == Some(of_others)
             && same
             && nobody,
-        format!("the number is there {:?} times without the filter and {:?} times with it, what stays: {kept:?}, a stranger changes nothing: {same}", counts[0], counts[1]),
+        format!("the number is there {:?} times without the filter and {:?} times with it, what stays: {kept:?} and {others:?}, a stranger changes nothing: {same}", counts[0], counts[1]),
     );
 }
 
@@ -365,6 +383,23 @@ fn check_covers(probes: &mut Probes, run: &[(Snapshot, Arc<[u8]>)]) {
                 let (hot, cold) = joined.split_at(row.hot.len() - 1);
                 (row.hot, row.cold) = (hot.into(), cold.into());
             }),
+        ),
+        (
+            "a craft missing".into(),
+            Box::new(|parts| drop(parts.crafts.pop())),
+        ),
+        (
+            "a craft's body".into(),
+            Box::new(|parts| flip(&mut parts.crafts[1].hot)),
+        ),
+        (
+            "what else a craft has".into(),
+            Box::new(|parts| flip(&mut parts.crafts[1].cold)),
+        ),
+        ("a shot".into(), Box::new(|parts| parts.shots[9] ^= 1)),
+        (
+            "the end of the tail".into(),
+            Box::new(|parts| parts.tail_end.push(1)),
         ),
         (
             "the modules left".into(),

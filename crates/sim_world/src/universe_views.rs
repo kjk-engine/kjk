@@ -105,6 +105,9 @@ pub enum CampaignIntent {
         bytes: Option<Vec<u8>>,
     },
     EmitModEvent(DeferredModEvent),
+    /// A change of the campaign that a mod asked for. The universe carries it out after the
+    /// cells of the tick, one after the other.
+    ModRequest(sim_core::campaign::ModRequest),
     RequestPauseNextTick {
         by: Option<Seat>,
         pause: bool,
@@ -263,6 +266,9 @@ pub struct PartyFacts {
     /// A switch of the combat mode is asked for or waits, and one of the cells
     /// blocks it, for example with a conversation. It waits in every cell then.
     pub mode_switch_waits: bool,
+    /// The seats that go along when a seat leaves for another module. It is empty when
+    /// everybody in the cell goes along.
+    pub goes_with: BTreeMap<Seat, BTreeSet<Seat>>,
 }
 
 /// The [`PartyFacts`] of a tick, as one cell sees them. All cells share them.

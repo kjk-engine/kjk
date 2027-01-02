@@ -15,12 +15,13 @@ use std::panic::AssertUnwindSafe;
 use std::thread;
 use std::time::Instant;
 
-use sim::action::Action;
+use sim::action::{Action, HostOrder};
+use sim::contacts::ContactLevel;
 use sim::determinism as pinned;
 use sim::module::ObjectKind;
 use sim::{
-    Announcement, CellFrame, CellId, CellKind, Command, FrameMotion, Level, MAX_ORIGIN_MM, Portal,
-    PortalSpec, SimId, SimRng, SimWorld,
+    Announcement, CellFrame, CellId, CellKind, Command, DetQuat, FrameMotion, Joint, Level,
+    MAX_ORIGIN_MM, Portal, PortalSpec, RigidXform, SimId, SimRng, SimWorld,
 };
 
 use super::cells_msg::{
@@ -28,6 +29,7 @@ use super::cells_msg::{
     CellNotice, CellPiece, CellPlace, CellPrepare, CellStay, Cells, Crossing, CrossingRun,
     MAX_CELLS, MAX_CROSSINGS, MAX_GATES, ROOM, UniversePart, admit_without_cell,
 };
+use super::contacts::SeatContacts;
 use super::msg::{
     CommandRun, InstallRequest, MAX_COMMANDS, Message, Payload, cells_hold, read_cells_hold,
 };
@@ -57,6 +59,7 @@ pub(crate) fn probes() -> Probes {
     waits::probes(&mut probes);
     table::probes(&mut probes);
     liar::probes(&mut probes);
+    super::client::pictures::probes::probes(&mut probes);
     probes
 }
 
@@ -111,25 +114,43 @@ fn cells(rng: &mut SimRng, count: usize) -> Vec<CellId> {
 }
 
 fn place(rng: &mut SimRng) -> CellPlace {
-    match rng.below(3) {
-        0 => CellPlace::Module(InstallRequest {
+    match rng.below(4) {
+        2 => CellPlace::Space {
+            like: yes(rng).then(|| Box::new(with_files(rng))),
+        },
+        3 => CellPlace::Inside {
+            ship: sim::InternId(number(rng)),
+            like: yes(rng).then(|| Box::new(with_files(rng))),
+        },
+        _ => with_files(rng),
+    }
+}
+
+/// A module or a record.
+fn with_files(rng: &mut SimRng) -> CellPlace {
+    match yes(rng) {
+        true => CellPlace::Module(InstallRequest {
             game: text(rng),
             module: text(rng),
             arrival: text(rng),
             seats: rng.next_u32() as u8,
             players: rng.next_u32() as u8,
         }),
-        1 => CellPlace::Record(text(rng)),
-        _ => CellPlace::Space {
-            system: text(rng),
-            sector: std::array::from_fn(|_| signed(rng)),
-        },
+        false => CellPlace::Record(text(rng)),
     }
 }
 
 /// A place or a way of at most `most` millimetres on each axis.
 fn within_mm(rng: &mut SimRng, most: i64) -> [i64; 3] {
     std::array::from_fn(|_| signed(rng) % (most + 1))
+}
+
+fn micrometres(rng: &mut SimRng) -> [u16; 3] {
+    std::array::from_fn(|_| rng.below(1_000) as u16)
+}
+
+fn rotation(rng: &mut SimRng) -> DetQuat {
+    DetQuat::nearest(std::array::from_fn(|_| f64::from(rng.range(-1.0, 1.0))))
 }
 
 fn frame(rng: &mut SimRng) -> CellFrame {
@@ -141,6 +162,8 @@ fn frame(rng: &mut SimRng) -> CellFrame {
     ];
     let mut frame = CellFrame::at_mm(cell(rng), within_mm(rng, MAX_ORIGIN_MM))
         .of_kind(kinds[rng.below(4) as usize]);
+    frame.origin_um = micrometres(rng);
+    frame.rot = rotation(rng);
     if yes(rng) {
         frame.parent = Some(cell(rng));
         frame.motion = FrameMotion::Anchored {
@@ -166,8 +189,16 @@ fn portal(rng: &mut SimRng) -> Portal {
         band_half_depth_units: rng.range(0.0, 200.0),
         open: yes(rng),
     });
-    for moved in &mut portal.moved {
-        moved.delta_mm = within_mm(rng, 4 * MAX_ORIGIN_MM);
+    for rest in &mut portal.rest {
+        *rest = RigidXform {
+            delta_mm: within_mm(rng, 4 * MAX_ORIGIN_MM),
+            delta_um: micrometres(rng),
+            from: rotation(rng),
+            to: rotation(rng),
+        };
+    }
+    if portal.spec.id.is_multiple_of(2) {
+        portal.joint = Joint::Opening;
     }
     portal
 }
@@ -198,9 +229,75 @@ fn level(rng: &mut SimRng, sample: Option<&Announcement>) -> Option<Announcement
     Some(level)
 }
 
-/// A message that can be inside message 32: type 11, 12, 15 or 24.
+/// What the sensors of a player's craft have found.
+fn contacts(rng: &mut SimRng) -> SeatContacts {
+    let levels = [
+        ContactLevel::Detected,
+        ContactLevel::Identified,
+        ContactLevel::Scanned,
+    ];
+    let craft = yes(rng).then(|| SimId(number32(rng)));
+    let count = craft.map_or(0, |_| rng.below(5));
+    let mut found: Vec<(SimId, ContactLevel)> = (0..count)
+        .map(|_| (SimId(number32(rng)), levels[rng.below(3) as usize]))
+        .collect();
+    found.sort_unstable();
+    found.dedup_by_key(|(id, _)| *id);
+    SeatContacts {
+        epoch: epoch(rng),
+        craft,
+        found,
+    }
+}
+
+/// A place in the galaxy.
+fn spot(rng: &mut SimRng) -> sim::InGalaxy {
+    let mut axes = || std::array::from_fn(|_| number(rng) as i64);
+    let at = axes();
+    let spot = match rng.below(3) {
+        0 => None,
+        1 => Some(space_api::Spot::Between(at)),
+        _ => Some(space_api::Spot::In {
+            system: sim::InternId(number(rng)),
+            at_mm: at,
+        }),
+    };
+    sim::InGalaxy {
+        spot,
+        rot: sim::DetQuat::nearest([0.0, 0.6, 0.0, 0.8]),
+        galaxy_ms: number(rng),
+    }
+}
+
+/// The crafts at the ports of a cell.
+fn ports(rng: &mut SimRng) -> Vec<sim::CraftAtPort> {
+    let mut crafts: Vec<sim::CraftAtPort> = (0..rng.below(5))
+        .map(|_| {
+            let entry = yes(rng).then(|| sim::PortEntry {
+                class: sim::InternId(number(rng)),
+                port: sim::InternId(number(rng)),
+                seat: rng.below(254) as u8,
+            });
+            // Whoever is told how to get in does not sit in the craft.
+            let mut hatch = (entry.is_none() && yes(rng)).then(|| portal(rng));
+            if let Some(hatch) = &mut hatch {
+                hatch.joint = Joint::Opening;
+            }
+            sim::CraftAtPort {
+                craft: SimId(number32(rng)),
+                entry,
+                hatch,
+            }
+        })
+        .collect();
+    crafts.sort_unstable_by_key(|at| at.craft);
+    crafts.dedup_by_key(|at| at.craft);
+    crafts
+}
+
+/// A message that can be inside message 32: type 11, 12, 15, 24, 33, 34 or 35.
 fn notice(rng: &mut SimRng) -> Message<'static> {
-    match rng.below(4) {
+    match rng.below(7) {
         0 => Message::Screen(sim::notice::Screen::MessageBox {
             strref: number32(rng) as i32,
         }),
@@ -210,6 +307,9 @@ fn notice(rng: &mut SimRng) -> Message<'static> {
             rng.next_u32() as u8,
             std::array::from_fn(|_| rng.range(-500.0, 500.0)),
         )),
+        3 => Message::SeatContacts(contacts(rng)),
+        4 => Message::SeatPlace(spot(rng)),
+        5 => Message::SeatPorts(ports(rng)),
         _ => Message::ModNotices {
             tick: number(rng),
             epoch: epoch(rng),
@@ -434,12 +534,12 @@ const KINDS: [Kind; 3] = [
         read: |bytes| {
             let message = Message::decode(bytes).ok()?;
             let small = match &message {
-                Message::CellPrepare(prepare) => match &prepare.place {
-                    CellPlace::Module(request) => {
+                Message::CellPrepare(prepare) => match prepare.place.files() {
+                    Some(CellPlace::Module(request)) => {
                         small_texts(&[&request.game, &request.module, &request.arrival])
                     }
-                    CellPlace::Record(key) => small_texts(&[key]),
-                    CellPlace::Space { system, .. } => small_texts(&[system]),
+                    Some(CellPlace::Record(key)) => small_texts(&[key]),
+                    Some(CellPlace::Space { .. } | CellPlace::Inside { .. }) | None => true,
                 },
                 Message::CellActivate(activate) => activate.portals.len() <= MAX_GATES,
                 Message::CellNotice(notice) => can_be_inside(&notice.message),
@@ -659,6 +759,14 @@ fn refused_actions(probes: &mut Probes) {
         cell: CellId(2),
         ready: true,
     };
+    let of_host = || {
+        Action::Host(Box::new(HostOrder::Component {
+            of: SimId(1),
+            mod_id: "a_mod".to_string(),
+            component: "rank".to_string(),
+            bytes: None,
+        }))
+    };
     let told = |epoch, action| CellAction::new(CellId(2), epoch, action, None);
     // In the cell is an object with the number that `take` names.
     let mut there = sends::Running::new(2, 4).world.snapshot();
@@ -678,6 +786,7 @@ fn refused_actions(probes: &mut Probes) {
         (told(7, take()), Some(coming), true, Err(Refusal::NotLoaded)),
         (told(7, wrapped()), Some(now), true, Err(Refusal::Nested)),
         (told(7, ready()), Some(now), true, Err(Refusal::HostOnly)),
+        (told(7, of_host()), Some(now), true, Err(Refusal::HostOnly)),
         (
             told(7, Action::Break),
             Some(now),
@@ -691,10 +800,12 @@ fn refused_actions(probes: &mut Probes) {
         (take(), true, Err(Refusal::OneCell)),
         (wrapped(), true, Err(Refusal::Nested)),
         (ready(), true, Err(Refusal::HostOnly)),
+        (of_host(), true, Err(Refusal::HostOnly)),
         (Action::Break, false, Ok(())),
         (take(), false, Ok(())),
         (wrapped(), false, Err(Refusal::Nested)),
         (ready(), false, Err(Refusal::HostOnly)),
+        (of_host(), false, Err(Refusal::HostOnly)),
     ];
     let judged = format!(
         "{} actions in message 31 and {} in message 7 were judged right",
@@ -730,7 +841,13 @@ fn refused_actions(probes: &mut Probes) {
 fn can_be_inside(message: &Message<'_>) -> bool {
     matches!(
         message,
-        Message::Screen(_) | Message::Sound(_) | Message::Explosion(_) | Message::ModNotices { .. }
+        Message::Screen(_)
+            | Message::Sound(_)
+            | Message::Explosion(_)
+            | Message::ModNotices { .. }
+            | Message::SeatContacts(_)
+            | Message::SeatPlace(_)
+            | Message::SeatPorts(_)
     )
 }
 
@@ -778,7 +895,7 @@ fn notices_of_a_cell(probes: &mut Probes) {
         .filter(|bytes| Message::decode(bytes).is_ok())
         .count();
     probes.check(
-        "cells: a sound, a screen, an explosion or a mod's notice in a cell",
+        "cells: a sound, a screen, an explosion, a mod's notice or a craft's contacts in a cell",
         "message 32 has the classic message inside; a client takes it only while it has the cell with the same epoch; no other message can be inside",
         wrong.is_empty() && taken == 0,
         format!(

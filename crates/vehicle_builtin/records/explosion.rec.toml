@@ -1,0 +1,8 @@
+schema = 1
+record = "kjk.vehicles:damage_type/explosion"
+
+# The damage of missiles. It is the same to shields, to the hull and to parts. Row 0 of
+# damagetypes.2da is bludgeoning, as when a ship rams somebody.
+[fields]
+name = "Explosion"
+row = 0

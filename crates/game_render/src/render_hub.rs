@@ -69,6 +69,8 @@ impl SpawnModels for ModelSpawning<'_> {
         let animated = self.animated.as_deref_mut();
         let render_cell = if batch.standalone {
             RenderCell::NONE
+        } else if let Some(hidden) = batch.hidden {
+            hidden
         } else {
             self.primary_slot
                 .as_deref()
@@ -177,6 +179,7 @@ fn batch_spawner_with_pool<'a>(
     spawner.bakes = batch.bakes;
     spawner.unowned = batch.unowned;
     spawner.render_cell = render_cell;
+    spawner.dormant = batch.hidden.is_some();
     Box::new(BatchSpawner {
         spawner,
         stores,

@@ -64,6 +64,8 @@ use sim::{Instances, Kind, Snapshot, Track, look, sound};
 use vfs::Game;
 use vfs::resolver::Resolver;
 
+use crate::behind::People;
+use crate::doorway_walls::WallsBehind;
 use crate::installs::Install;
 use crate::scene::PrimaryScene;
 use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap, view_ms};
@@ -1020,6 +1022,7 @@ fn play(
     ),
     mut added: ResMut<Added>,
     sounding: Res<Sounding>,
+    (people, walls_behind): (Option<Res<People>>, Option<Res<WallsBehind>>),
     (mut heard, mut heard_at): (ResMut<Heard>, ResMut<HeardAt>),
     mixing: Option<Res<crate::sound::Mixing>>,
     mut facts: ResMut<console::DumpFacts>,
@@ -1044,6 +1047,9 @@ fn play(
         .collect();
     let module = swap.level.module();
     if ambience.generation != Some(swap.generation) {
+        // After a step through a doorway, the same people walk, fight and talk on. Only the area
+        // around them is another one.
+        let is_step = (ambience.generation).is_some_and(|was| swap.step_since(was).is_some());
         ambience.generation = Some(swap.generation);
         ambience.area = None;
         // The last area's music stops here, and the new area's waits the
@@ -1051,14 +1057,16 @@ fn play(
         ambience.song = Some(Song::Entered);
         ambience.music_state = sound::AS_PLACED;
         ambience.fighting = false;
-        ambience.fight = Default::default();
         ambience.stinger = None;
-        ambience.talk_music = TalkMusic::default();
         ambience.turns.clear();
         ambience.moved.clear();
-        ambience.cycles.clear();
-        ambience.foot_tracker.clear();
-        ambience.heard.clear();
+        if !is_step {
+            ambience.fight = Default::default();
+            ambience.talk_music = TalkMusic::default();
+            ambience.cycles.clear();
+            ambience.foot_tracker.clear();
+            ambience.heard.clear();
+        }
         ambience.rng = Some(Rng(0x5eed ^ swap.generation as i32));
         // The last area's sounds leave the bank.
         forget.0.extend(
@@ -1134,12 +1142,10 @@ fn play(
     } else {
         ambience.heard.extend(came);
         let scripts = swap.level.scripts();
-        ambience
-            .talk_music
-            .look(current.talk.conversations.iter().map(|talk| {
-                let dlg = scripts.and_then(|scripts| scripts.dialogue(&talk.dialog));
-                (talk.id, dlg.map_or("", |dlg| dlg.ambient_track.as_str()))
-            }));
+        ambience.talk_music.look(current.talk.here().map(|talk| {
+            let dlg = scripts.and_then(|scripts| scripts.dialogue(&talk.dialog));
+            (talk.id, dlg.map_or("", |dlg| dlg.ambient_track.as_str()))
+        }));
         let views = primary
             .get()
             .map_or(&[][..], |scene| &scene.creature_views[..]);
@@ -1159,9 +1165,9 @@ fn play(
             bodies: &bodies,
             blows: &blows,
             scripted: current.area_sound.battle.state,
-            talking: !current.talk.conversations.is_empty(),
+            talking: current.talk.here().next().is_some(),
         };
-        let standing = swap.level.module().map(|module| current.standings(module));
+        let standing = current.standings_in(&swap.level);
         let hostile = crate::battle_music::hostility(standing);
         let battle = ambience.fight.step(&moment, hostile);
         // The floors stage plays no music or ambience over its footsteps.
@@ -1197,6 +1203,7 @@ fn play(
                 landed: &landed,
                 posed_feet: posed_feet.as_deref(),
                 clip_step_walkers: clip_step_walkers.as_deref(),
+                behind: people.as_deref().zip(walls_behind.as_deref()),
             },
             mixing.as_deref(),
             (&mut loops, &mut cues),
@@ -1813,6 +1820,8 @@ struct StepPoseContext<'a> {
     landed: &'a BTreeSet<sim::SimId>,
     posed_feet: Option<&'a PosedFeet>,
     clip_step_walkers: Option<&'a ClipStepWalkers>,
+    /// Who walks on the floor of a cell behind a doorway, and these floors.
+    behind: Option<(&'a People, &'a WallsBehind)>,
 }
 
 /// Every character's footsteps this frame (and a rolling droid's sound):
@@ -1834,6 +1843,7 @@ fn footsteps(
         landed,
         posed_feet,
         clip_step_walkers,
+        behind,
     } = step_context;
     let Some((area, tables)) = &ambience.area else {
         return;
@@ -1942,12 +1952,21 @@ fn footsteps(
     for (entity, steps, origin) in stepped {
         // The level's collision is in metres.
         let at = origin * UNIT;
-        let floor = level.collision().trace(
-            at.to_array(),
-            (at - Vec3::Z * FLOOR * UNIT).to_array(),
-            &Extents::POINT,
-            Contents::SOLID,
-        );
+        let under = at - Vec3::Z * FLOOR * UNIT;
+        let elsewhere =
+            behind.and_then(|(people, walls)| Some((people.behind.get(&entity.id)?, walls)));
+        let (level, [at, under]) = match elsewhere {
+            None => (level, [at, under].map(|at| at.to_array())),
+            Some((portal, walls)) => match walls.get(*portal) {
+                Some(behind) => (
+                    behind.walls().0,
+                    [at, under].map(|at| behind.there_metres(at)),
+                ),
+                // The door is shut. Somebody behind it is heard only as loud as through a wall.
+                None => continue,
+            },
+        };
+        let floor = (level.collision()).trace(at, under, &Extents::POINT, Contents::SOLID);
         if floor.fraction >= 1.0 {
             continue;
         }

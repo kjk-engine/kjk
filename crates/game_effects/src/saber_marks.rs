@@ -39,6 +39,7 @@ use asset_ja::fx::Rng;
 use bevy::prelude::*;
 
 use crate::scene_fx::{ShaderMeshes, vertex_colour};
+use kjk_game::doorways::Step;
 use kjk_game::fight_effects::wall_marks::{BURN, Cut, GLOW};
 use kjk_game::quad_batch::Batch;
 
@@ -197,6 +198,13 @@ impl Marks {
 
     pub fn len(&self) -> usize {
         self.0.len()
+    }
+
+    /// The character went through a doorway. Moves the marks to the cell that is shown now.
+    pub fn move_along(&mut self, step: &Step) {
+        for (at, _) in self.0.iter_mut().flat_map(|mark| &mut mark.points) {
+            *at = step.place_units(*at);
+        }
     }
 
     /// The strips `cut` leaves on `faces`, a client frame's each.

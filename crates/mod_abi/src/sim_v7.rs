@@ -46,6 +46,8 @@ pub mod combatant_flags {
     /// character, or the companion who leads the party in its place. While a
     /// companion leads, the seat's own character does not carry this flag.
     pub const PLAYER_CONTROLLED: u16 = 1 << 6;
+    /// The character lies unconscious on the ground (`kjk.interact@1`).
+    pub const UNCONSCIOUS: u16 = 1 << 7;
 }
 
 /// Actor state flags in [`SimActorSummary::actor_flags`].
@@ -78,6 +80,10 @@ pub mod actor_flags {
     /// auto-aggro ignore it, while explicit Bash / Attack / Feat orders resolve
     /// rounds against it through the object bashing pipeline.
     pub const OBJECT_TARGET: u32 = 1 << 18;
+    /// The character lies unconscious on the ground (`kjk.interact@1`).
+    pub const UNCONSCIOUS: u32 = 1 << 19;
+    /// An interaction of a mod holds the character (`kjk.interact@1`).
+    pub const HELD: u32 = 1 << 20;
 }
 
 /// Crowd-control condition bits in [`SimActorSummary::cc_flags`].
@@ -287,6 +293,9 @@ pub mod blow_flags {
     pub const FIRST_ATTACK: u16 = 1 << 7;
     /// Set when this blow was made with the off-hand weapon.
     pub const OFF_HAND: u16 = 1 << 8;
+    /// Set when the blow is no attack for anybody but its target. Nobody enters combat because of
+    /// it, and nobody hears the target shout for help.
+    pub const SILENT: u16 = 1 << 9;
 }
 
 /// Flags for [`SimCmdPlayCombatExchange::flags`].

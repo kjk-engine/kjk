@@ -1,4 +1,10 @@
-//! What the probe groups (`kjk sim probes`) share.
+//! What the probe groups (`kjk sim probes`) share. The scenes in the modules here are also for
+//! the checks of the crates below the game, which must not use `sim_probes`.
+
+pub mod character;
+pub mod guards;
+pub mod mod_game;
+pub mod star_map;
 
 /// A group's checks, each by name: passed with what it saw, or failed with
 /// it.
@@ -7,6 +13,33 @@ pub type Checks = Vec<(&'static str, Result<String, String>)>;
 /// What a check saw, passed when `ok`.
 pub fn check(ok: bool, what: String) -> Result<String, String> {
     if ok { Ok(what) } else { Err(what) }
+}
+
+/// An error with those of the `wanted` names that fit nothing. A program that runs checks by
+/// name has to fail with it. Otherwise a wrong name looks like checks that passed, because none
+/// of them ran.
+pub fn all_fit<N: AsRef<str>>(wanted: &[N], fits: impl Fn(&str) -> bool) -> Result<(), String> {
+    let names = wanted.iter().map(AsRef::as_ref);
+    let wrong: Vec<String> = names
+        .filter(|name| !fits(name))
+        .map(|name| format!("{name:?}"))
+        .collect();
+    match wrong.is_empty() {
+        true => Ok(()),
+        false => Err(format!("no check has the name {}", wrong.join(" or "))),
+    }
+}
+
+/// What becomes of a check with the switch `--need-games`. A check that was skipped, because a game
+/// or a module that it needs is missing, fails. A check says so with the word "skipped" at the
+/// start or at the end of its text.
+pub fn not_skipped(result: Result<String, String>) -> Result<String, String> {
+    match result {
+        Ok(said) if said.starts_with("skipped") || said.ends_with("skipped") => {
+            Err(format!("{said}, and --need-games does not allow that"))
+        }
+        other => other,
+    }
 }
 
 /// The checks `names`, each failed with the same `why`.
@@ -127,4 +160,18 @@ pub fn conversation() -> crate::script::dialogue::Conversation {
             until_ms: 2900,
         }),
     }
+}
+
+/// The navigation mesh over the proving ground's room `ground`.
+pub fn ground_nav(ground: &crate::Level) -> collision::nav::NavMesh {
+    let [p, q, r, s] = [[-7.5, -5.5], [7.5, -5.5], [7.5, 5.5], [-7.5, 5.5]]
+        .map(|[x, y]| crate::determinism::ground_point(x, y, 0.0));
+    let mut nav = collision::nav::NavMesh::build(
+        &[[p, q, r], [p, r, s]],
+        crate::walk::CLEARANCE * collision::UNIT,
+    );
+    if let Some(level) = ground.collision().level() {
+        nav.mark(level);
+    }
+    nav
 }

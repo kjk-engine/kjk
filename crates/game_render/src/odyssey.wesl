@@ -75,6 +75,10 @@ import kjk::odyssey_brdf::{ggx_spec, pbr_specular_scale};
     parallax_uv, parallax_wall, parallax_wall_colour, parallax_wall_level
 };
 import kjk::odyssey_contact_shadow::{screen_contact_shadow};
+import kjk::odyssey_doorway::{eye_in_cell, place_in_cell, way_in_world};
+@if(DOORWAY) import kjk::odyssey_doorway::{through_doorway};
+@if(EXTERIOR_SUN) import kjk::odyssey_exterior_sun::{sun_through_windows};
+@if(EXTERIOR_SUN) import kjk::odyssey_shadows::{SUN_RADIUS};
 import kjk::odyssey_water::{water_shine};
 @if(WATER_SURFACE) import kjk::odyssey_water::{
     sample_cellular_foam, sample_water_sdf, shore_coast_warp_m, water_caustics, water_modern,
@@ -236,7 +240,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u)
     {
 @if(MATERIAL_WEATHER) {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_range = fog_range_now();
         let fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
         if fog_amount > 0.0 {
@@ -250,7 +254,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
             }
         }
 } @else {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
         if fog_amount > 0.0 {
             if linear_output {
@@ -381,7 +385,7 @@ fn finish_surface(
         && (enhanced || (params.flags & (OPAQUE_SURFACE | DISCARD_ZERO_ALPHA)) != 0u);
     if fog_active {
 @if(MATERIAL_WEATHER) {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_range = fog_range_now();
         var fog_amount = 1.0 - clamp((fog_range.y - fog_dist) / max(fog_range.y - fog_range.x, 1e-4), 0.0, 1.0);
         // How much of the light over 1 the fog keeps: a look file's fog of
@@ -416,7 +420,7 @@ fn finish_surface(
             }
         }
 } @else {
-        let fog_dist = length(in.world_position.xyz - view.world_position);
+        let fog_dist = length(in.world_position.xyz - eye_in_cell());
         let fog_amount = 1.0 - clamp((params.fog_range.y - fog_dist) / max(params.fog_range.y - params.fog_range.x, 1e-4), 0.0, 1.0);
         if fog_amount > 0.0 {
             if linear_output {
@@ -809,7 +813,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
     if pbr_on && raw_has_normal && (params.flags & (HAS_BUMPMAP | HAS_NORMAL_MAP)) != 0u {
         shade_normal = compute_shading_normal(geom_normal, uv, bump_texel, dp1, dp2, duv1, duv2);
     }
-    let view_dir = safe_normalize(view.world_position - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
+    let view_dir = safe_normalize(eye_in_cell() - in.world_position.xyz, vec3<f32>(0.0, 0.0, 1.0));
 } @else {
     let view_dir = vec3<f32>(0.0, 0.0, 1.0);
 }
@@ -844,7 +848,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
 @if(WET_SURFACE) {
         var cached_rain_exp = -1.0;
-        let cam_d_rain = length(view.world_position - in.world_position.xyz);
+        let cam_d_rain = length(eye_in_cell() - in.world_position.xyz);
         if weather.area.x > 0.001 && (params.flags & ROOM) != 0u && geom_normal.y > 0.85 {
             // A look file can keep puddles near the walkable floor's
             // height (`look_file::AreaLook::puddle_band`), so none forms
@@ -1306,7 +1310,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // Endar Spire's storage box: the owner's screenshot reads (61, 71,
         // 98), this rule (56, 65, 89), a cut-off at the radius from each
         // fragment (143, 148, 171).)
-        let origin = get_world_from_local(in.instance_index)[3].xyz;
+        let origin = place_in_cell(get_world_from_local(in.instance_index)[3].xyz);
         // The characters whose shadows fall here, leaving out the mesh's
         // own character.
 @if(!TRANSPARENT_SURFACE && !COMPUTE_SHADOW_RAYS) {
@@ -1392,6 +1396,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 }
                     }
 }
+@if(EXTERIOR_SUN) {
+                    if facing > 0.0 && radius >= SUN_RADIUS {
+                        kept = kept * sun_through_windows(position, direction);
+                    }
+}
                     diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
                 }
             }
@@ -1447,6 +1456,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 } @else {
                     kept = light_visibility(i, light, position, surface_normal, near);
 }
+                }
+}
+@if(EXTERIOR_SUN) {
+                if facing > 0.0 && radius >= SUN_RADIUS {
+                    kept = kept * sun_through_windows(position, direction);
                 }
 }
                 diffuse_sum = diffuse_sum + ((strength * facing) * kept) * params.diffuse.rgb;
@@ -1883,7 +1897,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         // down. The base texture's alpha masks the shine (one minus it
         // weighs the cube's colour, added to the lit texel): an opaque
         // texel has none.
-        let incident = safe_normalize(in.world_position.xyz - view.world_position, vec3<f32>(0.0, 0.0, -1.0));
+        let incident = safe_normalize(in.world_position.xyz - eye_in_cell(), vec3<f32>(0.0, 0.0, -1.0));
         let reflect_n = select(geom_normal, shade_normal, pbr_on && raw_has_normal);
         let mirrored = reflect(incident, reflect_n);
         // Bevy's world (y up) back to the game's (z up).
@@ -1898,7 +1912,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                 view.view_from_world[1].xyz,
                 view.view_from_world[2].xyz
             );
-            let r = eye * mirrored;
+            let r = eye * way_in_world(mirrored);
             let m = 2.0 * length(r + vec3<f32>(0.0, 0.0, 1.0));
             let at = r.xy / max(m, 1e-4) + vec2<f32>(0.5);
             shine = textureSample(sphere_texture, sphere_sampler, at).rgb;
@@ -1944,7 +1958,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
         && raw_has_normal && !is_room_emissive
     {
 @if(SS_OPT) {
-        let cs_cam_vec = view.world_position - in.world_position.xyz;
+        let cs_cam_vec = eye_in_cell() - in.world_position.xyz;
         let tex_glow_keep = 1.0 - smoothstep(0.05, 0.5, max3(self_lit));
         if dot(cs_cam_vec, cs_cam_vec) < 484.0 && tex_glow_keep > 0.01 {
             var cs_dir = vec3<f32>(0.0, 1.0, 0.0);
@@ -2393,7 +2407,7 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
                     var swash_lip_foam = 0.0;
                     if water_cover > 0.002 || lip_band > 0.002 {
                         let shore_w = water_modern_core(in, uv, dp1, dp2, duv1, duv2, true, lit_shore, true, true, sdf, true, warp_m);
-                        let cam_dist_s = length(view.world_position - in.world_position.xyz);
+                        let cam_dist_s = length(eye_in_cell() - in.world_position.xyz);
                         if water_cover > 0.002 {
                             let beach_trans = exp(-swash_depth * vec3<f32>(1.15, 0.42, 0.20));
                             let caus_vis = smoothstep(0.02, 0.18, swash_depth) * exp(-swash_depth * 0.95);
@@ -2621,7 +2635,11 @@ fn shade(in: VertexOutput, is_front: bool) -> vec4<f32> {
 @if(LEGACY_BLEND) {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+@if(DOORWAY) {
+    let value = shade(through_doorway(in), is_front);
+} @else {
     let value = shade(in, is_front);
+}
 @if(LEGACY_MODULATE) {
     return vec4<f32>(value.rgb * 2.0, 1.0);
 } @else {
@@ -2638,7 +2656,7 @@ struct FragmentOut {
 // `detail_normal` folded onto an octahedron around the up axis, or
 // `UNWRITTEN` (`detail_normals.rs`) without one.
 fn encode_detail_normal() -> vec2<f32> {
-    let n = detail_normal;
+    let n = way_in_world(detail_normal);
     let sum = abs(n.x) + abs(n.y) + abs(n.z);
     // A normal that is zero or not a number is not written.
     if !(sum >= 1e-4 && sum < 1e10) {
@@ -2654,13 +2672,21 @@ fn encode_detail_normal() -> vec2<f32> {
 
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> FragmentOut {
+@if(DOORWAY) {
+    let value = shade(through_doorway(in), is_front);
+} @else {
     let value = shade(in, is_front);
+}
     return FragmentOut(value, encode_detail_normal());
 }
 } @else {
 @fragment
 fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> @location(0) vec4<f32> {
+@if(DOORWAY) {
+    return shade(through_doorway(in), is_front);
+} @else {
     return shade(in, is_front);
+}
 }
 }
 }

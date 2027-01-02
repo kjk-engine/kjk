@@ -542,6 +542,7 @@ pub fn all() -> Vec<Check> {
     built(&mut p);
     compiled(&mut p);
     decompiled(&mut p);
+    vehicles(&mut p);
     // Every probe's program writes back as it reads.
     let sample = conditional(&[int(1), float(2.0), string("x")]).build();
     let again = Ncs::parse(&sample.write());
@@ -858,6 +859,99 @@ fn decompiled(p: &mut Probes) {
 /// Scripts compiled from source (`compile`), with an include of our own,
 /// against the probes' catalog: each run here, and one laid out instruction
 /// by instruction as the games' compiler lays it out.
+/// The routines that kjk adds for vehicles (`crate::kjk`): only a script that includes them knows
+/// them, its calls run with their defaults, and the decompiler gives the include back.
+fn vehicles(p: &mut Probes) {
+    use crate::compile::compile;
+    use crate::decompile::decompile_checked;
+    use crate::kjk;
+    let catalog = p.routines.catalog().clone();
+    // The include is no file, so nobody is asked for one.
+    let build = |source: &str| compile("probe", source.as_bytes(), &|_| None, &catalog);
+    let body = "void main()\n{\n    object oBike = CreateVehicle(\"a:vehicle/b\", GetLocation(OBJECT_SELF));\n    SetPilotOrder(oBike, PILOT_ORDER_HOLD);\n    if (GetVehicleFaction(oBike) == VEHICLE_FACTION_NONE) Record(SEVEN);\n}\n";
+    let body = body.replace("GetLocation(OBJECT_SELF)", "lHere");
+    let body = body.replace("{\n    object", "{\n    location lHere;\n    object");
+    let with = build(&format!("#include \"{}\"\n{body}", kjk::INCLUDE));
+    let without = build(&body);
+    let calls: Vec<(u16, u8)> = (with.iter().flat_map(|ncs| &ncs.code))
+        .filter_map(|instruction| match instruction.op {
+            Op::Action { routine, args } => Some((routine, args)),
+            _ => None,
+        })
+        .collect();
+    let number = |name: &str| (kjk::catalog().routine_named(name)).map_or(0, |own| own.id);
+    let text = |source: &[u8]| -> String { source.iter().map(|&byte| char::from(byte)).collect() };
+    p.check(
+        "a script calls the routines of the include",
+        calls
+            == [
+                (number("CreateVehicle"), 4),
+                (number("SetPilotOrder"), 3),
+                (number("GetVehicleFaction"), 1),
+                (0, 3),
+            ]
+            && calls[0].0 > kjk::FIRST,
+        format!("{calls:x?} {:?}", with.as_ref().err()),
+    );
+    let why = without.err().map(|error| error.to_string());
+    p.check(
+        "a script without the include is told that it needs it",
+        why.as_ref()
+            .is_some_and(|why| why.contains("#include \"kjk_vehicles\"")),
+        format!("{why:?}"),
+    );
+    if let Ok(ncs) = &with {
+        let back = decompile_checked("probe", ncs, &catalog).map_err(|error| error.to_string());
+        let line = b"\n#include \"kjk_vehicles\"\n";
+        let includes = |done: &crate::decompile::Decompiled| {
+            (done.source.windows(line.len())).any(|part| part == line)
+        };
+        p.check(
+            "a decompiled script includes the routines again",
+            back.as_ref().is_ok_and(includes),
+            format!("{:?}", back.as_ref().map(|done| text(&done.source))),
+        );
+        let (outcome, host) = p.run_ncs(ncs.clone());
+        let names: Vec<&str> = (host.calls.iter())
+            .map(|(name, ..)| name.as_str())
+            .collect();
+        let args = host.calls.first().map(|(.., args)| args.clone());
+        let args = args.unwrap_or_else(Vec::new);
+        p.check(
+            "the machine runs the routines of the include",
+            outcome.is_ok()
+                && names == ["CreateVehicle", "SetPilotOrder", "GetVehicleFaction"]
+                && args.len() == 4
+                && args[2] == Value::String("".into())
+                && args[3] == Value::Int(-1),
+            format!("{outcome:?} {names:?} {args:?}"),
+        );
+    }
+    // Compiled scripts hold these numbers, so no routine may ever get another one.
+    let kept = [
+        ("GetVehicle", 0),
+        ("GetVehicleContact", 23),
+        ("CreateVehicle", 24),
+        ("StopShipJourney", 49),
+    ];
+    let places = kept.map(|(name, _)| (name, number(name).wrapping_sub(kjk::FIRST)));
+    p.check(
+        "the routines of the include keep their numbers",
+        places == kept,
+        format!("{places:?}"),
+    );
+    let notes = crate::catalog::notes(kjk::SOURCE);
+    let silent: Vec<&str> = (kjk::catalog().routines.iter())
+        .map(|routine| routine.name.as_str())
+        .filter(|name| !notes.contains_key(*name))
+        .collect();
+    p.check(
+        "every routine of the include is explained",
+        silent.is_empty(),
+        format!("{silent:?}"),
+    );
+}
+
 fn compiled(p: &mut Probes) {
     use crate::compile::compile;
     use Op::*;

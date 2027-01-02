@@ -1,0 +1,365 @@
+# The pieces that stand in the rooms of kjk's ships.
+#
+# X is the way that a piece looks, Y is its left side, and Z is up. The middle of its foot is at
+# [0, 0, 0]. A piece that hangs on a wall has the wall behind it, at x = 0. `solids` are the boxes
+# that nobody walks through, and `shapes` are what is drawn. A shape without a colour has that of
+# the piece, which a ship can change.
+schema = 1
+
+# The chair of a pilot or a gunner. Its seat is 0.45 m high.
+[[records]]
+record = "kjk.vehicles:furniture/chair"
+[records.fields]
+size = [0.8, 0.7, 1.35]
+color = [0.34, 0.23, 0.18]
+solids = [
+    { from = [-0.3, -0.3, 0.0], to = [0.3, 0.3, 0.45] },
+    { from = [-0.4, -0.3, 0.0], to = [-0.3, 0.3, 1.35] },
+]
+shapes = [
+    { from = [-0.14, -0.14, 0.0], to = [0.14, 0.14, 0.3], kind = "cylinder", color = [0.3, 0.31, 0.34] },
+    { from = [-0.26, -0.24, 0.0], to = [0.26, 0.24, 0.05], color = [0.24, 0.25, 0.28] },
+    { from = [-0.3, -0.3, 0.3], to = [0.3, 0.3, 0.45] },
+    { from = [-0.42, -0.28, 0.42], to = [-0.3, 0.28, 1.1], pitch_deg = -6.0 },
+    { from = [-0.45, -0.17, 1.1], to = [-0.34, 0.17, 1.35], pitch_deg = -6.0 },
+    { from = [-0.24, 0.27, 0.62], to = [0.18, 0.35, 0.68], color = [0.24, 0.25, 0.28] },
+    { from = [-0.24, -0.35, 0.62], to = [0.18, -0.27, 0.68], color = [0.24, 0.25, 0.28] },
+]
+
+# A desk with controls and screens. It looks at whoever sits in front of it.
+[[records]]
+record = "kjk.vehicles:furniture/console"
+[records.fields]
+size = [0.6, 1.4, 1.0]
+color = [0.27, 0.3, 0.37]
+solids = [{ from = [-0.3, -0.7, 0.0], to = [0.3, 0.7, 0.8] }]
+shapes = [
+    { from = [-0.3, -0.7, 0.0], to = [0.12, 0.7, 0.62] },
+    { from = [-0.3, -0.7, 0.62], to = [0.3, 0.7, 0.72], pitch_deg = 10.0 },
+    { from = [-0.22, -0.6, 0.74], to = [0.2, -0.24, 0.75], pitch_deg = 10.0, color = [0.2, 0.55, 0.7], glows = true },
+    { from = [-0.22, -0.16, 0.74], to = [0.2, 0.16, 0.75], pitch_deg = 10.0, color = [0.12, 0.14, 0.18] },
+    { from = [-0.12, -0.12, 0.76], to = [-0.04, 0.12, 0.775], pitch_deg = 10.0, color = [0.95, 0.6, 0.15], glows = true },
+    { from = [0.02, -0.12, 0.74], to = [0.08, 0.02, 0.757], pitch_deg = 10.0, color = [0.8, 0.16, 0.12], glows = true },
+    { from = [-0.22, 0.24, 0.74], to = [0.2, 0.6, 0.75], pitch_deg = 10.0, color = [0.2, 0.62, 0.42], glows = true },
+    { from = [-0.3, -0.66, 0.72], to = [-0.22, 0.66, 1.0], pitch_deg = -14.0 },
+    { from = [-0.215, -0.5, 0.77], to = [-0.205, 0.5, 0.96], pitch_deg = -14.0, color = [0.16, 0.4, 0.55], glows = true },
+]
+
+# A screen on a wall. It stops nobody.
+[[records]]
+record = "kjk.vehicles:furniture/screen"
+[records.fields]
+size = [0.08, 1.2, 0.8]
+color = [0.2, 0.22, 0.27]
+shapes = [
+    { from = [0.0, -0.6, 0.0], to = [0.06, 0.6, 0.8] },
+    { from = [0.06, -0.53, 0.07], to = [0.07, 0.53, 0.73], color = [0.1, 0.27, 0.38], glows = true },
+    { from = [0.07, -0.46, 0.5], to = [0.075, 0.1, 0.56], color = [0.35, 0.8, 0.9], glows = true },
+    { from = [0.07, -0.46, 0.38], to = [0.075, 0.3, 0.42], color = [0.3, 0.65, 0.75], glows = true },
+    { from = [0.07, -0.46, 0.28], to = [0.075, -0.04, 0.32], color = [0.3, 0.65, 0.75], glows = true },
+    { from = [0.07, 0.2, 0.14], to = [0.075, 0.44, 0.3], color = [0.95, 0.6, 0.15], glows = true },
+]
+
+# Two bunks over each other, with their long side at a wall.
+[[records]]
+record = "kjk.vehicles:furniture/bunk"
+[records.fields]
+size = [0.9, 2.1, 1.8]
+color = [0.33, 0.4, 0.5]
+solids = [{ from = [0.0, -1.05, 0.0], to = [0.9, 1.05, 1.8] }]
+shapes = [
+    { from = [0.0, -1.05, 0.0], to = [0.9, -0.97, 1.8], color = [0.44, 0.46, 0.5] },
+    { from = [0.0, 0.97, 0.0], to = [0.9, 1.05, 1.8], color = [0.44, 0.46, 0.5] },
+    { from = [0.0, -0.97, 0.0], to = [0.9, 0.97, 0.32], color = [0.36, 0.38, 0.42] },
+    { from = [0.05, -0.94, 0.32], to = [0.86, 0.94, 0.45] },
+    { from = [0.15, 0.55, 0.45], to = [0.75, 0.9, 0.55], color = [0.8, 0.8, 0.78] },
+    { from = [0.0, -0.97, 1.05], to = [0.9, 0.97, 1.13], color = [0.36, 0.38, 0.42] },
+    { from = [0.05, -0.94, 1.13], to = [0.86, 0.94, 1.25] },
+    { from = [0.15, 0.55, 1.25], to = [0.75, 0.9, 1.35], color = [0.8, 0.8, 0.78] },
+    { from = [0.86, -0.97, 1.25], to = [0.9, 0.3, 1.38], color = [0.44, 0.46, 0.5] },
+    { from = [0.02, 0.5, 0.92], to = [0.1, 0.8, 0.98], color = [1.0, 0.9, 0.7], glows = true },
+]
+
+# A round table with a holographic map over it.
+[[records]]
+record = "kjk.vehicles:furniture/holotable"
+[records.fields]
+size = [1.8, 1.8, 1.6]
+color = [0.26, 0.29, 0.35]
+solids = [{ from = [-0.75, -0.75, 0.0], to = [0.75, 0.75, 0.9] }]
+shapes = [
+    { from = [-0.55, -0.55, 0.0], to = [0.55, 0.55, 0.12], kind = "cylinder", color = [0.36, 0.38, 0.42] },
+    { from = [-0.35, -0.35, 0.12], to = [0.35, 0.35, 0.72], kind = "cylinder" },
+    { from = [-0.9, -0.9, 0.72], to = [0.9, 0.9, 0.86], kind = "cylinder" },
+    { from = [-0.7, -0.7, 0.86], to = [0.7, 0.7, 0.88], kind = "cylinder", color = [0.15, 0.42, 0.58], glows = true },
+    { from = [-0.12, -0.12, 1.12], to = [0.12, 0.12, 1.36], kind = "cylinder", color = [0.95, 0.75, 0.3], glows = true },
+    { from = [0.34, -0.06, 1.18], to = [0.46, 0.06, 1.3], kind = "cylinder", color = [0.4, 0.8, 0.95], glows = true },
+    { from = [-0.5, 0.2, 1.2], to = [-0.36, 0.34, 1.34], kind = "cylinder", color = [0.4, 0.8, 0.95], glows = true },
+    { from = [-0.62, -0.62, 1.235], to = [0.62, 0.62, 1.245], kind = "ring", color = [0.25, 0.6, 0.75], glows = true },
+]
+
+# A table to eat and to work at.
+[[records]]
+record = "kjk.vehicles:furniture/table"
+[records.fields]
+size = [0.9, 1.8, 0.75]
+color = [0.55, 0.56, 0.58]
+solids = [{ from = [-0.45, -0.9, 0.0], to = [0.45, 0.9, 0.75] }]
+shapes = [
+    { from = [-0.45, -0.9, 0.68], to = [0.45, 0.9, 0.75] },
+    { from = [-0.3, -0.7, 0.0], to = [0.3, -0.6, 0.68], color = [0.32, 0.34, 0.38] },
+    { from = [-0.3, 0.6, 0.0], to = [0.3, 0.7, 0.68], color = [0.32, 0.34, 0.38] },
+    { from = [-0.05, -0.6, 0.3], to = [0.05, 0.6, 0.38], color = [0.32, 0.34, 0.38] },
+    { from = [-0.2, -0.5, 0.75], to = [-0.1, -0.4, 0.87], kind = "cylinder", color = [0.75, 0.4, 0.2] },
+    { from = [0.05, 0.2, 0.75], to = [0.3, 0.55, 0.77], color = [0.2, 0.22, 0.26] },
+]
+
+# A bench without a back.
+[[records]]
+record = "kjk.vehicles:furniture/bench"
+[records.fields]
+size = [0.45, 1.8, 0.45]
+color = [0.42, 0.28, 0.2]
+solids = [{ from = [-0.22, -0.9, 0.0], to = [0.22, 0.9, 0.45] }]
+shapes = [
+    { from = [-0.22, -0.9, 0.36], to = [0.22, 0.9, 0.45] },
+    { from = [-0.16, -0.75, 0.0], to = [0.16, -0.67, 0.36], color = [0.32, 0.34, 0.38] },
+    { from = [-0.16, 0.67, 0.0], to = [0.16, 0.75, 0.36], color = [0.32, 0.34, 0.38] },
+]
+
+# A locker at a wall.
+[[records]]
+record = "kjk.vehicles:furniture/locker"
+[records.fields]
+size = [0.45, 0.7, 1.9]
+color = [0.4, 0.44, 0.5]
+solids = [{ from = [0.0, -0.35, 0.0], to = [0.42, 0.35, 1.9] }]
+shapes = [
+    { from = [0.0, -0.35, 0.0], to = [0.4, 0.35, 1.9] },
+    { from = [0.4, -0.31, 0.08], to = [0.42, 0.31, 1.84], color = [0.5, 0.54, 0.6] },
+    { from = [0.42, -0.2, 1.5], to = [0.43, 0.2, 1.54], color = [0.16, 0.17, 0.2] },
+    { from = [0.42, -0.2, 1.6], to = [0.43, 0.2, 1.64], color = [0.16, 0.17, 0.2] },
+    { from = [0.42, 0.2, 0.9], to = [0.45, 0.25, 1.1], color = [0.16, 0.17, 0.2] },
+    { from = [0.42, 0.18, 1.2], to = [0.43, 0.26, 1.24], color = [0.2, 0.85, 0.4], glows = true },
+]
+
+# A crate for cargo.
+[[records]]
+record = "kjk.vehicles:furniture/crate"
+[records.fields]
+size = [1.0, 1.0, 1.0]
+color = [0.42, 0.44, 0.36]
+solids = [{ from = [-0.5, -0.5, 0.0], to = [0.5, 0.5, 1.0] }]
+shapes = [
+    { from = [-0.46, -0.46, 0.04], to = [0.46, 0.46, 0.96] },
+    { from = [-0.5, -0.5, 0.0], to = [0.5, 0.5, 0.08], color = [0.28, 0.29, 0.3] },
+    { from = [-0.5, -0.5, 0.92], to = [0.5, 0.5, 1.0], color = [0.28, 0.29, 0.3] },
+    { from = [-0.5, -0.5, 0.08], to = [-0.4, -0.4, 0.92], color = [0.28, 0.29, 0.3] },
+    { from = [0.4, -0.5, 0.08], to = [0.5, -0.4, 0.92], color = [0.28, 0.29, 0.3] },
+    { from = [-0.5, 0.4, 0.08], to = [-0.4, 0.5, 0.92], color = [0.28, 0.29, 0.3] },
+    { from = [0.4, 0.4, 0.08], to = [0.5, 0.5, 0.92], color = [0.28, 0.29, 0.3] },
+    { from = [0.46, -0.15, 0.4], to = [0.48, 0.15, 0.6], color = [0.85, 0.7, 0.2] },
+]
+
+# A barrel.
+[[records]]
+record = "kjk.vehicles:furniture/barrel"
+[records.fields]
+size = [0.7, 0.7, 1.0]
+color = [0.5, 0.33, 0.18]
+solids = [{ from = [-0.3, -0.3, 0.0], to = [0.3, 0.3, 1.0] }]
+shapes = [
+    { from = [-0.33, -0.33, 0.0], to = [0.33, 0.33, 1.0], kind = "cylinder" },
+    { from = [-0.35, -0.35, 0.05], to = [0.35, 0.35, 0.12], kind = "cylinder", color = [0.28, 0.29, 0.3] },
+    { from = [-0.35, -0.35, 0.47], to = [0.35, 0.35, 0.54], kind = "cylinder", color = [0.28, 0.29, 0.3] },
+    { from = [-0.35, -0.35, 0.88], to = [0.35, 0.35, 0.95], kind = "cylinder", color = [0.28, 0.29, 0.3] },
+]
+
+# Shelves at a wall.
+[[records]]
+record = "kjk.vehicles:furniture/shelf"
+[records.fields]
+size = [0.45, 1.8, 1.9]
+color = [0.38, 0.4, 0.44]
+solids = [{ from = [0.0, -0.9, 0.0], to = [0.45, 0.9, 1.9] }]
+shapes = [
+    { from = [0.0, -0.9, 0.0], to = [0.45, -0.84, 1.9] },
+    { from = [0.0, 0.84, 0.0], to = [0.45, 0.9, 1.9] },
+    { from = [0.0, -0.84, 0.1], to = [0.45, 0.84, 0.15] },
+    { from = [0.0, -0.84, 0.7], to = [0.45, 0.84, 0.75] },
+    { from = [0.0, -0.84, 1.3], to = [0.45, 0.84, 1.35] },
+    { from = [0.0, -0.84, 1.85], to = [0.45, 0.84, 1.9] },
+    { from = [0.05, -0.75, 0.15], to = [0.4, -0.2, 0.5], color = [0.42, 0.44, 0.36] },
+    { from = [0.05, -0.05, 0.15], to = [0.4, 0.6, 0.55], color = [0.5, 0.33, 0.18] },
+    { from = [0.08, -0.7, 0.75], to = [0.36, -0.42, 1.1], kind = "cylinder", color = [0.55, 0.56, 0.6] },
+    { from = [0.08, -0.35, 0.75], to = [0.36, -0.07, 1.1], kind = "cylinder", color = [0.55, 0.56, 0.6] },
+    { from = [0.06, 0.15, 0.75], to = [0.4, 0.75, 1.0], color = [0.25, 0.38, 0.5] },
+    { from = [0.05, -0.6, 1.35], to = [0.4, 0.1, 1.7], color = [0.36, 0.3, 0.26] },
+    { from = [0.08, 0.3, 1.35], to = [0.38, 0.6, 1.6], color = [0.6, 0.18, 0.14] },
+]
+
+# A round column from the floor to the ceiling.
+[[records]]
+record = "kjk.vehicles:furniture/column"
+[records.fields]
+size = [0.7, 0.7, 2.5]
+color = [0.55, 0.57, 0.62]
+solids = [{ from = [-0.28, -0.28, 0.0], to = [0.28, 0.28, 2.5] }]
+shapes = [
+    { from = [-0.24, -0.24, 0.0], to = [0.24, 0.24, 2.5], kind = "cylinder" },
+    { from = [-0.34, -0.34, 0.0], to = [0.34, 0.34, 0.16], kind = "cylinder", color = [0.34, 0.36, 0.4] },
+    { from = [-0.34, -0.34, 2.34], to = [0.34, 0.34, 2.5], kind = "cylinder", color = [0.34, 0.36, 0.4] },
+    { from = [-0.26, -0.26, 1.5], to = [0.26, 0.26, 1.54], kind = "cylinder", color = [0.4, 0.75, 0.95], glows = true },
+]
+
+# Three pipes along a wall. They hang under the ceiling and stop nobody.
+[[records]]
+record = "kjk.vehicles:furniture/pipes"
+[records.fields]
+size = [0.4, 3.0, 0.4]
+color = [0.46, 0.4, 0.34]
+shapes = [
+    { from = [0.04, -1.5, 0.22], to = [0.2, 1.5, 0.38], kind = "cylinder", along = "y" },
+    { from = [0.22, -1.5, 0.24], to = [0.34, 1.5, 0.36], kind = "cylinder", along = "y", color = [0.34, 0.42, 0.5] },
+    { from = [0.05, -1.5, 0.06], to = [0.17, 1.5, 0.18], kind = "cylinder", along = "y", color = [0.55, 0.3, 0.2] },
+    { from = [0.0, -1.3, 0.0], to = [0.38, -1.22, 0.4], color = [0.3, 0.31, 0.34] },
+    { from = [0.0, 1.22, 0.0], to = [0.38, 1.3, 0.4], color = [0.3, 0.31, 0.34] },
+]
+
+# A cabinet of a machine, such as a shield generator.
+[[records]]
+record = "kjk.vehicles:furniture/machine"
+[records.fields]
+size = [1.6, 1.4, 1.8]
+color = [0.34, 0.42, 0.62]
+solids = [{ from = [-0.8, -0.7, 0.0], to = [0.8, 0.7, 1.8] }]
+shapes = [
+    { from = [-0.8, -0.7, 0.0], to = [0.8, 0.7, 0.2], color = [0.26, 0.27, 0.3] },
+    { from = [-0.72, -0.62, 0.2], to = [0.72, 0.62, 1.5] },
+    { from = [-0.8, -0.7, 1.5], to = [0.8, 0.7, 1.62], color = [0.26, 0.27, 0.3] },
+    { from = [-0.6, -0.4, 1.62], to = [-0.2, 0.4, 1.8], color = [0.4, 0.42, 0.46] },
+    { from = [0.15, -0.25, 1.62], to = [0.65, 0.25, 1.8], kind = "cylinder", color = [0.4, 0.42, 0.46] },
+    { from = [0.72, -0.5, 0.9], to = [0.75, 0.1, 1.3], color = [0.14, 0.36, 0.5], glows = true },
+    { from = [0.72, 0.2, 0.9], to = [0.75, 0.3, 1.0], color = [0.95, 0.6, 0.15], glows = true },
+    { from = [0.72, 0.38, 0.9], to = [0.75, 0.48, 1.0], color = [0.2, 0.85, 0.4], glows = true },
+    { from = [0.72, -0.5, 0.35], to = [0.76, 0.5, 0.42], color = [0.2, 0.21, 0.24] },
+    { from = [0.72, -0.5, 0.5], to = [0.76, 0.5, 0.57], color = [0.2, 0.21, 0.24] },
+    { from = [0.72, -0.5, 0.65], to = [0.76, 0.5, 0.72], color = [0.2, 0.21, 0.24] },
+    { from = [-0.5, -0.64, 0.4], to = [0.5, -0.61, 1.3], color = [0.28, 0.34, 0.5] },
+    { from = [-0.5, 0.61, 0.4], to = [0.5, 0.64, 1.3], color = [0.28, 0.34, 0.5] },
+]
+
+# A reactor with a glowing core between two rings.
+[[records]]
+record = "kjk.vehicles:furniture/reactor"
+[records.fields]
+size = [1.6, 1.6, 1.4]
+color = [0.36, 0.4, 0.46]
+solids = [{ from = [-0.8, -0.8, 0.0], to = [0.8, 0.8, 1.0] }]
+shapes = [
+    { from = [-0.8, -0.8, 0.0], to = [0.8, 0.8, 0.14], color = [0.24, 0.25, 0.28] },
+    { from = [-0.7, -0.7, 0.14], to = [0.7, 0.7, 0.4], kind = "cylinder" },
+    { from = [-0.42, -0.42, 0.4], to = [0.42, 0.42, 1.0], kind = "cylinder", color = [0.35, 0.85, 1.0], glows = true },
+    { from = [-0.52, -0.52, 0.5], to = [0.52, 0.52, 0.56], kind = "cylinder" },
+    { from = [-0.52, -0.52, 0.67], to = [0.52, 0.52, 0.73], kind = "cylinder" },
+    { from = [-0.52, -0.52, 0.84], to = [0.52, 0.52, 0.9], kind = "cylinder" },
+    { from = [-0.7, -0.7, 1.0], to = [0.7, 0.7, 1.2], kind = "cylinder" },
+    { from = [-0.35, -0.35, 1.2], to = [0.35, 0.35, 1.4], kind = "cylinder", color = [0.24, 0.25, 0.28] },
+    { from = [0.55, -0.12, 0.4], to = [0.68, 0.12, 1.0], color = [0.24, 0.25, 0.28] },
+    { from = [-0.68, -0.12, 0.4], to = [-0.55, 0.12, 1.0], color = [0.24, 0.25, 0.28] },
+]
+
+# The front part of an engine or of a hyperdrive, which lies along the ship.
+[[records]]
+record = "kjk.vehicles:furniture/engine"
+[records.fields]
+size = [2.0, 1.4, 1.7]
+color = [0.5, 0.36, 0.26]
+solids = [{ from = [-1.0, -0.7, 0.0], to = [1.0, 0.7, 1.7] }]
+shapes = [
+    { from = [-0.9, -0.6, 0.0], to = [0.9, 0.6, 0.25], color = [0.24, 0.25, 0.28] },
+    { from = [-1.0, -0.68, 0.25], to = [0.7, 0.68, 1.61], kind = "cylinder", along = "x" },
+    { from = [0.7, -0.5, 0.43], to = [0.9, 0.5, 1.43], kind = "cylinder", along = "x", color = [0.36, 0.37, 0.4] },
+    { from = [0.9, -0.3, 0.63], to = [0.95, 0.3, 1.23], kind = "cylinder", along = "x", color = [1.0, 0.55, 0.2], glows = true },
+    { from = [-0.6, -0.7, 0.23], to = [-0.45, 0.7, 1.63], kind = "cylinder", along = "x", color = [0.36, 0.37, 0.4] },
+    { from = [0.1, -0.7, 0.23], to = [0.25, 0.7, 1.63], kind = "cylinder", along = "x", color = [0.36, 0.37, 0.4] },
+    { from = [-0.8, -0.12, 1.55], to = [0.6, 0.12, 1.7], color = [0.3, 0.31, 0.34] },
+]
+
+# A long lamp under the ceiling. The top of it touches the ceiling. It lights the room.
+[[records]]
+record = "kjk.vehicles:furniture/lamp"
+[records.fields]
+size = [1.4, 0.3, 0.08]
+color = [0.36, 0.38, 0.42]
+light = 1.0
+shapes = [
+    { from = [-0.7, -0.15, 0.03], to = [0.7, 0.15, 0.08] },
+    { from = [-0.62, -0.09, 0.0], to = [0.62, 0.09, 0.03], color = [1.0, 0.97, 0.9], glows = true },
+]
+
+# A bed for the injured, with a scanner over the head.
+[[records]]
+record = "kjk.vehicles:furniture/medical_bed"
+[records.fields]
+size = [2.1, 0.9, 1.5]
+color = [0.75, 0.78, 0.8]
+solids = [{ from = [-1.05, -0.4, 0.0], to = [1.05, 0.4, 0.8] }]
+shapes = [
+    { from = [-0.8, -0.25, 0.0], to = [0.6, 0.25, 0.45], color = [0.4, 0.43, 0.48] },
+    { from = [-1.05, -0.4, 0.45], to = [1.05, 0.4, 0.6] },
+    { from = [-0.95, -0.36, 0.6], to = [1.0, 0.36, 0.7], color = [0.35, 0.55, 0.6] },
+    { from = [-0.95, -0.25, 0.7], to = [-0.6, 0.25, 0.78], color = [0.85, 0.86, 0.85] },
+    { from = [-1.05, -0.45, 0.45], to = [-0.95, -0.38, 1.4], color = [0.4, 0.43, 0.48] },
+    { from = [-1.05, 0.38, 0.45], to = [-0.95, 0.45, 1.4], color = [0.4, 0.43, 0.48] },
+    { from = [-1.05, -0.45, 1.4], to = [-0.6, 0.45, 1.5] },
+    { from = [-1.0, -0.38, 1.38], to = [-0.65, 0.38, 1.4], color = [0.3, 0.85, 0.75], glows = true },
+]
+
+# The round hatch of an escape pod, in a wall.
+[[records]]
+record = "kjk.vehicles:furniture/pod_hatch"
+[records.fields]
+size = [0.12, 1.3, 2.0]
+color = [0.72, 0.2, 0.14]
+shapes = [
+    { from = [0.0, -0.65, 0.35], to = [0.05, 0.65, 1.65], kind = "cylinder", along = "x", color = [0.36, 0.38, 0.42] },
+    { from = [0.05, -0.52, 0.48], to = [0.09, 0.52, 1.52], kind = "cylinder", along = "x" },
+    { from = [0.09, -0.16, 0.84], to = [0.12, 0.16, 1.16], kind = "cylinder", along = "x", color = [0.2, 0.22, 0.26] },
+    { from = [0.0, -0.3, 1.78], to = [0.04, 0.3, 1.94], color = [0.95, 0.6, 0.15], glows = true },
+]
+
+# An outer hatch, at the end of an airlock. Whoever looks at it has the wall behind it.
+[[records]]
+record = "kjk.vehicles:furniture/airlock_hatch"
+[records.fields]
+size = [0.1, 1.5, 2.3]
+color = [0.8, 0.5, 0.18]
+shapes = [
+    { from = [0.0, -0.75, 0.0], to = [0.05, 0.75, 2.3], color = [0.36, 0.38, 0.42] },
+    { from = [0.05, -0.65, 0.1], to = [0.08, -0.02, 2.2] },
+    { from = [0.05, 0.02, 0.1], to = [0.08, 0.65, 2.2] },
+    { from = [0.08, -0.62, 1.1], to = [0.09, 0.62, 1.22], color = [0.16, 0.17, 0.2] },
+    { from = [0.08, 0.35, 1.35], to = [0.1, 0.5, 1.5], color = [0.8, 0.16, 0.12], glows = true },
+]
+
+# A ladder on a wall.
+[[records]]
+record = "kjk.vehicles:furniture/ladder"
+[records.fields]
+size = [0.15, 0.6, 2.8]
+color = [0.7, 0.6, 0.2]
+solids = [{ from = [0.0, -0.3, 0.0], to = [0.12, 0.3, 2.8] }]
+shapes = [
+    { from = [0.08, -0.3, 0.0], to = [0.13, -0.25, 2.8] },
+    { from = [0.08, 0.25, 0.0], to = [0.13, 0.3, 2.8] },
+    { from = [0.09, -0.25, 0.25], to = [0.12, 0.25, 0.28] },
+    { from = [0.09, -0.25, 0.55], to = [0.12, 0.25, 0.58] },
+    { from = [0.09, -0.25, 0.85], to = [0.12, 0.25, 0.88] },
+    { from = [0.09, -0.25, 1.15], to = [0.12, 0.25, 1.18] },
+    { from = [0.09, -0.25, 1.45], to = [0.12, 0.25, 1.48] },
+    { from = [0.09, -0.25, 1.75], to = [0.12, 0.25, 1.78] },
+    { from = [0.09, -0.25, 2.05], to = [0.12, 0.25, 2.08] },
+    { from = [0.09, -0.25, 2.35], to = [0.12, 0.25, 2.38] },
+    { from = [0.09, -0.25, 2.65], to = [0.12, 0.25, 2.68] },
+]

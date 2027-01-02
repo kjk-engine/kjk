@@ -1,0 +1,211 @@
+# The gates and the carrier.
+schema = 1
+
+# A gate is a station. Its ring is made of eight boxes, and ships fly through the middle.
+[[records]]
+record = "gatelanes:vehicle/gate"
+[records.fields]
+name = "Gate"
+mass_kg = 6000000
+hull = [
+    { at = [0.0, 120.0, 0.0], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 0.0] },
+    { at = [0.0, 84.9, 84.9], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 45.0] },
+    { at = [0.0, 0.0, 120.0], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 90.0] },
+    { at = [0.0, -84.9, 84.9], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 135.0] },
+    { at = [0.0, -120.0, 0.0], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 180.0] },
+    { at = [0.0, -84.9, -84.9], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 225.0] },
+    { at = [0.0, 0.0, -120.0], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 270.0] },
+    { at = [0.0, 84.9, -84.9], half = [12.0, 9.0, 50.0], turn_deg = [0.0, 0.0, 315.0] },
+]
+hull_points = 200000
+armour = "capital"
+signature = 4.0
+spared = true
+
+# A carrier: a slow, large ship with turrets on both sides and on the top. Members of the crew
+# without a body fire the turrets and repair the parts. A player or a companion can take each seat.
+[[records]]
+record = "gatelanes:vehicle/carrier"
+[records.fields]
+name = "Carrier"
+mass_kg = 2400000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [75.0, 14.0, 10.0] },
+    { at = [-10.0, 21.0, -4.0], half = [45.0, 7.0, 6.0] }, # the hangars
+    { at = [-10.0, -21.0, -4.0], half = [45.0, 7.0, 6.0] },
+    { at = [-45.0, 0.0, 15.0], half = [12.0, 7.0, 5.0] }, # the bridge
+    # The arm with the airlock at its end. It reaches past the hangars, so that every ship fits.
+    { at = [60.0, 21.25, 0.25], half = [3.0, 7.25, 2.0] },
+]
+tuning = { vacuum = "kjk.vehicles:handling/frigate_space" }
+hull_points = 26000
+armour = "capital"
+shield_sides = "quadrants"
+disabled_by = "parts"
+sensors_m = 14000.0
+signature = 2.5
+on_disconnect = "ai"
+autopilot = "kjk.vehicles:pilot/captain"
+
+[records.fields.seats.captain]
+order = 0
+kind = "pilot"
+at = [-38.0, 0.0, 16.0]
+channels = ["flight"]
+camera = "chase"
+exits = [[-40.0, 1.2, 15.0], [-40.0, -1.2, 15.0]]
+
+[records.fields.seats.gunner_left]
+name = "Left turrets"
+order = 1
+kind = "gunner"
+at = [0.0, 12.0, 0.0]
+facing_deg = 90.0
+channels = ["turret", "weapon.1"]
+crew_skill = 10
+camera = "turret"
+exits = [[-2.0, 12.0, -1.0]]
+
+[records.fields.seats.gunner_right]
+name = "Right turrets"
+order = 2
+kind = "gunner"
+at = [0.0, -12.0, 0.0]
+facing_deg = -90.0
+channels = ["turret", "weapon.2"]
+crew_skill = 10
+camera = "turret"
+exits = [[-2.0, -12.0, -1.0]]
+
+[records.fields.seats.gunner_top]
+name = "Top turrets"
+order = 3
+kind = "gunner"
+at = [10.0, 0.0, 8.0]
+facing_deg = 0.0
+channels = ["turret", "weapon.3"]
+crew_skill = 10
+camera = "turret"
+exits = [[8.0, 0.0, 7.0]]
+
+[records.fields.seats.engineer]
+order = 4
+kind = "engineer"
+at = [-60.0, 0.0, 0.0]
+facing_deg = 180.0
+channels = ["power", "repair"]
+crew_skill = 10
+camera = "chase"
+exits = [[-58.0, 0.0, -1.0]]
+
+[records.fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [60.0, 28.5, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[records.fields.hardpoints.left_front]
+name = "Front left turret"
+order = 1
+kinds = ["weapon"]
+size = 4
+at = [40.0, 14.8, 4.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-35.0, 70.0], turn_deg_s = 45.0 }
+group = 1
+
+[records.fields.hardpoints.left_rear]
+name = "Rear left turret"
+order = 2
+kinds = ["weapon"]
+size = 4
+at = [-65.0, 14.8, 4.0]
+turn_deg = [90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-35.0, 70.0], turn_deg_s = 45.0 }
+group = 1
+
+[records.fields.hardpoints.right_front]
+name = "Front right turret"
+order = 3
+kinds = ["weapon"]
+size = 4
+at = [40.0, -14.8, 4.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-35.0, 70.0], turn_deg_s = 45.0 }
+group = 2
+
+[records.fields.hardpoints.right_rear]
+name = "Rear right turret"
+order = 4
+kinds = ["weapon"]
+size = 4
+at = [-65.0, -14.8, 4.0]
+turn_deg = [-90.0, 0.0, 0.0]
+half = [2.0, 2.0, 1.6]
+arc = { yaw_deg = [-75.0, 75.0], pitch_deg = [-35.0, 70.0], turn_deg_s = 45.0 }
+group = 2
+
+[records.fields.hardpoints.turret_top]
+name = "Top turret"
+order = 5
+kinds = ["weapon"]
+size = 2
+at = [25.0, 0.0, 10.8]
+half = [1.2, 1.2, 0.8]
+arc = { yaw_deg = [-180.0, 180.0], pitch_deg = [-5.0, 85.0], turn_deg_s = 100.0 }
+group = 3
+
+[records.fields.hardpoints.reactor]
+order = 6
+kinds = ["reactor"]
+size = 5
+at = [-25.0, 0.0, 0.0]
+half = [5.0, 5.0, 4.0]
+required = true
+
+[records.fields.hardpoints.shield]
+order = 7
+kinds = ["shield"]
+size = 4
+at = [10.0, 0.0, -2.0]
+half = [4.0, 4.0, 3.0]
+
+[records.fields.hardpoints.engine_left]
+order = 8
+kinds = ["engine"]
+size = 5
+at = [-77.0, 7.0, 0.0]
+half = [4.0, 4.0, 4.0]
+required = true
+
+[records.fields.hardpoints.engine_right]
+order = 9
+kinds = ["engine"]
+size = 5
+at = [-77.0, -7.0, 0.0]
+half = [4.0, 4.0, 4.0]
+required = true
+
+[records.fields.hardpoints.hyperdrive]
+order = 10
+kinds = ["hyperdrive"]
+size = 5
+at = [-55.0, 0.0, -5.0]
+half = [4.0, 3.0, 3.0]
+
+[records.fields.loadout]
+left_front = "kjk.vehicles:part/heavy_laser_turret"
+left_rear = "kjk.vehicles:part/heavy_laser_turret"
+right_front = "kjk.vehicles:part/heavy_laser_turret"
+right_rear = "kjk.vehicles:part/heavy_laser_turret"
+turret_top = "kjk.vehicles:part/twin_laser_turret"
+reactor = "kjk.vehicles:part/large_reactor"
+shield = "kjk.vehicles:part/heavy_shield"
+engine_left = "kjk.vehicles:part/heavy_engine"
+engine_right = "kjk.vehicles:part/heavy_engine"
+hyperdrive = "kjk.vehicles:part/large_hyperdrive"

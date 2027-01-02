@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bevy::prelude::Resource;
+pub use record::apply_rule_files;
 use rules::RuleBook;
 use vfs::DirIndex;
 use vfs::profile::{JediAcademy, LayerKind, Profile};
@@ -432,40 +433,11 @@ impl LoadedProfile {
         let mod_settings =
             session::mod_hooks::resolve_settings_with_indices(&solved_mods, &sim_mod_indices);
 
-        // Interleave plain folders (without mod.toml) back into solved mod order
-        // at their original profile_index so `rules/*.toml` precedence honors the
-        // player's profile layer order. A mod's folder keeps its ID, under
-        // which its rule files may define numbers of their own (`mods.<id>.*`).
-        let mut ordered_rule_folders: Vec<(PathBuf, Option<&str>)> =
-            Vec::with_capacity(plain_folders.len() + solved_mods.len());
-        let mut plain_iter = plain_folders.into_iter().peekable();
-        for m in &solved_mods {
-            let mod_idx = m.profile_index.unwrap_or(usize::MAX);
-            while let Some(&(plain_idx, _)) = plain_iter.peek() {
-                if plain_idx < mod_idx {
-                    ordered_rule_folders.push((plain_iter.next().expect("peeked").1, None));
-                } else {
-                    break;
-                }
-            }
-            ordered_rule_folders.push((m.root.clone(), Some(m.manifest.id.as_str())));
-        }
-        ordered_rule_folders.extend(plain_iter.map(|(_, path)| (path, None)));
-
-        let mut book = RuleBook::defaults();
-        let mut applied_rule_files = Vec::new();
-        let mut applied_rule_count = 0usize;
-
-        for (folder, owner) in ordered_rule_folders {
-            if !folder.is_file() && !folder.join("rules").is_dir() {
-                continue;
-            }
-            let source = sources.get(&folder)?;
-            let (files, changed) = apply_rule_files(&source, &folder, owner, &mut book)?;
-            applied_rule_files.extend(files.iter().map(|rel| folder.join(rel)));
-            applied_rule_count += changed;
-        }
-
+        let record::ModRules {
+            mut book,
+            files: mut applied_rule_files,
+            changed: mut applied_rule_count,
+        } = record::rules_of(&solved_mods, plain_folders, &sources)?;
         let mod_rule_count = applied_rule_count;
 
         if let Some(rel) = &profile.rules_override {
@@ -509,33 +481,6 @@ impl LoadedProfile {
             saved_layers,
         })
     }
-}
-
-/// Applies the rule files of the mod or of the plain folder at `root`, which
-/// `source` reads, to `book`. A mod folder and a packed mod both have the
-/// `.toml` files at the top of `rules/`, in path order. Files in folders below
-/// `rules/` are not rule files (`docs/modding-sdk/tier1-spec.md`, section 3).
-/// `owner` is the mod's ID. Returns the paths of the files inside the mod and
-/// how many rules they set. The error names every file that kjk cannot use.
-pub fn apply_rule_files(
-    source: &record::ModSource,
-    root: &Path,
-    owner: Option<&str>,
-    book: &mut RuleBook,
-) -> Result<(Vec<String>, usize), String> {
-    let mut changed = 0;
-    let files = source.parsed("rules", ".toml", false, |rel, text| {
-        let applied = match owner {
-            Some(id) => book.apply_mod_toml(text, id),
-            None => book.apply_toml(text),
-        };
-        changed += applied.map_err(|err| match source {
-            record::ModSource::Dir(_) => format!("{}: {err}", root.join(rel).display()),
-            record::ModSource::Archive(_) => format!("{}::{rel}: {err}", root.display()),
-        })?;
-        Ok(rel.to_string())
-    })?;
-    Ok((files, changed))
 }
 
 /// `profile` for a session on a computer where Jedi Academy's state is

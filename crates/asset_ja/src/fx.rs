@@ -1185,6 +1185,20 @@ impl Spawned {
         }
     }
 
+    /// Moves it to another frame of coordinates. `place` moves a point there, and `turn` turns a
+    /// direction.
+    pub fn move_along(&mut self, place: &dyn Fn(Vec3) -> Vec3, turn: &dyn Fn(Vec3) -> Vec3) {
+        self.origin = place(self.origin);
+        self.origin2 = place(self.origin2);
+        self.velocity = turn(self.velocity);
+        self.acceleration = turn(self.acceleration);
+        self.normal = turn(self.normal);
+        for leg in self.path.iter_mut().flat_map(|path| &mut path.legs) {
+            leg.origin = place(leg.origin);
+            leg.velocity = turn(leg.velocity);
+        }
+    }
+
     /// Traces a physics particle's way on to the client frame at `now_ms`,
     /// frames `frame_ms` apart: each frame's move one line through the
     /// level (`trace`: where a line from the first point to the second

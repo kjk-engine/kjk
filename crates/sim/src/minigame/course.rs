@@ -630,7 +630,13 @@ impl Course {
 
     /// `n`'s hook, if it has a script there (run 0's: `step` numbers a
     /// run's own).
-    fn raise(rules: &Rules, raised: &mut Vec<Raised>, hook: Hook, n: usize, fact: i32) -> bool {
+    pub(super) fn raise(
+        rules: &Rules,
+        raised: &mut Vec<Raised>,
+        hook: Hook,
+        n: usize,
+        fact: i32,
+    ) -> bool {
         let has = Course::has(rules, n, hook);
         if has {
             raised.push(Raised {

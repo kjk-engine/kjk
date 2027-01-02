@@ -394,7 +394,7 @@ impl Restore<'_> {
     /// party's AI.
     fn globals(&mut self) {
         let (story, state) = (self.story, &mut self.state);
-        state.numbers = story.globals.numbers.clone();
+        state.numbers = story.globals.numbers.clone().into();
         // TSL declares `G_PC_LEVEL` and `G_PC_Align_Val` for enemy scaling,
         // companion influence and `k_align_movie`; K1 declares neither.
         // `SimWorld::create` seeds both on a new game, so backfill any
@@ -422,9 +422,9 @@ impl Restore<'_> {
                 }
             }
         }
-        state.booleans = story.globals.booleans.clone();
-        state.strings = story.globals.strings.clone();
-        state.places = story.globals.places.clone();
+        state.booleans = story.globals.booleans.clone().into();
+        state.strings = story.globals.strings.clone().into();
+        state.places = story.globals.places.clone().into();
         state.gold = story.gold;
         state.components = story.components;
         state.chemicals = story.chemicals;
@@ -1269,6 +1269,7 @@ impl Restore<'_> {
                 mod_components: Vec::new(),
                 authority_components: Vec::new(),
                 awaited: left.awaited,
+                crafts: Vec::new(),
             });
             self.state.spawned.insert(module.clone());
         }

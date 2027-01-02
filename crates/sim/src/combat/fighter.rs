@@ -26,7 +26,11 @@ pub use sim_world::combat::damage::{Outcome, Visual};
 pub use sim_world::combat::fighter::{
     Covert, EVENTS, Event, Fallen, Fighter, Fists, HELD, Life, Look, Revive, Sheath, Unarmed,
 };
+pub use sim_world::combat::hold::{ActorLock, Faint};
 pub use sim_world::location::Location;
+
+/// The bit of the byte for `life` that says that a hold follows at the end of the fighter.
+const HAS_LOCK: u8 = 0x80;
 
 fn encode_event(event: &Event, out: &mut Writer) {
     out.u16(event.sequence);
@@ -126,6 +130,7 @@ impl FighterSimExt for Fighter {
             since_ms: now,
             revive: None,
         });
+        (self.faint, self.lock) = (None, None);
         self.saber.on = false;
         self.target = None;
         self.shield_breaker = false;
@@ -138,18 +143,20 @@ impl FighterSimExt for Fighter {
     fn rise(&mut self, hp: i32, now: u64) {
         self.life = Life::Alive;
         self.hp = self.hp.max(hp);
-        self.fallen = None;
+        (self.fallen, self.faint) = (None, None);
         super::effects::strip(self, now);
     }
 
     fn encode(&self, out: &mut Writer) {
         out.u32(self.hp as u32);
         out.u32(self.fp as u32);
-        out.u8(match self.life {
+        let life = match self.life {
             Life::Alive => 0,
             Life::Dead => 1,
             Life::Downed => 2,
-        });
+            Life::Unconscious => 3,
+        };
+        out.u8(life | if self.lock.is_some() { HAS_LOCK } else { 0 });
         out.u32(self.weapon_wait_ms as u32);
         out.u8(self.hand);
         out.u64(self.combat_until);
@@ -211,16 +218,27 @@ impl FighterSimExt for Fighter {
         Gesture::encode_on(self.gesture.as_ref(), out);
         write_fixed(out, self.finisher.as_ref(), &SimId(0), encode_id);
         out.u8(self.spawn_player_level);
+        if let Some(faint) = &self.faint {
+            faint.encode(out);
+        }
+        if let Some(lock) = &self.lock {
+            lock.encode(out);
+        }
     }
 
     fn decode(input: &mut Reader) -> Result<Fighter, DecodeError> {
         let hp = input.u32()? as i32;
         let fp = input.u32()? as i32;
         let at = input.at();
-        let life = match input.u8()? {
+        let code = input.u8()?;
+        // Older snapshots have neither an unconscious character nor one that a mod holds.
+        let has_holds = input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS);
+        let has_lock = has_holds && code & HAS_LOCK != 0;
+        let life = match code & if has_holds { !HAS_LOCK } else { u8::MAX } {
             0 => Life::Alive,
             1 => Life::Dead,
             2 => Life::Downed,
+            3 if has_holds => Life::Unconscious,
             _ => return Err(input.invalid("life", at)),
         };
         let weapon_wait_ms = input.u32()? as i32;
@@ -362,6 +380,18 @@ impl FighterSimExt for Fighter {
         } else {
             0
         };
+        let at = input.at();
+        let faint = match life {
+            Life::Unconscious => Some(Faint::decode(input)?),
+            Life::Alive | Life::Dead | Life::Downed => None,
+        };
+        let lock = match has_lock {
+            true => Some(ActorLock::decode(input)?),
+            false => None,
+        };
+        if lock.is_some() && life == Life::Dead {
+            return Err(input.invalid("a hold of a dead character", at));
+        }
         Ok(Fighter {
             hp,
             fp,
@@ -399,6 +429,8 @@ impl FighterSimExt for Fighter {
             acting,
             gesture,
             fallen,
+            faint,
+            lock,
             covert,
             sheath,
             fake_until,
@@ -436,6 +468,7 @@ pub(crate) fn encode_command(command: &Command, out: &mut Writer) {
     }
     out.u16(command.holds);
     out.varint(command.extra);
+    out.varint(u64::from(command.vehicle_axes.0));
 }
 
 pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError> {
@@ -462,6 +495,10 @@ pub(crate) fn decode_command(input: &mut Reader) -> Result<Command, DecodeError>
         extra: match input.since(crate::since::snapshot::FEAT_MODDING_PHASE_2B) {
             true => input.varint()?,
             false => 0,
+        },
+        vehicle_axes: match input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+            true => crate::input::vehicle_axes(input)?,
+            false => Default::default(),
         },
     })
 }

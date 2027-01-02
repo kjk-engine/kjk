@@ -4,7 +4,7 @@
 
 Every number the game's own rules use, and what it does. The game reads these very values: change one in `data/rules/`, build, and the game plays by it. The numbers a game's data holds (a weapon's dice, a power's cost, a feat's row) are the game install's own; `kjk rules` lists them as the game reads them, beside these.
 
-Edition `c97b72517c39542e`.
+Edition `e9e925d4886e3f9f`.
 
 ## Contents
 
@@ -240,6 +240,7 @@ Edition `c97b72517c39542e`.
 - [Falling and Reviving](#downed)
   - [Getting Up](#downed-rising)
   - [Reviving](#downed-revive)
+  - [Waking at a Safe Place](#downed-waking)
 - [Experience and Levels](#progression)
   - [Experience](#progression-experience)
   - [Experience for Mines and Locks](#progression-skill-xp)
@@ -253,6 +254,7 @@ Edition `c97b72517c39542e`.
 - [The World](#world)
   - [Heartbeat](#world-timings)
   - [Factions](#world-factions)
+  - [Moves and Noises of Mods](#world-interactions)
   - [Ranges](#world-ranges)
   - [Triggers](#world-triggers)
   - [Area Map](#world-map)
@@ -318,6 +320,39 @@ Edition `c97b72517c39542e`.
   - [Shock Bolt](#remote-bolt)
   - [Sonic Blast](#remote-sonic)
   - [Stim Dart](#remote-dart)
+- [Vehicles and Ships](#vehicles)
+  - [Seats](#vehicles-seats)
+  - [Touching Down](#vehicles-landing)
+  - [Docking](#vehicles-dock)
+  - [Tow Lines](#vehicles-tow)
+  - [Escape Pods](#vehicles-pods)
+  - [Guns and Damage](#vehicles-guns)
+  - [Sensors](#vehicles-sensors)
+  - [Guided Missiles](#vehicles-missiles)
+  - [Power](#vehicles-power)
+  - [Heat](#vehicles-heat)
+  - [Effects of Parts](#vehicles-effects)
+  - [Pilots Who Give Up](#vehicles-choices)
+  - [Large Battles](#vehicles-detail)
+  - [Crews](#vehicles-crew)
+  - [Repairs](#vehicles-repair)
+  - [Workshops](#vehicles-workshop)
+  - [Vehicles from the Console](#vehicles-console)
+  - [Speed Limits](#vehicles-limits)
+  - [Vehicles of Mods](#vehicles-orders)
+  - [AI Pilots](#vehicles-pilots)
+  - [Running People Over](#vehicles-run-over)
+  - [People on Foot and Vehicles](#vehicles-minds)
+  - [Mounts](#vehicles-mounts)
+- [Open Space](#space)
+  - [Cells in Open Space](#space-cells)
+  - [Rooms Inside of Ships](#space-insides)
+  - [Ships on Their Own](#space-traffic)
+  - [Fights Between Ships on Their Own](#space-fights)
+  - [Fights That No Player Sees](#space-skirmish)
+  - [Flights Between Places](#space-travel)
+  - [Campaign Clock](#space-campaign)
+  - [Ports That the Story Keeps Shut](#space-shut-ports)
 - [Advanced Combat Rules](#duel)
   - [Stamina](#duel-meters)
   - [Perfect Block Slow Motion](#duel-slow-motion)
@@ -4463,7 +4498,8 @@ A stroke of strength above 10 knocks a thrown lightsaber out of the air.
 
 In co-op, a player on another machine sees the world a little late. The
 game checks that player's shots and blades against other characters where
-the player saw them, up to 0.4 seconds in the past. When a
+the player saw them, up to 0.4 seconds in the past. The same
+holds for the guns of vehicles and ships. When a
 blade hits a player who could block it, the game waits up to
 0.1 seconds for that player's block.
 
@@ -9797,14 +9833,20 @@ A party member stays reserved for its player for 60 seconds after the game last 
 
 <sub>Source: ours. Code: `sim::world::drivers::assign`.</sub>
 
+<a id="party-seats-own-characters"></a>**Players with Their Own Characters** = **6 count** · `party.seats.own_characters`
+
+A project in which each guest plays a character of their own has room for 6 count players when it does not name another number.
+
+<sub>Source: ours. Code: `game::lobby_host::seats_of`.</sub>
+
 ### <a id="party-exits"></a>Leaving an Area
 
 When a player walks into an exit, the party is asked to leave the area. A
 player counts as ready after walking into the exit, using it, standing at it
 or choosing Ready. A player with no character always counts as ready. The
 party leaves when every player is ready. The host can also force the party
-to leave 5 seconds after the request. The party cannot
-leave during combat.
+to leave 5 seconds after the request. Nobody can do that on
+a server without a host. The party cannot leave during combat.
 
 <a id="party-exits-force-after-ms"></a>**Force Exit** = **5 seconds** (`5000 ms`) · `party.exits.force_after_ms`
 
@@ -10802,6 +10844,27 @@ A revive always takes at least 1 second.
 
 <sub>Source: ours. Code: `sim::world::falls::revive_ms`.</sub>
 
+### <a id="downed-waking"></a>Waking at a Safe Place
+
+A project can decide that its players do not load a save after a defeat.
+Then the characters of a defeated group lie where they fell for
+5 seconds. After that they wake at the place where the area
+begins, with 50% of their vitality. A
+character aboard a ship or a vehicle wakes where it lies. KOTOR and
+KOTOR II do not use this rule.
+
+<a id="downed-waking-wait-ms"></a>**Time until Waking** = **5 seconds** (`5000 ms`) · `downed.waking.wait_ms`
+
+The characters of a defeated group wake at their safe place after 5 seconds.
+
+<sub>Source: ours. Code: `sim::world::falls::defeat`.</sub>
+
+<a id="downed-waking-vitality-percent"></a>**Vitality on Waking** = **50%** · `downed.waking.vitality_percent`
+
+A character wakes at its safe place with 50% of its vitality.
+
+<sub>Source: ours. Code: `sim::world::falls::defeat`.</sub>
+
 ## <a id="progression"></a>Experience and Levels
 
 The whole party gains experience together. A character with enough
@@ -11303,6 +11366,40 @@ A faction that is missing from the faction table has a standing of 100 toward it
 A faction that is missing from the faction table has a standing of 50 toward every other faction. This standing is neutral.
 
 <sub>Source: ours. Code: `sim::module::Repute::row`.</sub>
+
+<a id="world-factions-mod-enemies-at-most"></a>**Enemies among Factions of Mods** = **-500** · `world.factions.mod_enemies_at_most`
+
+What two factions of mods think of each other is a number from -1,000 to 1,000. At -500 and below, their members are enemies.
+
+<sub>Source: ours. Code: `sim::script::factions::Resolver`.</sub>
+
+<a id="world-factions-mod-friends-at-least"></a>**Friends among Factions of Mods** = **500** · `world.factions.mod_friends_at_least`
+
+At 500 and above, the members of two factions of mods are friends. The members of one faction are friends too.
+
+<sub>Source: ours. Code: `sim::script::factions::Resolver`.</sub>
+
+<a id="world-factions-answer-ms"></a>**Answer to a Duel or a War** = **60 seconds** (`60000 ms`) · `world.factions.answer_ms`
+
+A project can let the players of both sides accept a duel or a war before it starts. They have 60 seconds to answer. After that time it does not start.
+
+<sub>Source: ours. Code: `sim::world::mod_factions`.</sub>
+
+### <a id="world-interactions"></a>Moves and Noises of Mods
+
+A mod can start a move of two characters, such as a stealth takedown, and it can make a noise that enemies look for.
+
+<a id="world-interactions-hushed"></a>**Silent Blows** = **2 s** · `world.interactions.hushed`
+
+A mod can deal a silent blow. For 2 s after it, nobody hears the shouts of the character that it hit.
+
+<sub>Source: ours. Code: `sim::world::harm`.</sub>
+
+<a id="world-interactions-look-range"></a>**Looking for a Noise** = **1.5 m** · `world.interactions.look_range`
+
+An enemy that hears a noise of a mod walks to the place of the noise. It stops 1.5 m away from it.
+
+<sub>Source: ours. Code: `sim::world::mod_interact`.</sub>
 
 ### <a id="world-ranges"></a>Ranges
 
@@ -13641,6 +13738,1567 @@ A dart heals 10% of the party member's maximum hit points.
 A party member revived by a dart gets up with 25% of its maximum hit points.
 
 <sub>Source: Ours. Code: `sim::world::remote::kit::kit`.</sub>
+
+## <a id="vehicles"></a>Vehicles and Ships
+
+A vehicle has seats, and a character enters a free seat that is close enough.
+The character in the pilot's seat steers the vehicle. How fast a vehicle is and
+how it turns stand in its own record, which a mod can change. This chapter
+covers what holds for every vehicle.
+
+### <a id="vehicles-seats"></a>Seats
+
+A character can enter a vehicle within 3 m of its hull, of
+the seat or of one of the seat's exits. A character that is inside of a ship has
+to be within 3 m of the seat or of one of its exits. A
+character that leaves a seat steps to the first exit of the seat that is not
+blocked. In space an exit without ground under it is blocked too. If every exit is
+blocked, the character stays in the seat. A character that is knocked out or dies
+in a seat falls out of it.
+
+The record of a seat can give the time that a character needs to get in and to get out.
+The seat controls nothing in that time. A character that leaves a vehicle faster than
+3 m/s jumps off at once.
+
+<a id="vehicles-seats-reach-m"></a>**Seat Reach** = **3 m** · `vehicles.seats.reach_m`
+
+A character can enter a vehicle within 3 m of its hull, of the seat or of one of the seat's exits.
+
+<sub>Source: ours. Code: `sim::world::craft_seats::vehicle_seats`.</sub>
+
+<a id="vehicles-seats-jump-off-m-s"></a>**Jump-Off Speed** = **3 m/s** · `vehicles.seats.jump_off_m_s`
+
+A character that leaves a vehicle faster than 3 m/s jumps off at once. From a slower one the character gets out in the time that the seat gives.
+
+<sub>Source: ours. Code: `sim::world::craft_seats::gets_up`.</sub>
+
+### <a id="vehicles-landing"></a>Touching Down
+
+A ship has touched down when its belly is on the ground, the ground is no steeper than
+18°, and the ship does not come down faster than
+4 m/s. It can also touch down on another craft, such as the deck
+of a carrier. The other craft then takes it along until its pilot flies off. A ship in
+space needs landing gear for this. While the gear is out, the ship stays level and
+floats over the ground or the deck below it. It comes down with no more than
+2 m/s while its pilot holds the key that sinks.
+
+<a id="vehicles-landing-slope-deg"></a>**Steepest Landing Place** = **18°** · `vehicles.landing.slope_deg`
+
+A ship cannot touch down on ground that is steeper than 18°.
+
+<sub>Source: ours. Code: `vehicle_handling::ground::Under::contact`.</sub>
+
+<a id="vehicles-landing-sink-m-s"></a>**Fastest Descent** = **4 m/s** · `vehicles.landing.sink_m_s`
+
+A ship cannot touch down while it sinks faster than 4 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::ground::Under::contact`.</sub>
+
+<a id="vehicles-landing-off-m-s"></a>**Speed Away from a Deck** = **2 m/s** · `vehicles.landing.off_m_s`
+
+A ship that flies off from the deck of another craft leaves it with 2 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_decks::run`.</sub>
+
+<a id="vehicles-landing-stands-m"></a>**Height of a Standing Ship** = **0.2 m** · `vehicles.landing.stands_m`
+
+A ship stands on the ground when its belly is less than 0.2 m above it. On uneven ground it also stands when only a part of its hull is that close to the ground. A ship that lands or that somebody calls is put 0.15 m above the ground.
+
+<sub>Source: ours. Code: `vehicle_handling::ground::Under::carries`.</sub>
+
+<a id="vehicles-landing-down-m-s"></a>**Speed of a Landing** = **2 m/s** · `vehicles.landing.down_m_s`
+
+A ship with its landing gear out comes down with up to 2 m/s while its pilot holds the key that sinks.
+
+<sub>Source: ours. Code: `vehicle_handling::space`.</sub>
+
+<a id="vehicles-landing-rise-share-s"></a>**Return to the Floating Height** = **1.5** · `vehicles.landing.rise_share_s`
+
+A ship that floats over the ground moves back to its height with 1.5 times the missing height in each second.
+
+<sub>Source: ours. Code: `vehicle_handling::space`.</sub>
+
+<a id="vehicles-landing-level-share-s"></a>**Levelling over the Ground** = **2** · `vehicles.landing.level_share_s`
+
+A ship that floats over the ground turns level with it. It makes up 2 times the missing angle in each second.
+
+<sub>Source: ours. Code: `vehicle_handling::space`.</sub>
+
+### <a id="vehicles-dock"></a>Docking
+
+A ship docks when its pilot asks for it and a free dock port of the ship is
+close to a free dock port of another craft. The two ports have to be within
+3 m of each other, they have to face each other to within
+20 deg, and the ship has to be slower than
+4 m/s relative to the other craft. The other craft then
+draws the ship to its port. The ship leaves the port when its pilot asks again.
+A port that is larger than the port of the other craft does not fit. The crew of an
+enemy ship keeps its ports shut until the ship is out of action.
+
+A tractor beam docks another ship by force. It takes hold of the ship that the
+missiles of the pilot are being locked on, or else of the nearest enemy or ship out
+of action. The ship has to be in front of a dock port that it fits, and it must not
+be faster than 60 m/s relative to the ship with the beam.
+The beam has to stay on until the ship is at the port. The pilot of the ship with
+the beam lets it go with the key that docks. A boarding pod docks by force too. It
+docks where the other ship has a place for boarders to break in.
+
+When two ships are joined by force, everybody aboard one of them is an enemy of
+everybody aboard the other one until the ships part.
+
+A ship with an AI pilot that is docked at a carrier waits there until an enemy is within
+the range of the carrier's sensors. The carrier then lets its ships go one after the other.
+There are 3 seconds between two of them.
+
+A ship with an inside can have a ramp. People walk over it between the inside and
+the ground. The ramp is down while the ship stands on the ground and is not faster
+than 0.5 m/s. It goes up when the ship gets ready to take off.
+
+<a id="vehicles-dock-reach-m"></a>**Docking Reach** = **3 m** · `vehicles.dock.reach_m`
+
+A dock port catches the port of a ship within 3 m.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-angle-deg"></a>**Docking Angle** = **20 deg** · `vehicles.dock.angle_deg`
+
+Two dock ports have to face each other to within 20 deg, and the ships can lean by as much to the side.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-speed-m-s"></a>**Docking Speed** = **4 m/s** · `vehicles.dock.speed_m_s`
+
+A ship that comes to a dock port faster than 4 m/s is not caught.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-draw-m-s"></a>**Drawing Speed** = **1 m/s** · `vehicles.dock.draw_m_s`
+
+A dock port draws a ship in with 1 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-turn-deg-s"></a>**Drawing Turn Rate** = **10 deg/s** · `vehicles.dock.turn_deg_s`
+
+A dock port turns a ship into its place with 10 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-push-m-s"></a>**Undocking Speed** = **1.5 m/s** · `vehicles.dock.push_m_s`
+
+A ship that leaves a dock port is pushed away with 1.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-beam-speed-m-s"></a>**Tractor Beam Speed** = **60 m/s** · `vehicles.dock.beam_speed_m_s`
+
+A tractor beam takes hold only of a ship that is not faster than 60 m/s relative to the ship with the beam.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-beam-turn-deg-s"></a>**Tractor Beam Turn Rate** = **30 deg/s** · `vehicles.dock.beam_turn_deg_s`
+
+A tractor beam turns a ship towards the port with 30 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-launch-every-ms"></a>**Time between Launches of a Carrier** = **3 seconds** (`3000 ms`) · `vehicles.dock.launch_every_ms`
+
+A carrier lets one docked ship with an AI pilot go every 3 seconds while an enemy is within the range of its sensors.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::docks`.</sub>
+
+<a id="vehicles-dock-ramp-m-s"></a>**Ramp Speed** = **0.5 m/s** · `vehicles.dock.ramp_m_s`
+
+A ship lets down its ramp when it stands on the ground and is not faster than 0.5 m/s.
+
+<sub>Source: ours. Code: `sim::world::craft_docks::ramps_down`.</sub>
+
+### <a id="vehicles-tow"></a>Tow Lines
+
+A ship with a tow line can take a ship that is out of action, a ship with nobody in it or an
+object in tow. The pilot presses the key for the special part. The line takes hold of the target
+that the missiles are being locked on, or else of the nearest one that it reaches. It does not
+take hold of anything that is faster than 40 m/s relative to the ship. The next press of the key
+lets it go.
+
+The line keeps the same room between the two. It pulls when they are farther apart and pushes
+when they are closer. How far it reaches, how much room it leaves and how strong it is are in the
+record of the part. A heavy wreck makes the ship slow. The line tears when the two are more than
+1.25 times as far apart as it reaches. It also lets go when one of the two docks, lands or
+sets out on a way, and when somebody flies the other ship again.
+
+<a id="vehicles-tow-speed-m-s"></a>**Relative Speed for a Tow Line** = **40 m/s** · `vehicles.tow.speed_m_s`
+
+A tow line takes hold only of something that is not faster than 40 m/s relative to the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::nearest`.</sub>
+
+<a id="vehicles-tow-follow-share-s"></a>**Correction of the Distance on a Tow Line** = **0.8** · `vehicles.tow.follow_share_s`
+
+A tow line makes up 0.8 times the difference to its length in each second, but it never pulls faster than its record says.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::pulled`.</sub>
+
+<a id="vehicles-tow-calm-share-s"></a>**Calming on a Tow Line** = **0.6** · `vehicles.tow.calm_share_s`
+
+What a ship tows loses 0.6 times its sideways speed and its spin in each second, as seen from the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::pulled`.</sub>
+
+<a id="vehicles-tow-turn-deg-s"></a>**Turning on a Tow Line** = **15 deg/s** · `vehicles.tow.turn_deg_s`
+
+What a ship tows turns its nose to the ship with 15 deg/s.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::faces`.</sub>
+
+<a id="vehicles-tow-tears-share"></a>**Distance at Which a Tow Line Tears** = **1.25** · `vehicles.tow.tears_share`
+
+A tow line tears when the two are more than 1.25 times as far apart as it reaches.
+
+<sub>Source: ours. Code: `sim::world::craft_tows::over`.</sub>
+
+### <a id="vehicles-pods"></a>Escape Pods
+
+A character leaves a ship in space with one of its escape pods. Somebody in a seat
+needs only the key. Somebody inside of the ship has to stand within
+3 m of a pod. The pod flies away from the hull and has room for
+one character. It can dock at a station or at another ship, where the character gets
+out. Only a station with a workshop gives the ship a new pod.
+
+Some ships break up a while after they were put out of action in space. Everybody in
+their seats leaves in a pod before that.
+
+Somebody without a pod drifts in space. That happens to everybody who is still in a seat when
+the ship breaks up. A player in a seat of a ship that is out of action can also leave it like this
+with the same key. The character moves away from the ship with 1.5 m/s. The pilot
+of another ship can take the character on board when the ship is close and has a free seat.
+Nobody who drifts in space is hurt or attacked.
+
+The crew of a ship leaves it when the ship is out of action and no player is aboard. One
+of them leaves every 1.5 seconds for as long as the ship has pods. Their pods
+fly 2000 meters away and wait there. A pod with somebody of the crew who has no body in
+the game is gone after 60 seconds, because somebody picked it up.
+
+<a id="vehicles-pods-speed-m-s"></a>**Launch Speed** = **20 m/s** · `vehicles.pods.speed_m_s`
+
+An escape pod leaves its ship with 20 m/s on top of the speed of the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::launch`.</sub>
+
+<a id="vehicles-pods-adrift-m-s"></a>**Speed of a Person Adrift** = **1.5 m/s** · `vehicles.pods.adrift_m_s`
+
+Somebody who leaves a ship in space without a pod moves away from it with 1.5 m/s, on top of the speed of the ship.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::set_adrift`.</sub>
+
+<a id="vehicles-pods-crew-every-ms"></a>**Time between Pods of a Crew** = **1.5 seconds** (`1500 ms`) · `vehicles.pods.crew_every_ms`
+
+When a crew leaves a ship that is out of action, one pod leaves every 1.5 seconds.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::crews_leave`.</sub>
+
+<a id="vehicles-pods-away-m"></a>**Distance of a Waiting Pod** = **2000 m** · `vehicles.pods.away_m`
+
+A pod with an AI crew member flies 2000 meters away from the wreck and waits there.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::steer_away`.</sub>
+
+<a id="vehicles-pods-crew-adrift-ms"></a>**Time until a Crew Is Picked Up** = **60 seconds** (`60000 ms`) · `vehicles.pods.crew_adrift_ms`
+
+A pod with a crew member who has no body in the game is gone 60 seconds after its launch.
+
+<sub>Source: ours. Code: `sim::world::craft_pods::break_up`.</sub>
+
+### <a id="vehicles-guns"></a>Guns and Damage
+
+A gun fires along the direction in which it is fitted, for as long as the player
+holds the button. A shot flies with its own speed and with that of the vehicle
+that fired it. When the vehicle that it hits has a shield on that side, the
+shield takes the damage first. What the shield does not take goes to the hull,
+and to a part when the shot hits the place of one. How much a shot does depends
+on the kind of damage and on how strong the armour is. A hull without points puts
+the vehicle out of action. Some large ships work until their most important parts
+are destroyed. Nobody can steer a vehicle that is out of action, and its guns do
+not fire.
+
+<a id="vehicles-guns-part-depth-m"></a>**Depth of a Hit** = **1 m** · `vehicles.guns.part_depth_m`
+
+A shot damages a part that is up to 1 m behind the place where the shot hits the hull.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-sight-deg"></a>**Width of the Sight of a Gun** = **12°** · `vehicles.guns.sight_deg`
+
+A player in a seat with guns and without a missile launcher gets a ship as the target when it is at most 12° away from the direction of the first gun. The player can then aim at a part of it.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
+<a id="vehicles-guns-sight-m"></a>**Range of the Sight of a Gun** = **3000 m** · `vehicles.guns.sight_m`
+
+Such a target is at most 3000 m away.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
+<a id="vehicles-guns-sight-ms"></a>**Memory of the Sight of a Gun** = **3 seconds** (`3000 ms`) · `vehicles.guns.sight_ms`
+
+While the target is in front of the guns, a time runs up to 3 seconds. While it is not, the time runs down 2 times as fast. The seat keeps the target until the time is over.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
+<a id="vehicles-guns-worn-at"></a>**Worn Part** = **50%** (`500 ‰`) · `vehicles.guns.worn_at`
+
+A part works normally until it has fewer than 50% of its points left. A part without points does not work at all.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-worn-delay"></a>**Delay of a Worn Gun** = **2** · `vehicles.guns.worn_delay`
+
+A gun that is about to break needs 2 times as long between two shots. A gun that is less worn needs less time.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::vehicle_weapons`.</sub>
+
+<a id="vehicles-guns-worn-jump"></a>**Jump Time of a Worn Jump Drive** = **2** · `vehicles.guns.worn_jump`
+
+A ship whose jump drive is about to break needs 2 times as long for a jump to another star system. A ship with a less worn drive needs less time.
+
+<sub>Source: ours. Code: `vehicle_api::VehicleCatalog::jump_time`.</sub>
+
+### <a id="vehicles-sensors"></a>Sensors
+
+A ship with sensors finds other ships within the range in its record. A planet or
+a station between two ships hides them from each other. Closer to another ship the
+sensors identify it, and still closer they scan it. An AI pilot attacks only a
+ship that the sensors of the pilot's own ship have found. A ship knows of up to 64
+others. When there are more, it keeps the nearest ones.
+
+<a id="vehicles-sensors-identify-share"></a>**Range of Identification** = **0.6** · `vehicles.sensors.identify_share`
+
+Sensors identify a ship from 0.6 of their range on.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-scan-share"></a>**Range of a Scan** = **0.15** · `vehicles.sensors.scan_share`
+
+Sensors scan a ship from 0.15 of their range on.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-scan-ms"></a>**Length of a Scan** = **5 seconds** (`5000 ms`) · `vehicles.sensors.scan_ms`
+
+A ship has to stay within the range of a scan for 5 seconds until the scan is complete.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-keep-share"></a>**Edge of the Range** = **1.1** · `vehicles.sensors.keep_share`
+
+Sensors lose a ship that they have found only when it is more than 1.1 times their range away.
+
+<sub>Source: ours. Code: `vehicle_api::sensors::PlainSensors`.</sub>
+
+<a id="vehicles-sensors-forget-ms"></a>**Memory of the Sensors** = **3 seconds** (`3000 ms`) · `vehicles.sensors.forget_ms`
+
+A ship that the sensors do not see any more stays in their list for 3 seconds.
+
+<sub>Source: ours. Code: `sim::world::craft_sensors::look_around`.</sub>
+
+### <a id="vehicles-missiles"></a>Guided Missiles
+
+A missile launcher locks on a ship that the sensors have found and that is in front
+of the launcher. The lock is complete when the ship has stayed there for long
+enough. Each kind of missile has its own time, angle and distance for this. A
+missile that is fired after that follows the ship. A missile that is fired earlier
+flies straight on, and so does a missile that has lost its target. A missile turns
+only so fast, and a ship that gets behind it is lost. At most 128 missiles can fly
+in one place at the same time. A launcher waits while there are so many.
+
+<a id="vehicles-missiles-lock-loss"></a>**Loss of a Lock** = **2** · `vehicles.missiles.lock_loss`
+
+While the target is not in front of the launcher, the lock gets weaker 2 times as fast as it got stronger.
+
+<sub>Source: ours. Code: `sim::world::craft_missiles::lock`.</sub>
+
+### <a id="vehicles-power"></a>Power
+
+A reactor makes power for the other parts of its vehicle. The engines, the
+shields, the weapons and the systems share this power by 16 points. At first each of
+them has 4 points. The pilot or the engineer can give one of them
+7 points, and the other three then share the rest. A
+part that gets too little power does not work until it has enough again. A vehicle
+without a reactor always has enough power, and the points change nothing there.
+
+<a id="vehicles-power-favoured-pips"></a>**Points of What Goes First** = **7** · `vehicles.power.favoured_pips`
+
+The engines, shields, weapons or systems that the crew picks get 7 of the 16 points of power.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::favoured`.</sub>
+
+<a id="vehicles-power-engine-gain"></a>**Power of the Engines** = **0.25** · `vehicles.power.engine_gain`
+
+With 8 points of power a vehicle is faster by 0.25 of its usual speed than with 4. With no points it is slower by as much. How fast it speeds up and how fast it turns change in the same way.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-power-turn-lost"></a>**Turning Without Engines** = **0.5** · `vehicles.power.turn_lost`
+
+A vehicle whose engines are all broken turns more slowly by 0.5 of its usual turn rate. When one of two engines is broken it loses half of that. The same share of its thrust is gone as of its engines.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-power-lopsided-pull"></a>**Pull of a Broken Engine** = **0.25** · `vehicles.power.lopsided_pull`
+
+A ship whose engines work only on one side turns towards the other side by itself. At full thrust it turns with 0.25 of its turn rate. With less thrust it turns more slowly. The pilot can steer against it.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-power-shield-gain"></a>**Power of the Shields** = **1** · `vehicles.power.shield_gain`
+
+With 8 points of power the shields charge faster by 1 times their usual rate than with 4. With no points they charge more slowly by as much.
+
+<sub>Source: ours. Code: `vehicle_api::damage::VehicleCatalog::shield`.</sub>
+
+<a id="vehicles-power-weapon-gain"></a>**Power of the Weapons** = **0.5** · `vehicles.power.weapon_gain`
+
+With 8 points of power the guns fire more often by 0.5 of their usual rate than with 4. With no points they fire less often by as much.
+
+<sub>Source: ours. Code: `sim::world::craft_systems::slower_guns`.</sub>
+
+<a id="vehicles-power-sensor-gain"></a>**Power of the Sensors** = **0.25** · `vehicles.power.sensor_gain`
+
+With 8 points of power for the systems the sensors reach further by 0.25 of their usual range than with 4. With no points they reach less far by as much.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::senses`.</sub>
+
+### <a id="vehicles-heat"></a>Heat
+
+Some parts get hot while they work. A part that is as hot as it can get stops and
+has to cool down before it works again. In each second a part loses
+10% of the heat that it can take.
+
+<a id="vehicles-heat-cool-per-s"></a>**Cooling** = **10%** (`100 ‰`) · `vehicles.heat.cool_per_s`
+
+In a second a part gets rid of 10% of the heat that it can take.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
+
+<a id="vehicles-heat-cooled-at"></a>**Restart of a Hot Part** = **50%** (`500 ‰`) · `vehicles.heat.cooled_at`
+
+A part that got too hot works again when it has no more than 50% of the heat that it can take.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::run_parts`.</sub>
+
+### <a id="vehicles-effects"></a>Effects of Parts
+
+Some parts do something when the pilot presses a key. The record of the part says
+how long the effect lasts and how long the part rests after that. An afterburner
+makes a vehicle 1.5 times as fast and makes it speed up
+2 times as hard. An overcharged shield charges
+4 times as fast and does not wait after a hit. The
+sensors of others find a cloaked vehicle only from 0.3 of the
+usual distance. Chaff makes missiles lose the vehicle that they follow. How often
+this works depends on the kind of missile. Nobody can lock a missile on the vehicle
+while its chaff lasts.
+
+<a id="vehicles-effects-burst-speed"></a>**Speed of an Afterburner** = **1.5** · `vehicles.effects.burst_speed`
+
+An afterburner makes a vehicle 1.5 times as fast.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-effects-burst-push"></a>**Thrust of an Afterburner** = **2** · `vehicles.effects.burst_push`
+
+An afterburner makes a vehicle speed up 2 times as hard.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::tuned`.</sub>
+
+<a id="vehicles-effects-overcharge"></a>**Overcharged Shield** = **4** · `vehicles.effects.overcharge`
+
+An overcharged shield charges 4 times as fast.
+
+<sub>Source: ours. Code: `vehicle_api::damage::VehicleCatalog::shield`.</sub>
+
+<a id="vehicles-effects-cloaked"></a>**Sensor Cloak** = **0.3** · `vehicles.effects.cloaked`
+
+Sensors find a cloaked vehicle only within 0.3 of the distance from which they usually find it.
+
+<sub>Source: ours. Code: `vehicle_api::power::VehicleCatalog::senses`.</sub>
+
+### <a id="vehicles-choices"></a>Pilots Who Give Up
+
+An AI pilot can do more in a fight than attack. Its record says when it flees, throws
+its cargo away, surrenders or calls for help. The pilot compares how strong both sides
+are. The ships of its own side count when they are within 6000 m.
+A call for help reaches ships of its side within 15000 m that attack
+nobody at that time. A ship that has surrendered stops, and nobody attacks it.
+
+A pilot does not try to flee when the ship has less than 0.95 times
+the speed of its fastest enemy. A pilot who flees turns back only when the ship is
+1.25 times as well off as the record of the pilot demands.
+
+<a id="vehicles-choices-friends-m"></a>**Friends in a Fight** = **6000 m** · `vehicles.choices.friends_m`
+
+An AI pilot counts on the ships of its side within 6000 m when it decides whether to fight on.
+
+<sub>Source: ours. Code: `sim::world::craft_choices::choose`.</sub>
+
+<a id="vehicles-choices-call-m"></a>**Call for Help** = **15000 m** · `vehicles.choices.call_m`
+
+The call for help of an AI pilot reaches the ships of its side within 15000 m.
+
+<sub>Source: ours. Code: `sim::world::craft_choices::choose`.</sub>
+
+<a id="vehicles-choices-flees-on"></a>**Turning Back After a Flight** = **1.25** · `vehicles.choices.flees_on`
+
+A fleeing AI pilot fights again when the hull and the odds are 1.25 times as high as the values at which the pilot begins to flee.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::decide`.</sub>
+
+<a id="vehicles-choices-gets-away"></a>**Speed Needed to Flee** = **0.95** · `vehicles.choices.gets_away`
+
+An AI pilot flees only when the ship has at least 0.95 times the speed of its fastest enemy.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::decide`.</sub>
+
+<a id="vehicles-choices-flee-m"></a>**Distance of a Flight** = **20000 m** · `vehicles.choices.flee_m`
+
+A fleeing AI pilot flies away from its enemies, toward a place that is 20000 m away from the ship.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::plan`.</sub>
+
+### <a id="vehicles-detail"></a>Large Battles
+
+In a cell with more than 300 crafts, some of them are simulated in a
+simpler way. The crafts of the players, their targets and their attackers keep full detail.
+So do other crafts within 3000 m of a player, the nearest first, until
+300 crafts have it. The AI pilots and gunners of all other crafts move
+the controls in one of 5 ticks. Their guns fire
+4 shots as one, in 4 times the usual time.
+A shot meets such a craft as a stretched sphere, so it damages the shield and the hull and no part.
+
+<a id="vehicles-detail-crafts"></a>**Crafts at Full Detail** = **300** · `vehicles.detail.crafts`
+
+At most 300 crafts of a cell have full detail.
+
+<sub>Source: ours. Code: `sim::world::craft_detail::Onlookers::look`.</sub>
+
+<a id="vehicles-detail-near-m"></a>**Crafts Near a Player** = **3000 m** · `vehicles.detail.near_m`
+
+In a large battle, a craft within 3000 m of a player can keep full detail.
+
+<sub>Source: ours. Code: `vehicle_api::NearestFirst`.</sub>
+
+<a id="vehicles-detail-steer-ticks"></a>**Slower Crews** = **5** · `vehicles.detail.steer_ticks`
+
+The AI crew of a craft with simple detail moves the controls in one of 5 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_detail::SimpleCrafts::moves`.</sub>
+
+<a id="vehicles-detail-volley"></a>**Shots in a Volley** = **4** · `vehicles.detail.volley`
+
+A gun of a craft with simple detail fires 4 shots as one.
+
+<sub>Source: ours. Code: `sim::world::craft_guns::fire`.</sub>
+
+### <a id="vehicles-crew"></a>Crews
+
+A companion in a gunner's seat fires at enemies. Such a companion aims past the
+target by a little. The more Dexterity and Awareness the companion has, the smaller
+this mistake is. The points are the Dexterity modifier and the ranks in Awareness
+together. Each point makes the mistake smaller by 0.04 of
+what it is without any, up to 0.6. A crew member without a body
+has points in the vehicle's own record.
+
+A pilot with these skills makes the vehicle turn faster. Each point adds
+0.01 of the usual turn rate, up to 0.15.
+
+<a id="vehicles-crew-turn-per-point"></a>**Skill of a Pilot** = **0.01** · `vehicles.crew.turn_per_point`
+
+Each point of Dexterity modifier and each rank in Awareness of the pilot makes the vehicle turn faster by 0.01 of its usual turn rate.
+
+<sub>Source: ours. Code: `sim::world::craft_systems::pilots`.</sub>
+
+<a id="vehicles-crew-turn-most"></a>**Best Pilot** = **0.15** · `vehicles.crew.turn_most`
+
+The skills of the pilot make a vehicle turn faster by at most 0.15 of its usual turn rate.
+
+<sub>Source: ours. Code: `sim::world::craft_systems::pilots`.</sub>
+
+<a id="vehicles-crew-aim-per-point"></a>**Aim of a Companion** = **0.04** · `vehicles.crew.aim_per_point`
+
+Each point of Dexterity modifier and each rank in Awareness makes the mistake in a companion's aim smaller by 0.04 of its usual size.
+
+<sub>Source: ours. Code: `sim::world::craft_sky::gunners`.</sub>
+
+<a id="vehicles-crew-aim-most"></a>**Best Aim of a Companion** = **0.6** · `vehicles.crew.aim_most`
+
+Dexterity and Awareness take away at most 0.6 of the mistake in a companion's aim.
+
+<sub>Source: ours. Code: `sim::world::craft_sky::gunners`.</sub>
+
+### <a id="vehicles-repair"></a>Repairs
+
+A character repairs a damaged part of a ship at the repair spot of the part, while
+the use key is held within 1.5 m of the spot. A crew member in an
+engineer's seat repairs the part that is damaged the most and needs no key. In a second a
+character without the Repair skill restores 1% of the full strength
+of a part. Each point of Repair adds 0.2%. In flight a part can be
+repaired up to 75% of its full strength.
+A station with a workshop repairs a docked ship completely, its hull too. A workshop on the
+ground does the same for a vehicle that stands beside it.
+
+<a id="vehicles-repair-reach-m"></a>**Repair Reach** = **1.5 m** · `vehicles.repair.reach_m`
+
+A character has to be within 1.5 m of a repair spot to repair the part.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::by_hand`.</sub>
+
+<a id="vehicles-repair-per-s"></a>**Repair Speed** = **1%** (`10 ‰`) · `vehicles.repair.per_s`
+
+A character without the Repair skill restores 1% of the full strength of a part in a second.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
+
+<a id="vehicles-repair-per-rank"></a>**Repair Speed of a Rank** = **0.2%** (`2 ‰`) · `vehicles.repair.per_rank`
+
+Each point of Repair, with the Intelligence modifier, adds 0.2% of the full strength of a part in a second.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::speed`.</sub>
+
+<a id="vehicles-repair-field-most"></a>**Limit of Repairs in Flight** = **75%** (`750 ‰`) · `vehicles.repair.field_most`
+
+A crew can repair a part up to 75% of its full strength. The rest needs a station.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
+
+<a id="vehicles-repair-station-per-s"></a>**Repair Speed of a Workshop** = **2.5%** (`25 ‰`) · `vehicles.repair.station_per_s`
+
+A workshop restores 2.5% of the full strength of the hull and of each part of a vehicle in a second.
+
+<sub>Source: ours. Code: `sim::world::craft_repairs::run`.</sub>
+
+### <a id="vehicles-workshop"></a>Workshops
+
+A player can change the parts of a vehicle that is docked at a station with a workshop, or that
+stands beside a workshop on the ground. There the vehicle has to be slower than
+0.5 m/s. Only a player in a seat that steers the vehicle or commands it can
+change its parts. The player pays the price of the new part. This price covers the usual parts on
+it, such as the guns of a turret. The workshop takes the old part for ×0.5
+of its price. It pays less when the part is damaged. A part and its usual parts are together worth
+the price of the part, also when they are sold one after the other.
+
+<a id="vehicles-workshop-stands-m-s"></a>**Speed at a Workshop** = **0.5 m/s** · `vehicles.workshop.stands_m_s`
+
+A workshop on the ground works on vehicles that are not faster than 0.5 m/s.
+
+<sub>Source: ours. Code: `vehicle_api::VehicleCatalog::workshop`.</sub>
+
+<a id="vehicles-workshop-trade-in"></a>**Value of Old Parts** = **×0.5** · `vehicles.workshop.trade_in`
+
+A workshop takes an old part for ×0.5 of its price.
+
+<sub>Source: ours. Code: `vehicle_api::fitting::price`.</sub>
+
+### <a id="vehicles-console"></a>Vehicles from the Console
+
+The console's vehicle command puts a vehicle in front of the player's
+character. When something is in the way there, the vehicle appears on another
+side of the character. When the character sits in a ship and there is no room on
+any side of the character, the vehicle appears beside that ship. When there is no
+room there either, no vehicle appears and the console says so.
+
+<a id="vehicles-console-gap-m"></a>**Distance of a New Vehicle** = **0.8 m** · `vehicles.console.gap_m`
+
+A vehicle from the console appears at least 0.8 m from the player's character.
+
+<sub>Source: ours. Code: `sim::world::craft_spawn::call_in`.</sub>
+
+<a id="vehicles-console-most-called"></a>**Vehicles in One Order** = **8** · `vehicles.console.most_called`
+
+One vehicle or wingman command puts at most 8 vehicles with AI pilots into the area. They form a squad.
+
+<sub>Source: ours. Code: `sim::world::cheats`.</sub>
+
+### <a id="vehicles-limits"></a>Speed Limits
+
+A record cannot make a vehicle faster than these limits. The game refuses such
+a record when it loads.
+
+<a id="vehicles-limits-hover-m-s"></a>**Fastest Hover Vehicle** = **300 m/s** · `vehicles.limits.hover_m_s`
+
+A swoop bike or a landspeeder can go up to 300 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::hover::Hover`.</sub>
+
+<a id="vehicles-limits-wheeled-m-s"></a>**Fastest Wheeled Vehicle** = **150 m/s** · `vehicles.limits.wheeled_m_s`
+
+A vehicle with wheels or tracks can go up to 150 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::wheeled::Wheeled`.</sub>
+
+<a id="vehicles-limits-walker-m-s"></a>**Fastest Walker** = **40 m/s** · `vehicles.limits.walker_m_s`
+
+A vehicle that walks can go up to 40 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::walker::Walker`.</sub>
+
+<a id="vehicles-limits-mount-m-s"></a>**Fastest Mount** = **30 m/s** · `vehicles.limits.mount_m_s`
+
+A creature that somebody rides can go up to 30 m/s.
+
+<sub>Source: ours. Code: `vehicle_api::mount::MountDef`.</sub>
+
+<a id="vehicles-limits-rail-m-s"></a>**Fastest Vehicle on a Path** = **1000 m/s** · `vehicles.limits.rail_m_s`
+
+A vehicle that follows a path can go up to 1000 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::rail::Rail`.</sub>
+
+<a id="vehicles-limits-air-m-s"></a>**Fastest Ship in Air** = **600 m/s** · `vehicles.limits.air_m_s`
+
+A ship that flies in air can go up to 600 m/s.
+
+<sub>Source: ours. Code: `vehicle_handling::atmosphere::Atmosphere`.</sub>
+
+<a id="vehicles-limits-space-m-s"></a>**Fastest Ship** = **3000 m/s** · `vehicles.limits.space_m_s`
+
+A ship in space can fly up to 3000 m/s without a jump.
+
+<sub>Source: ours. Code: `vehicle_handling::space::Space`.</sub>
+
+<a id="vehicles-limits-push-m-s2"></a>**Strongest Push of a Mod's Model** = **500 m/s²** · `vehicles.limits.push_m_s2`
+
+A handling model of a mod can change the speed of a vehicle by at most 500 m/s² in a second. A stronger push is cut down to this. The gravity comes on top.
+
+<sub>Source: ours. Code: `vehicle_api::motion::push`.</sub>
+
+<a id="vehicles-limits-spin-deg-s"></a>**Fastest Turn of a Mod's Model** = **720 deg/s** · `vehicles.limits.spin_deg_s`
+
+A handling model of a mod can turn a vehicle by at most 720 deg/s in a second.
+
+<sub>Source: ours. Code: `vehicle_api::motion::push`.</sub>
+
+### <a id="vehicles-orders"></a>Vehicles of Mods
+
+What mods can do with vehicles that are in the game.
+
+<a id="vehicles-orders-arrive-m"></a>**Distance at Which a Vehicle Has Arrived** = **100 m** · `vehicles.orders.arrive_m`
+
+A mod can send the AI pilot of a vehicle to a place. The mod hears that the
+vehicle has arrived when it is within 100 m of the place.
+
+<sub>Source: ours. Code: `world::craft_news::looks`.</sub>
+
+<a id="vehicles-orders-route-places"></a>**Most Places on the Route of a Vehicle** = **32 places** · `vehicles.orders.route_places`
+
+A mod can send the AI pilot of a vehicle to several places, one after the other.
+At most 32 places can wait after the one that the
+vehicle flies to now.
+
+<sub>Source: ours. Code: `world::craft_facts::command`.</sub>
+
+<a id="vehicles-orders-crafts"></a>**Most Vehicles in a Cell for New Ones** = **300 vehicles** · `vehicles.orders.crafts`
+
+A mod can create a vehicle only where fewer than 300 vehicles are.
+Vehicles of the game and of players still come in when there are more. Objects
+in space do not count.
+
+<sub>Source: ours. Code: `world::craft_spawn::create`.</sub>
+
+<a id="vehicles-orders-objects"></a>**Most Objects in a Cell for New Ones** = **512 objects** · `vehicles.orders.objects`
+
+A mod can create an object in space, such as a cargo capsule or a mine, only
+where fewer than 512 objects are.
+
+<sub>Source: ours. Code: `world::craft_spawn::create_object`.</sub>
+
+<a id="vehicles-orders-looks-ticks"></a>**Proximity Object Check Interval** = **4** · `vehicles.orders.looks_ticks`
+
+An automatic space object checks for nearby ships once every 4 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_objects::run`.</sub>
+
+### <a id="vehicles-pilots"></a>AI Pilots
+
+An AI pilot updates its target plan and sensor scan once every
+10 ticks, staggered across crafts by entity ID. It flies around the
+ships in its way, and it slows down to turn to a target behind it.
+
+<a id="vehicles-pilots-plan-ticks"></a>**AI Pilot Planning Interval** = **10** · `vehicles.pilots.plan_ticks`
+
+An AI pilot updates its plan and sensors once every 10 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_pilots::vehicle_pilots`.</sub>
+
+<a id="vehicles-pilots-room"></a>**Room between Ships** = **1.5** · `vehicles.pilots.room`
+
+An AI pilot flies around another ship when their middles would come closer than 1.5 times the size of both hulls. It comes closer to its own target, up to the size of both hulls.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::steer`.</sub>
+
+<a id="vehicles-pilots-turns-at"></a>**Speed while Turning Around** = **0.5** · `vehicles.pilots.turns_at`
+
+An AI pilot whose target is behind the ship flies at 0.5 times the speed that it otherwise has, until the ship has turned.
+
+<sub>Source: ours. Code: `vehicle_ai::Fighter::steer`.</sub>
+
+<a id="vehicles-pilots-bow-deg"></a>**Aim of the Guns in the Bow** = **3°** · `vehicles.pilots.bow_deg`
+
+The captain of a large ship fires the guns in the bow when the target is at most 3° away from the direction of these guns.
+
+<sub>Source: ours. Code: `vehicle_ai::captain`.</sub>
+
+### <a id="vehicles-run-over"></a>Running People Over
+
+A vehicle that drives into a character at 5 metres per second or more
+hurts the character. It also knocks the character down and throws it out of the way. The
+damage is 4 points for every metre per second above that speed. A character
+with resistance to bludgeoning damage takes less. A slower vehicle only pushes the
+character aside. A character that already lies on the ground is not hurt, and the vehicle
+passes over it. The driver counts as the attacker, so with friendly fire off a vehicle
+does not hurt the driver's own party.
+
+<a id="vehicles-run-over-least-m-s"></a>**Slowest Speed that Hurts** = **5 m/s** · `vehicles.run_over.least_m_s`
+
+A vehicle hurts a character that it drives into at 5 metres per second or more.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-damage-per-m-s"></a>**Damage per Speed** = **4 points** · `vehicles.run_over.damage_per_m_s`
+
+A character that is run over takes 4 points of bludgeoning damage for every metre per second above 5 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-again-ms"></a>**Time until the Same Vehicle Hurts Again** = **1 second** (`1000 ms`) · `vehicles.run_over.again_ms`
+
+The same driver cannot run over a character again within 1 second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-knockdown-ms"></a>**Knockdown Time** = **1 second** (`1000 ms`) · `vehicles.run_over.knockdown_ms`
+
+A character that is run over cannot get up for 1 second. A character that is immune to knockdown stays on its feet.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-throw"></a>**Throw Speed** = **×1.1** · `vehicles.run_over.throw`
+
+A character that is run over flies away at 1.1 times the speed at which the vehicle came at it.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-throw-most-m-s"></a>**Fastest Throw** = **15 m/s** · `vehicles.run_over.throw_most_m_s`
+
+A character that is run over flies away at no more than 15 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-lift-m-s"></a>**Throw Lift** = **2.5 m/s** · `vehicles.run_over.lift_m_s`
+
+A character that is run over is thrown upward at 2.5 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+<a id="vehicles-run-over-push-m-s"></a>**Push Speed** = **3 m/s** · `vehicles.run_over.push_m_s`
+
+A character that a vehicle stands on, such as a ship that lands on it, is pushed out from under it at 3 metres per second.
+
+<sub>Source: ours. Code: `sim::world::craft_ramming::run_over`.</sub>
+
+### <a id="vehicles-minds"></a>People on Foot and Vehicles
+
+A character that nobody plays knows about the vehicles near it. It jumps out of the way
+when a vehicle is about to run into it. Some do not see the vehicle in time. An enemy of
+the people in a vehicle shoots at the vehicle when its weapon can damage the hull. If the
+weapon cannot do that, the character runs away from a vehicle with guns.
+
+A character that sees an enemy vehicle also gets into a free seat with guns that is close
+enough. A character at the controls of a vehicle flies or drives it when the vehicle has
+an AI pilot in its record. Companions wait for an order before they get into a vehicle.
+
+<a id="vehicles-minds-dodge-ms"></a>**Time to Jump out of the Way** = **1.1 seconds** (`1100 ms`) · `vehicles.minds.dodge_ms`
+
+A character that nobody plays starts to leave the way of a vehicle 1.1 seconds before the vehicle would hit it.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::Traffic::ways_out`.</sub>
+
+<a id="vehicles-minds-dodge-share"></a>**Share of People Who Jump out of the Way** = **60%** (`600 ‰`) · `vehicles.minds.dodge_share`
+
+60% of the characters see a vehicle that comes at them in time to jump out of its way.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
+<a id="vehicles-minds-dodge-dice-ms"></a>**Time until Somebody Looks Again** = **4 seconds** (`4000 ms`) · `vehicles.minds.dodge_dice_ms`
+
+Whether a character sees a vehicle that comes at it is decided anew every 4 seconds.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
+<a id="vehicles-minds-dodge-room-m"></a>**Room beside a Vehicle** = **0.4 m** · `vehicles.minds.dodge_room_m`
+
+A character that jumps out of the way goes on until 0.4 m are free between it and the hull that comes past.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::Traffic::ways_out`.</sub>
+
+<a id="vehicles-minds-free-m"></a>**Room to Run** = **1.5 m** · `vehicles.minds.free_m`
+
+A character runs away from a vehicle only where no wall is within 1.5 m.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
+<a id="vehicles-minds-flee-m"></a>**Distance to a Dangerous Vehicle** = **25 m** · `vehicles.minds.flee_m`
+
+A character runs away from an enemy vehicle with guns that is within 25 m when its own weapon cannot damage the hull.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::Traffic::flight`.</sub>
+
+<a id="vehicles-minds-flee-turn-deg"></a>**Ways Around an Obstacle** = **40°** · `vehicles.minds.flee_turn_deg`
+
+A character that runs away from a vehicle runs straight away from it. When a wall is in the way, the character turns 40° to one side or to the other, and then twice as far.
+
+<sub>Source: ours. Code: `sim::world::minds::beside_traffic`.</sub>
+
+<a id="vehicles-minds-board-m"></a>**Distance to a Seat with Guns** = **15 m** · `vehicles.minds.board_m`
+
+A character that sees an enemy vehicle gets into a free seat with guns within 15 m. With 0 nobody does.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::man_the_seats`.</sub>
+
+<a id="vehicles-minds-alarm-m"></a>**Distance to an Enemy Vehicle** = **150 m** · `vehicles.minds.alarm_m`
+
+A character gets into a seat with guns when an enemy vehicle is within 150 m.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::man_the_seats`.</sub>
+
+<a id="vehicles-minds-look-ticks"></a>**Ticks between Two Looks for a Seat** = **60 ticks** · `vehicles.minds.look_ticks`
+
+A character looks for a seat with guns once in 60 ticks.
+
+<sub>Source: ours. Code: `sim::world::craft_minds::man_the_seats`.</sub>
+
+### <a id="vehicles-mounts"></a>Mounts
+
+A creature steered by a rider stands still instead of stepping when its speed is
+below 0.05 m/s. A creature that is out of breath cannot use its fastest
+gait again until it has 0.3 of its stamina back.
+
+<a id="vehicles-mounts-stands-m-s"></a>**Mount Standstill Speed** = **0.05 m/s** · `vehicles.mounts.stands_m_s`
+
+A ridden creature slower than 0.05 m/s stands still.
+
+<sub>Source: ours. Code: `sim::world::craft_mounts::Ridden::command`.</sub>
+
+<a id="vehicles-mounts-recovered"></a>**Stamina to Run Again** = **0.3** · `vehicles.mounts.recovered`
+
+A ridden creature that ran out of stamina can go fast again when it has 0.3 of its stamina back.
+
+<sub>Source: ours. Code: `vehicle_api::MountDef::ride`.</sub>
+
+## <a id="space"></a>Open Space
+
+Ships in open space fly in cells. A cell is a bubble around a group of ships, and
+not a fixed box. Two groups that meet come into one cell, and a group that flies
+away gets a cell of its own. Nobody sees any of this. These rules count only in a
+game whose host turns them on.
+
+### <a id="space-cells"></a>Cells in Open Space
+
+Two cells become one when a ship of one is within 10000 m of a ship
+of the other. A cell becomes two when two groups of its ships have been more than
+20000 m apart for 10 seconds. It stays whole while
+a shot or a pilot's target connects the groups. A cell that no player needs is
+stored after 10 seconds, and it comes back when a ship comes
+close to where its ships are.
+
+A ship or a station that reaches at least 30 m from its middle is seen from
+far away. The distances for it are 40000 m and 50000 m.
+
+<a id="space-cells-merge-m"></a>**Distance to Meet** = **10000 m** · `space.cells.merge_m`
+
+Two groups of ships come into one cell when they are within 10000 m of each other.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-tell-m"></a>**Distance to Tell Clients** = **14000 m** · `space.cells.tell_m`
+
+In a session, the clients of the players get the other cell when two groups of small ships are within 14000 m of each other. This is earlier than the groups come into one cell, which happens at 10000 m. With a big ship the groups come into one cell at 40000 m, and the clients get the other cell the same distance earlier.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-client-wait-ms"></a>**Longest Wait for a Client** = **4 seconds** (`4000 ms`) · `space.cells.client_wait_ms`
+
+Two groups of ships that meet or part change to another cell. They wait for the clients of their players for at most 4 seconds.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-journey-wait-ms"></a>**Longest Wait at a Journey** = **30 seconds** (`30000 ms`) · `space.cells.journey_wait_ms`
+
+A ship that sets out, comes out of a jump, lands or takes off waits until the computers of all players on board have loaded the place. It waits at most 30 seconds.
+
+<sub>Source: ours. Code: `sim::universe_travel`.</sub>
+
+<a id="space-cells-handoff-wait-ms"></a>**Longest Wait After a Change of Server** = **30 seconds** (`30000 ms`) · `space.cells.handoff_wait_ms`
+
+When the goal of a jump is on another server, the ship stays in hyperspace until its players are connected to that server. It waits at most 30 seconds and arrives then.
+
+<sub>Source: ours. Code: `sim::universe_travel`.</sub>
+
+<a id="space-cells-leave-wait-ms"></a>**Longest Try to Change the Server** = **30 seconds** (`30000 ms`) · `space.cells.leave_wait_ms`
+
+A ship cannot change the server while somebody on board fights, trades, talks or plays pazaak. It cannot change it either when the other server has no room or does not run. It tries for 30 seconds. Then it comes out of its jump, and a ship that was about to land or to take off turns around.
+
+<sub>Source: ours. Code: `sim::universe_travel::Universe::gives_up`.</sub>
+
+<a id="space-cells-area-wait-ms"></a>**Longest Wait for an Area** = **30 seconds** (`30000 ms`) · `space.cells.area_wait_ms`
+
+Players who go to another area wait until all of their computers have loaded it, but at most 30 seconds.
+
+<sub>Source: ours. Code: `sim::universe_modules`.</sub>
+
+<a id="space-cells-split-m"></a>**Distance to Part** = **20000 m** · `space.cells.split_m`
+
+Two groups of ships get cells of their own when they are more than 20000 m apart.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-big-m"></a>**Size of a Big Ship** = **30 m** · `space.cells.big_m`
+
+A ship or a station counts as big when a part of it is at least 30 m away from its middle.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-big-merge-m"></a>**Distance to Meet a Big Ship** = **40000 m** · `space.cells.big_merge_m`
+
+Two groups of ships come into one cell when they are within 40000 m of each other and one of the two ships is big.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-big-split-m"></a>**Distance to Part from a Big Ship** = **50000 m** · `space.cells.big_split_m`
+
+A group of ships gets a cell of its own when it is more than 50000 m away from a big ship.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-split-after-ms"></a>**Time to Part** = **10 seconds** (`10000 ms`) · `space.cells.split_after_ms`
+
+The groups have to be apart for 10 seconds first.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-widest-m"></a>**Widest Group** = **200000 m** · `space.cells.widest_m`
+
+A group of ships that is wider than 200000 m is parted at its widest gap at once.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-origin-m"></a>**Distance to Move the Origin** = **50000 m** · `space.cells.origin_m`
+
+The origin of a cell moves to the middle of its ships when one of them is more than 50000 m away from it on one axis.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-empty-after-ms"></a>**Time to Store** = **10 seconds** (`10000 ms`) · `space.cells.empty_after_ms`
+
+A cell that no player needs is stored after 10 seconds.
+
+<sub>Source: ours. Code: `sim::universe_space`.</sub>
+
+<a id="space-cells-most-lively"></a>**Characters That Act All the Time** = **48** · `space.cells.most_lively`
+
+In open space and inside of a ship, only 48 characters act all the time. These are the characters of the players and those nearest to them. An area has no such limit.
+
+<sub>Source: ours. Code: `sim::world::paces`.</sub>
+
+<a id="space-cells-slow-every"></a>**Slow Characters** = **5** · `space.cells.slow_every`
+
+All others there act in one of 5 steps of the game, and then they do as much as in all of these steps.
+
+<sub>Source: ours. Code: `sim::world::paces`.</sub>
+
+### <a id="space-insides"></a>Rooms Inside of Ships
+
+The record of a ship can describe the room inside of it. While a player is aboard of such a
+ship in open space, the room has a cell of its own, in which the crew walks about. All of
+these rooms together have at most 50% of the cells that can be active
+at the same time. The ships with players get their rooms first, and the ships and stations at
+which they are docked come after them. A game usually has enough cells for the ships of all
+players. When its host allows fewer, a player whose ship has no room cannot stand up from the
+seat until a room is free. People in such a room feel nothing of the flight, unless the record of the ship says that
+they do.
+
+The room stays when the ship lands. When nobody is aboard of the ship or near it, the game stores the
+room. It comes back when a player on foot is within 40 m of the ship, so
+that the player can walk in over the ramp.
+
+<a id="space-insides-most-share"></a>**Most Cells for Rooms** = **50%** (`500 ‰`) · `space.insides.most_share`
+
+The rooms inside of ships have at most 50% of the active cells of a game.
+
+<sub>Source: ours. Code: `sim::universe_insides`.</sub>
+
+<a id="space-insides-ramp-near-m"></a>**Distance to Open a Landed Ship** = **40 m** · `space.insides.ramp_near_m`
+
+A ship that has landed with a room inside opens it for a player on foot who is within 40 m of its middle.
+
+<sub>Source: ours. Code: `sim::universe_insides`.</sub>
+
+<a id="space-insides-most-push-m-s2"></a>**Strongest Push of a Flying Ship** = **25 m/s²** · `space.insides.most_push_m_s2`
+
+In a ship whose record says that people feel its flight, the ship pushes them by at most 25 m/s² when it speeds up, slows down or turns. The gravity comes on top.
+
+<sub>Source: ours. Code: `sim_world::craft::CellPhysics::pull_on_people`.</sub>
+
+### <a id="space-traffic"></a>Ships on Their Own
+
+Traders and other ships fly through a galaxy on their own, whether a player is near or not.
+They appear when they come within 9000 m of the ship of a player, at most
+24 of them in one cell. They go on without being seen when they are more
+than 12000 m away from every player, and when their way close to a place ends.
+When the sensors of the player find such a ship from farther away, it appears at the range of
+the sensors. It disappears so much farther away as the second distance is longer than the
+first one, but never farther away than 20000 m.
+A ship that is out of action does not come back. A new group takes the place of a lost one
+after the time that its record names.
+
+<a id="space-traffic-near-m"></a>**Distance to Appear** = **9000 m** · `space.traffic.near_m`
+
+A ship that flies on its own appears within 9000 m of the ship of a player, or farther away when the player's sensors find it from there.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+<a id="space-traffic-far-m"></a>**Distance to Disappear** = **12000 m** · `space.traffic.far_m`
+
+A ship that flies on its own disappears when it is more than 12000 m away from the ships of all players. This distance grows by as much as the distance to appear does.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+<a id="space-traffic-most"></a>**Most Ships** = **24** · `space.traffic.most`
+
+At most 24 ships that fly on their own are in one cell.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+### <a id="space-fights"></a>Fights Between Ships on Their Own
+
+Raiders and patrols attack traders on their way. The fight is worked out from the ships of
+both sides when no player is near. It ends without a winner after 900 s.
+A group that was called for help arrives after 45 s. A group attacks nobody
+while one of its ships has less than 50% of its hull. When a player
+comes near in the middle of a fight, its ships appear and fly with 0.7 times
+their top speed.
+
+<a id="space-fights-longest-s"></a>**Longest Fight** = **900 s** · `space.fights.longest_s`
+
+A fight between ships on their own ends without a winner after 900 s.
+
+<sub>Source: ours. Code: `space_api::Traffic::play`.</sub>
+
+<a id="space-fights-help-s"></a>**Time Until Help Comes** = **45 s** · `space.fights.help_s`
+
+A group of ships that is called for help joins the fight after 45 s.
+
+<sub>Source: ours. Code: `space_api::Traffic::play`.</sub>
+
+<a id="space-fights-fit"></a>**Hull Needed to Attack** = **50%** (`500 ‰`) · `space.fights.fit`
+
+Raiders and patrols attack nobody while one of their ships has less than 50% of its hull. The crews repair it first.
+
+<sub>Source: ours. Code: `space_api::Traffic::meet`.</sub>
+
+<a id="space-fights-finds-again-s"></a>**Time to Find an Enemy Again** = **12 s** · `space.fights.finds_again_s`
+
+In a fight that no player sees, a ship that lost sight of its enemy finds an enemy again after 12 s.
+
+<sub>Source: ours. Code: `vehicle_api::skirmish::Skirmish::lose_sight`.</sub>
+
+<a id="space-fights-speed"></a>**Speed in a Fight That Appears** = **0.7** · `space.fights.speed`
+
+When a player comes near a fight, its ships appear with 0.7 times their top speed.
+
+<sub>Source: ours. Code: `sim::universe_traffic`.</sub>
+
+### <a id="space-skirmish"></a>Fights That No Player Sees
+
+The game does not fly the ships of a fight that no player sees. It works the fight out in steps
+of one second. The two groups fly at each other, pass each other after
+8 s, turn around, and attack each other until one side has lost its ships
+or has fled. A ship that is attacked turns on its attacker or flees. Its hits take points from
+the shields and from the hull of the enemy, as in a fight that a player sees.
+
+The numbers in this section were measured in fights that the game played in full, with ships that
+flew and fired. They make a fight that no player sees end as often with the same winner, after
+about the same time and with about as many ships lost. Many of them are chances. A chance is a
+number from 0 to 1, where 0 means never and 1 means always.
+
+<a id="space-skirmish-apart-m"></a>**Distance at the Start** = **3000 m** · `space.skirmish.apart_m`
+
+The leaders of the two groups are 3000 m apart when a fight begins.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-pass-s"></a>**Time Until the Groups Pass** = **8 s** · `space.skirmish.pass_s`
+
+The two groups pass each other 8 s after the start of the fight.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-back-s"></a>**End of the First Pass** = **14 s** · `space.skirmish.back_s`
+
+A hit in the first 14 s of a fight belongs to the first pass. A ship that hits later has turned around and has come back.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-turn-s"></a>**Time to Turn on an Attacker** = **15 s** · `space.skirmish.turn_s`
+
+Two ships that attack each other fly in circles around each other 15 s after one of them has turned on the other.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-run-ms"></a>**Pause Between Two Attack Runs** = **5 seconds** (`5000 ms`) · `space.skirmish.run_ms`
+
+Two hits that are more than 5 seconds apart belong to two attack runs. An attack run is the time in which a ship has its enemy in front of its guns.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-gone-m"></a>**Distance to Get Away** = **10000 m** · `space.skirmish.gone_m`
+
+A ship that flees has got away when every enemy is more than 10000 m away from it.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-near-m"></a>**Distance in a Fight** = **1000 m** · `space.skirmish.near_m`
+
+The enemies of a ship are 1000 m away from it in the middle of a fight.
+
+A ship that begins to flee starts at this distance.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-attackers"></a>**Attackers of One Enemy** = **2** · `space.skirmish.attackers`
+
+At most 2 ships attack the same enemy while there are other enemies.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-lame"></a>**Chance of Broken Engines** = **0.15** · `space.skirmish.lame`
+
+The engines of a ship break with a chance of 0.15 when it has lost most of its hull. A ship with broken engines cannot get away.
+
+Less than 0.25 of the hull has to be left, where 1 is the whole hull.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-lame-hull"></a>**Hull With Broken Engines** = **0.25** · `space.skirmish.lame_hull`
+
+The engines of a ship can break when less than 0.25 of its hull is left, where 1 is the whole hull.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-fresh"></a>**Damage of a Whole Ship** = **×1.1** · `space.skirmish.fresh`
+
+A ship that has lost none of its hull does ×1.1 times the damage that was measured.
+
+The damage was measured with whole ships and with damaged ships together, so a whole ship does more than that.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-breaks"></a>**Chance of Broken Guns** = **0.5** · `space.skirmish.breaks`
+
+Hits break the guns of a ship with a chance of 0.5.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-worn"></a>**Damage Lost With Broken Guns** = **0.7** · `space.skirmish.worn`
+
+A ship whose guns break has lost 0.7 of its damage when none of its hull is left, where 1 is all of its damage.
+
+It has lost half as much when half of its hull is left.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-hides"></a>**Chance to Stay Hidden** = **0.04** · `space.skirmish.hides`
+
+The last ship of a side is never found again with a chance of 0.04 when most of its hull is gone. Such a fight ends without a winner.
+
+Only a ship whose pilot would flee does this.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-steps"></a>**Steps for the Functions of Mods** = **64** · `space.skirmish.steps`
+
+A function of a mod that chooses for the pilots gets the hull, the odds and the speed in 64 steps between 0 and 1.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-shakes-off"></a>**Chance to Shake Off an Attacker** = **0.3** · `space.skirmish.shakes_off`
+
+An attack run on a ship that flees ends with a chance of 0.3 in each second.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-head-on"></a>**Attacks Against Each Other** = **×25** · `space.skirmish.head_on`
+
+A ship begins an attack run ×25 times as often while its enemy is on an attack run against it.
+
+Two ships that attack each other fly at each other, so both of them hit at the same time.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-waits"></a>**Chance of a Waiting Ship to Hit** = **0.1** · `space.skirmish.waits`
+
+A ship with turrets waits until its enemies come close. It hits an enemy that does not attack it with a chance of 0.1 in each second.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-loses-until-s"></a>**Lengths of an Attack** = **10 s / 20 s / 30 s / 150 s** (`10 / 20 / 30 / 150 s`) · `space.skirmish.loses_until_s`
+
+A ship loses sight of its enemy more often or less often, depending on how long it has attacked it. The attack has gone on for less than 10 s, 20 s, 30 s or 150 s, or for longer.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-loses"></a>**Losing Sight of an Enemy** = **×0.2 / ×1.4 / ×1 / ×1.1 / ×1.1** (`×0.2 / 1.4 / 1 / 1.1 / 1.1`) · `space.skirmish.loses`
+
+shortest attack **×0.2** · second length **×1.4** · third length **×1** · fourth length **×1.1** · longer **×1.1**
+
+While there are several enemies, a ship loses sight of the one that it attacks ×0.2 times as often as usual at first, and ×1.4 times as often a little later.
+
+Each number belongs to one of the lengths of an attack in the rule before.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-loses-last"></a>**Losing Sight of the Last Enemy** = **×0.05 / ×1.9 / ×0.8 / ×0.2 / ×0.03** (`×0.05 / 1.9 / 0.8 / 0.2 / 0.03`) · `space.skirmish.loses_last`
+
+shortest attack **×0.05** · second length **×1.9** · third length **×0.8** · fourth length **×0.2** · longer **×0.03**
+
+A ship loses sight of the last enemy ×0.03 times as often as usual when it has attacked it for more than 150 s.
+
+Each number belongs to one of the lengths of an attack.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-together"></a>**Chance to Lose Sight Together** = **0.6** · `space.skirmish.together`
+
+With a chance of 0.6, all ships that attack the same enemy lose sight of it at the same moment. Then they attack another enemy.
+
+Otherwise only the last one of them loses sight of it, because the enemy is too far away from the leader of its squad.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-both"></a>**Chance That Both Lose Sight** = **0.35** · `space.skirmish.both`
+
+When a ship loses sight of its enemy, the enemy loses sight of its own target too with a chance of 0.35.
+
+The enemies are as far away from the ships as the ships are from them. The other enemies that attack the same ship lose sight of it as well.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-follows-s"></a>**Time Behind the Leader** = **8 s** · `space.skirmish.follows_s`
+
+A ship that alone lost sight of its enemy follows its leader for 8 s and attacks nobody.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-front"></a>**Hits From the Front** = **0.5 / 0.92 / 0.9 / 0.95 / 0.3 / 0.65 / 0.65** · `space.skirmish.front`
+
+open attack **0.5** · the enemy has just turned around **0.92** · the ship has just turned around **0.9** · duel **0.95** · chase **0.3** · turrets fire at another enemy **0.65** · the enemy fights somebody else **0.65**
+
+An attack run hits the front of the enemy with a chance of 0.95 in a duel, and with a chance of 0.3 in a chase.
+
+The rule has a chance for each kind of attack.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-across"></a>**Hits From the Side** = **0.3** · `space.skirmish.across`
+
+An attack run hits the left or the right side of a ship that has four shields with a chance of 0.3.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-runs"></a>**Damage of Attack Runs** = **×0.3 / ×0.6 / ×0.9 / ×1.25 / ×1.95** (`×0.3 / 0.6 / 0.9 / 1.25 / 1.95`) · `space.skirmish.runs`
+
+smallest **×0.3** · small **×0.6** · middle **×0.9** · large **×1.25** · largest **×1.95**
+
+One attack run does between ×0.3 and ×1.95 times the average damage. Each of the five numbers comes up equally often.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-guns"></a>**Hits With Guns** = **0.08 / 0.60 / 0.80 / 0.01 / 0.01 / 0 / 0.15** · `space.skirmish.guns`
+
+open attack **0.08** · the enemy has just turned around **0.60** · the ship has just turned around **0.80** · duel **0.01** · chase **0.01** · turrets fire at another enemy **0** · the enemy fights somebody else **0.15**
+
+In an open attack, guns that look forward hit with 0.08 of their damage on average, where 1 is all of it. In a duel they hit with 0.01 of it.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The second and the third number are not parts of the damage. They say for how many seconds the guns hit.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-turrets"></a>**More Hits With Turrets** = **0.06 / 0.80 / 1.30 / 0.05 / 0 / 0.12 / 0.02** · `space.skirmish.turrets`
+
+open attack **0.06** · the enemy has just turned around **0.80** · the ship has just turned around **1.30** · duel **0.05** · chase **0** · turrets fire at another enemy **0.12** · the enemy fights somebody else **0.02**
+
+A ship whose guns are all in turrets hits more often. In a duel, 0.05 is added to the number for guns that look forward.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-fire-s"></a>**Time of an Attack Run** = **4 s / 1.9 s / 2 s / 1.5 s / 1 s / 2.5 s / 3 s** (`4 / 1.9 / 2 / 1.5 / 1 / 2.5 / 3 s`) · `space.skirmish.fire_s`
+
+open attack **4 s** · the enemy has just turned around **1.9 s** · the ship has just turned around **2 s** · duel **1.5 s** · chase **1 s** · turrets fire at another enemy **2.5 s** · the enemy fights somebody else **3 s**
+
+The guns hit for 4 s in one attack run of an open attack, and for 1 s in one attack run of a chase.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-guns-of-pass"></a>**Hits With Guns in the First Pass** = **0.50 / 0.90 / 1.1** · `space.skirmish.guns_of_pass`
+
+guns that look forward **0.50** · added for turrets **0.90** · time of the attack run in seconds **1.1**
+
+In the first pass, guns that look forward hit for 0.50 seconds on average. Turrets hit for 0.90 seconds more.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-missiles"></a>**Hits With Missiles** = **0.05 / 0.75 / 0.6 / 0.2 / 0.1 / 0 / 0.1** · `space.skirmish.missiles`
+
+open attack **0.05** · the enemy has just turned around **0.75** · the ship has just turned around **0.6** · duel **0.2** · chase **0.1** · turrets fire at another enemy **0** · the enemy fights somebody else **0.1**
+
+In a duel, 0.2 of the missiles that a ship could fire hit, where 1 is all of them. In a chase, 0.1 of them hit.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The second and the third number are parts of one salvo. A salvo is what all launchers of the ship fire at once.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-missiles-of-pass"></a>**Hits With Missiles in the First Pass** = **0.85** · `space.skirmish.missiles_of_pass`
+
+In the first pass, 0.85 of one salvo of missiles hits, where 1 is the whole salvo.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-reach"></a>**Usual Distance of a Shot** = **0.35** · `space.skirmish.reach`
+
+A gun fires from 0.35 of the distance that its shots reach, where 1 is the whole distance.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter. The number decides how many shots miss a small enemy.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-comes-back-s"></a>**Time to Come Back After the Pass** = **30 s** · `space.skirmish.comes_back_s`
+
+A ship needs 30 s from the start of the fight until its first attack run after the first pass.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-meets-s"></a>**Time Until Two Ships Meet** = **6 s** · `space.skirmish.meets_s`
+
+Two ships meet 6 s after one of them has turned on the other.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-keeps-s"></a>**Time in Sight** = **100 s** · `space.skirmish.keeps_s`
+
+A ship keeps its enemy in sight for 100 s on average.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-lasts-s"></a>**Length of an Attack Run** = **2 s** · `space.skirmish.lasts_s`
+
+An attack run of average size goes on for 2 s. A run that does more damage goes on for longer.
+
+These numbers count for a pair of ships that nobody has measured. They follow the numbers that were measured for a courier, a freighter and a small fighter.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `vehicle_api::skirmish`.</sub>
+
+<a id="space-skirmish-start-m-s"></a>**Speed at the Start** = **100 m/s** · `space.skirmish.start_m_s`
+
+Both groups fly at 100 m/s when a measured fight begins.
+
+Only the measurement of fights uses this number. The players never see such a fight.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `sim::fight_groups`.</sub>
+
+<a id="space-skirmish-unseen-s"></a>**Time Out of Sight to Get Away** = **10 s** · `space.skirmish.unseen_s`
+
+In a measured fight, a ship that flees has also got away when it and its enemies have not seen each other for 10 s.
+
+Only the measurement of fights uses this number.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `sim::fight_groups`.</sub>
+
+<a id="space-skirmish-look-ticks"></a>**Ticks Between Two Looks** = **31 ticks** · `space.skirmish.look_ticks`
+
+The measurement of a fight looks at the ships once in 31 ticks.
+
+<sub>Source: ours, measured in fights that were played in full. Code: `sim::fight_groups`.</sub>
+
+### <a id="space-travel"></a>Flights Between Places
+
+A ship on a fast flight through a star system steers around planets, moons and stars
+that lie across its course, keeping at least 1.25 radii clear of
+each body's centre. A ship waits before it comes out of a jump or rises from an area while
+300 ships or more are already at that place.
+
+<a id="space-travel-clears-radii"></a>**Body Clearance** = **1.25** · `space.travel.clears_radii`
+
+A ship on a fast flight clears any planet, moon or star along its way by at least 1.25 body radii.
+
+<sub>Source: ours. Code: `sim::universe_travel::way_to`.</sub>
+
+<a id="space-travel-most-ships"></a>**Most Ships Where a Ship Arrives** = **300 ships** · `space.travel.most_ships`
+
+A ship waits before it comes out of a jump or rises from an area while 300 ships
+or more are already within 20000 m of that place. It asks again every second.
+
+<sub>Source: ours. Code: `space_api::TravelRules::waits`.</sub>
+
+### <a id="space-campaign"></a>Campaign Clock
+
+A player or mod can advance the campaign clock by up to 2592000 s in a
+single request. In a session with players in separate areas, a player who asks to wait gives
+the others 60 seconds to agree.
+
+<a id="space-campaign-most-skip-s"></a>**Longest Time Skip** = **2592000 s** · `space.campaign.most_skip_s`
+
+One request can advance the campaign clock by at most 2592000 s.
+
+<sub>Source: ours. Code: `sim::world::mod_campaign::skip_time`.</sub>
+
+<a id="space-campaign-waits-for-others-ms"></a>**Time-Skip Wait** = **60 seconds** (`60000 ms`) · `space.campaign.waits_for_others_ms`
+
+A player who asks to skip time waits up to 60 seconds for players in other areas to agree.
+
+<sub>Source: ours. Code: `sim::world::mod_campaign::wait`.</sub>
+
+### <a id="space-shut-ports"></a>Ports That the Story Keeps Shut
+
+A ship can dock at a port that the story keeps shut, but the port does not open. A player who walks
+to it inside of the ship is told so within 1.5 m of it. A player who goes more
+than 3 m away and comes back is told again.
+
+<a id="space-shut-ports-near-m"></a>**Distance of the Message** = **1.5 m** · `space.shut_ports.near_m`
+
+A player inside of a ship is told that a port stays shut within 1.5 m of the port.
+
+<sub>Source: ours. Code: `sim::universe_shut_ports`.</sub>
+
+<a id="space-shut-ports-away-m"></a>**Distance to Hear It Again** = **3 m** · `space.shut_ports.away_m`
+
+A player who was more than 3 m away from the shut port is told again when they come back.
+
+<sub>Source: ours. Code: `sim::universe_shut_ports`.</sub>
 
 ## <a id="duel"></a>Advanced Combat Rules
 

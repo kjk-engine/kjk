@@ -25,7 +25,6 @@ use mod_abi::sim_v7::consumable_kind;
 use record::HudSlotKind;
 use sim::combat::bar::FeatLine;
 use sim::combat::{Fighter, Sheet, force, forms, items};
-use sim::inventory::PARTY;
 use sim::{EntityState, Level, SimId, Snapshot};
 use ui::bus::{BusValue, UiDataBus, UiEventKind};
 use ui::draw::Textures;
@@ -1023,9 +1022,10 @@ fn gather_exact_items(
         let mut consumables: BTreeMap<(u16, String), ExactItem> = BTreeMap::new();
         // Mines grouped by (trap_row, template) -> (min_item_id, total_count).
         let mut mines: BTreeMap<(u8, String), (u32, u32)> = BTreeMap::new();
+        let pack = snapshot.goods.pack_of(body.0);
 
         for &(item_id, ref item) in &snapshot.goods.items {
-            if item.holder != PARTY && item.holder != body.0 {
+            if item.holder != pack && item.holder != body.0 {
                 continue;
             }
             let Some(facts) = snapshot.goods.facts(catalog, &item.template) else {

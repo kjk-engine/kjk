@@ -388,6 +388,22 @@ fn weapon_holdings() {
     }
 }
 
+/// The movement of a body in the animations of mods, on a body that the check makes
+/// (`kjk_game::mod_anim_probes::probes`). Needs `--features rig` (the game's library, Bevy), and
+/// no game files.
+#[test]
+fn animations_of_mods() {
+    approved_tests::init_stage_plugins();
+    #[cfg(not(feature = "rig"))]
+    println!("animations_of_mods skipped: run with --features rig (builds the game's library)");
+    #[cfg(feature = "rig")]
+    probed(
+        "animations of mods",
+        &kjk_game::mod_anim_probes::probes(),
+        7,
+    );
+}
+
 /// Humanoid feet planted on slopes, ledges, drawn floors, and while walking up
 /// and down a ramp (`kjk_game::foot_plant_probes::probes`). Needs `--features
 /// rig` (the game's library, Bevy); install-free checks run without game files.
@@ -11934,6 +11950,7 @@ fn synthetic_layered_resolver(
         install_modules: Arc::default(),
         power_shapes: Arc::default(),
         saber_styles: Arc::default(),
+        mod_names: Arc::default(),
         provider: None,
         mounted_providers: Vec::new(),
     }
@@ -15013,6 +15030,7 @@ fn motion_vector_prepasses_use_unjittered_previous_clip_from_world() {
         "game_render/src",
         "game_grass/src",
         "game_effects/src",
+        "game_space/src",
     ] {
         for entry in std::fs::read_dir(crates.join(dir))
             .expect("a crate's shader folder")

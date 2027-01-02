@@ -11,4 +11,5 @@ mod replacement_models;
 mod return_to_menu;
 mod room_parts;
 mod scripted_poses;
+mod space_stage;
 mod studio_baselines;

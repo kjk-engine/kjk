@@ -85,6 +85,17 @@ impl DumpFacts {
     }
 }
 
+/// The condition of a system that only writes facts, for systems in `PostUpdate` and later. It does
+/// not run in a frame without a dump ([`DumpDue`]).
+pub fn dump_is_due(due: Option<Res<DumpDue>>) -> bool {
+    due.is_some_and(|due| due.0)
+}
+
+/// The same for systems that run before ([`DumpFacts::wanted`]).
+pub fn facts_are_wanted(facts: Option<Res<DumpFacts>>) -> bool {
+    facts.is_some_and(|facts| facts.wanted())
+}
+
 /// Whether the next frame's `Update` may write a dump: facts costly to
 /// publish every frame (the sim's hash) are published only then. True
 /// until the queue has run once, so a dump on the first frame has them.
@@ -1072,6 +1083,7 @@ fn run_queue(
             op,
             value,
             limit,
+            otherwise,
         } => {
             let root = serde_json::Value::Object(
                 facts
@@ -1083,7 +1095,12 @@ fn run_queue(
             let found = golden::expect::pointer_at(&root, pointer);
             if golden::expect::compare(found, *op, value) {
                 true
-            } else if active.since.elapsed() > *limit {
+            } else if active.since.elapsed() <= *limit {
+                false
+            } else if let Some(words) = otherwise {
+                queue.pending.push_front(Command::Ui(words.clone()));
+                true
+            } else {
                 let command = active.command.clone();
                 let last = found
                     .map(ToString::to_string)
@@ -1097,8 +1114,6 @@ fn run_queue(
                         op.symbol()
                     ),
                 );
-                false
-            } else {
                 false
             }
         }

@@ -27,8 +27,8 @@ use super::spots::{Framed, Spot};
 use crate::worker::{NotifyOnDrop, PendingSignal, WaitSignal};
 
 use sim::{
-    Command, EntityState, Kind, Level, Seat, SimId, SimWorld, Snapshot, StepReason, TickInput,
-    TickRate, WorkedOut, step,
+    CellFrame, CellId, Command, EntityState, Kind, Level, Seat, SimId, SimWorld, Snapshot,
+    StepReason, TickInput, TickRate, WorkedOut, step,
 };
 
 /// Bolts in flight by who fired them: creatures (only the host's minds
@@ -250,7 +250,11 @@ pub(super) fn run(mut job: Job) -> Option<Done> {
         }
         None => {
             let base = &job.base.snapshot;
-            world_of(base, &job.level, &job.rules, &mut job.spares)?
+            // A session with one cell sends no frame. Things fall there as its level says.
+            let frame = job
+                .level
+                .fill(CellFrame::root(CellId::ROOT).of_kind(job.level.kind()));
+            world_of(base, (&job.level, &frame), &job.rules, &mut job.spares)?
         }
     };
     let mut live = Live {

@@ -33,6 +33,16 @@ source = "ours"
 see = "sim::world::drivers::assign"
 applies = ["kind:companion"]
 
+[seats.own_characters]
+name = "Players with Their Own Characters"
+type = "u8"
+value = 6
+unit = "count"
+range = [1, 64]
+summary = "A project in which each guest plays a character of their own has room for {party.seats.own_characters} players when it does not name another number."
+source = "ours"
+see = "game::lobby_host::seats_of"
+
 [exits]
 title = "Leaving an Area"
 summary = """
@@ -40,8 +50,8 @@ When a player walks into an exit, the party is asked to leave the area. A
 player counts as ready after walking into the exit, using it, standing at it
 or choosing Ready. A player with no character always counts as ready. The
 party leaves when every player is ready. The host can also force the party
-to leave {party.exits.force_after_ms:s} after the request. The party cannot
-leave during combat.
+to leave {party.exits.force_after_ms:s} after the request. Nobody can do that on
+a server without a host. The party cannot leave during combat.
 """
 
 [exits.force_after_ms]

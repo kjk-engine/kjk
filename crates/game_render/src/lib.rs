@@ -13,6 +13,7 @@ pub mod atmosphere;
 pub mod bake_swap;
 mod blade_debug;
 pub mod cell_streamer;
+pub mod doorway_view;
 pub mod effects_quality;
 mod entity_cull;
 pub mod extract_gates;
@@ -39,6 +40,8 @@ pub use lanes::stuck_probes;
 pub use legacy_blend::probes as legacy_blend_probes;
 #[cfg(feature = "probes")]
 pub use mesh_shapes::probes as mesh_shapes_probes;
+#[cfg(feature = "probes")]
+pub use sky_box::probes as sky_box_probes;
 mod long_spans;
 #[cfg(feature = "disk-shaders")]
 pub(crate) mod lookdev;

@@ -406,6 +406,38 @@ impl World {
         }
     }
 
+    /// Counts every place from another origin from now on. `by` leads from
+    /// the old places to the new ones. The faces taken in so far are dropped,
+    /// because the ragdolls are in another level then.
+    pub fn move_along(&mut self, by: Frame) {
+        let is_level = |(handle, collider): (ColliderHandle, &Collider)| {
+            (collider.user_data == LEVEL).then_some(handle)
+        };
+        let level: Vec<ColliderHandle> = (self.physics.colliders.iter())
+            .filter_map(is_level)
+            .collect();
+        for handle in level {
+            self.physics.remove_collider(handle);
+        }
+        self.faces.clear();
+        self.corners.clear();
+        self.cells.clear();
+        self.wide.clear();
+        for ragdoll in self.ragdolls.iter().flatten() {
+            for handle in &ragdoll.bodies {
+                let Some(body) = self.physics.bodies.get_mut(*handle) else {
+                    continue;
+                };
+                let at = by.then(frame(body.position()));
+                let along = by.rotation * vec3(body.linvel());
+                let around = by.rotation * vec3(body.angvel());
+                body.set_position(pose(at), true);
+                body.set_linvel(vector(along), true);
+                body.set_angvel(vector(around), true);
+            }
+        }
+    }
+
     /// A ragdoll of `template`, with every body moving at `velocity`. Its
     /// bodies start where `places` puts them (world, by part). They are
     /// then moved to meet at their joints (`joined`). The whole body is

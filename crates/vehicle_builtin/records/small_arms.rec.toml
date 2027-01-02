@@ -1,0 +1,11 @@
+schema = 1
+record = "kjk.vehicles:shot/small_arms"
+
+# What the blaster bolt of a character does to a vehicle. No gun of a vehicle fires it, and the
+# bolt itself flies and is drawn as every bolt of a character. So the speed and the time mean
+# nothing here.
+[fields]
+speed_m_s = 100.0
+life_ms = 1000
+damage = 6
+damage_type = "kjk.vehicles:damage_type/small_arms"

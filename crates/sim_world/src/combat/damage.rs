@@ -539,17 +539,37 @@ pub enum FriendlyFire {
 impl FriendlyFire {
     #[inline]
     pub fn spares(self, relation: Relation) -> bool {
-        self == FriendlyFire::Off && matches!(relation, Relation::Itself | Relation::Party)
+        relation == Relation::Protected
+            || self == FriendlyFire::Off && matches!(relation, Relation::Itself | Relation::Party)
     }
 }
 
 /// How the attacker stands to the target (`module::relation`).
+///
+/// It answers two questions. [`wants_to_attack`](Self::wants_to_attack) says whether a character
+/// attacks on sight. [`crate::factions::may_hurt`] says whether an attack does damage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Relation {
     Itself,
     Party,
     Hostile,
-    Outsider { aimed: bool },
+    Outsider {
+        aimed: bool,
+    },
+    /// Nobody attacks on sight, but an attack does damage. A wanted character in the territory of
+    /// the faction that looks for it is an example.
+    Open,
+    /// No attack does damage, and nobody attacks on sight. One of the two is in a safe zone, or
+    /// the story protects it.
+    Protected,
+}
+
+impl Relation {
+    /// Whether the first one attacks the second one on sight.
+    #[inline]
+    pub fn wants_to_attack(self) -> bool {
+        self == Relation::Hostile
+    }
 }
 
 /// The second blade's own attack carried on a two-blade blow.
@@ -606,9 +626,28 @@ pub struct PreResolved {
     pub shield_drain: u16,
     pub first_attack: bool,
     pub off_hand: bool,
+    /// Nobody raises an alarm because of the blow.
+    pub silent: bool,
+    /// The blow is meant for exactly this target, so it hurts a neutral character too.
+    pub aimed: bool,
 }
 
 impl Source {
+    /// Whether nobody raises an alarm because of the blow.
+    pub fn is_silent(&self) -> bool {
+        matches!(self, Source::PreResolved(blow) if blow.silent)
+    }
+
+    /// How the attacker stands to the target for this blow. A mod can mean exactly this target.
+    pub fn relation(&self, relation: Relation) -> Relation {
+        match (self, relation) {
+            (Source::PreResolved(blow), Relation::Outsider { aimed }) => Relation::Outsider {
+                aimed: aimed || blow.aimed,
+            },
+            _ => relation,
+        }
+    }
+
     #[inline]
     pub fn is_weapon_like(&self) -> bool {
         match self {
@@ -839,6 +878,11 @@ pub fn strike_relation(
     attacker_target: Option<SimId>,
     target: Side,
 ) -> Relation {
+    // The safe zones and the story go before everything, also before an attack that a script
+    // orders and before friendly fire.
+    if standing.is_some_and(|standing| standing.protects(attacker.id, target.id)) {
+        return Relation::Protected;
+    }
     let aimed = !attacker.party && attacker_target == Some(SimId(target.id));
     match object::relation(standing, attacker, target) {
         Relation::Outsider { .. } => Relation::Outsider { aimed },
@@ -869,6 +913,10 @@ pub fn share_with_rules(
     if target.flags & flags::PLOT != 0 {
         return 0;
     }
+    // What a script of the story does in a scene still happens.
+    if relation == Relation::Protected && !matches!(source, Source::Script { staged: true, .. }) {
+        return 0;
+    }
     if let Source::Script { cast, .. } = source {
         let friends = matches!(relation, Relation::Party | Relation::Itself);
         if !(*cast && friends) {
@@ -886,7 +934,8 @@ pub fn share_with_rules(
         Source::Weapon { area: true, .. } | Source::Power { area: true, .. } | Source::Blast { .. }
     );
     match (relation, mode) {
-        (Relation::Hostile, _) => 1000,
+        (Relation::Hostile | Relation::Open, _) => 1000,
+        (Relation::Protected, _) => 0,
         (Relation::Outsider { aimed: false }, _) => 0,
         (Relation::Outsider { aimed: true }, _) if area => 0,
         (Relation::Outsider { aimed: true }, _) => 1000,

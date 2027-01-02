@@ -227,6 +227,12 @@ pub trait SimV7Host {
         false
     }
     fn emit_sim_cmd(&mut self, mod_index: u32, cmd: ValidatedSimCmd) -> Result<(), i32>;
+    /// Runs `f` with the values, the events and the notices of the mod `mod_index`, for the
+    /// capabilities `kjk.store@1` and `kjk.interop@1`. A host without them runs nothing.
+    fn with_cold(&mut self, _mod_index: u32, _f: &mut dyn FnMut(&mut crate::cold_cx::ColdCx<'_>)) {}
+    /// The call of a hook of the mod `mod_index` is over. When it failed, everything that it
+    /// changed in `with_cold` is undone.
+    fn end_cold(&mut self, _mod_index: u32, _is_good: bool) {}
 }
 
 /// Authority-only combat tick hook (`kjk_combat_tick`, ABI v7).

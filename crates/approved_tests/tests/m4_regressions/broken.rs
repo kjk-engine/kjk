@@ -274,7 +274,7 @@ fn a_file_that_does_not_fit_is_refused() {
         change(&mut spec);
         sim::Portal::new(spec)
     }
-    fn cells(limit: u8) -> UniverseMode {
+    fn cells(limit: u16) -> UniverseMode {
         UniverseMode::MultiCell {
             max_active_cells: limit,
         }
@@ -283,7 +283,7 @@ fn a_file_that_does_not_fit_is_refused() {
     let cases: [(&str, Change); 15] = [
         ("cells", |head| head.mode = cells(0)),
         ("cells", |head| head.mode = cells(1)),
-        ("cells", |head| head.mode = cells(200)),
+        ("cells", |head| head.mode = cells(300)),
         ("cells", |head| head.mode = UniverseMode::SingleCell),
         ("run of ids", |head| {
             let ids = head.active_cells[&A].sources;

@@ -123,21 +123,95 @@ impl OverPlay {
 
     /// Loads and caches the standalone replacement layout for `surface`.
     fn custom_surface(&mut self, assets: &GuiAssets, surface: Surface) -> Option<Arc<Gui>> {
+        let read = || match surface {
+            Surface::VehicleLines => assets.vehicle_lines().map(|lines| lines.added),
+            _ => (assets.mod_standalone_layout(surface.layout_name())).map(|gui| gui.map(Arc::new)),
+        };
         self.custom_surfaces
             .entry(surface)
-            .or_insert_with(
-                || match assets.mod_standalone_layout(surface.layout_name()) {
-                    Ok(gui) => gui.map(Arc::new),
-                    Err(why) => {
-                        assets.warn_once(&format!(
-                            "replacement {} layout failed ({why}); falling back to stock",
-                            surface.as_str()
-                        ));
-                        None
-                    }
-                },
-            )
+            .or_insert_with(|| match read() {
+                Ok(gui) => gui,
+                Err(why) => {
+                    assets.warn_once(&format!(
+                        "replacement {} layout failed ({why}); falling back to stock",
+                        surface.as_str()
+                    ));
+                    None
+                }
+            })
             .clone()
+    }
+
+    /// The layout `gui` of a mod in the place of `surface`, with the values of the UI data
+    /// bus and the colours of `palette`.
+    fn replacement(
+        &mut self,
+        frame: &mut Frame<'_>,
+        window: (f32, f32),
+        (surface, gui, palette): (Surface, &Gui, crate::paint::Palette),
+    ) -> Option<DrawList> {
+        let (_, text_size) = physical_window(frame, window);
+        let key = CustomCacheKey {
+            window,
+            scale_factor: frame.scale_factor,
+            text_size,
+            game: frame.assets.game,
+            layout_generation: frame.assets.layout_generation(),
+            bus_revision: frame.vm.bus.revision(),
+            brush: frame.brush.steady(),
+            palette,
+        };
+        if let Some((cached_key, cached_list)) = self.custom_cache.get(&surface)
+            && cached_key == &key
+        {
+            return Some(cached_list.clone());
+        }
+        let (width, height) = gui.frame();
+        let scale = fit(window, (width as f32, height as f32)).0;
+        let vm = frame.vm;
+        let brush = frame.brush.steady();
+        let scale_factor = frame.scale_factor;
+        let list = sized(frame.assets, (window, scale_factor), scale, |assets, _| {
+            let mut list = DrawList::default();
+            let mut painter = brush.painter(assets, Source::Skin);
+            painter.palette = palette;
+            painter.bus = Some(&vm.bus);
+            painter.layout(
+                gui,
+                &|control| {
+                    let mut st = crate::paint::ControlState::default();
+                    vm.bus.apply_bindings(control, &mut st);
+                    st
+                },
+                &mut list,
+            );
+            Some(list)
+        })?;
+        self.custom_cache.insert(surface, (key, list.clone()));
+        Some(list)
+    }
+
+    /// The layout `surface` of mods for the display of the vehicle, while the player sits in one.
+    /// The game draws it together with its own lines about the vehicle, or in their place when the
+    /// mod says so (`replaces_vehicle_hud`). There is none without such a mod, or when its layout
+    /// cannot be read.
+    fn vehicle_layout(
+        &mut self,
+        (assets, surface): (&GuiAssets, Surface),
+        vm: &crate::vm::ViewModel,
+    ) -> Option<Arc<Gui>> {
+        let seated = vm.bus.get("core.vehicle.seated");
+        if !seated.is_some_and(crate::bus::BusValue::as_bool) {
+            return None;
+        }
+        self.custom_surface(assets, surface)
+    }
+
+    /// Whether a mod's layout stands in the place of the lines about the vehicle. A layout
+    /// that could not be read does not.
+    pub fn replaces_vehicle_hud(&self, assets: &GuiAssets) -> bool {
+        let read = self.custom_surfaces.get(&Surface::VehicleHud);
+        assets.replaces(Surface::VehicleHud) && !matches!(read, Some(None))
     }
 
     /// Page size for dialogue pagination: returns the configured `slots` of
@@ -423,47 +497,8 @@ impl OverPlay {
         if frame.assets.replaces(Surface::Dialog)
             && let Some(gui) = self.custom_surface(frame.assets, Surface::Dialog)
         {
-            let (_, text_size) = physical_window(frame, window);
             let palette = conversation_palette(frame);
-            let key = CustomCacheKey {
-                window,
-                scale_factor: frame.scale_factor,
-                text_size,
-                game: frame.assets.game,
-                layout_generation: frame.assets.layout_generation(),
-                bus_revision: frame.vm.bus.revision(),
-                brush: frame.brush.steady(),
-                palette,
-            };
-            if let Some((cached_key, cached_list)) = self.custom_cache.get(&Surface::Dialog)
-                && cached_key == &key
-            {
-                return Some(cached_list.clone());
-            }
-            let (width, height) = gui.frame();
-            let scale = fit(window, (width as f32, height as f32)).0;
-            let vm = frame.vm;
-            let brush = frame.brush.steady();
-            let scale_factor = frame.scale_factor;
-            let list = sized(frame.assets, (window, scale_factor), scale, |assets, _| {
-                let mut list = DrawList::default();
-                let mut painter = brush.painter(assets, Source::Skin);
-                painter.palette = palette;
-                painter.bus = Some(&vm.bus);
-                painter.layout(
-                    &gui,
-                    &|control| {
-                        let mut st = crate::paint::ControlState::default();
-                        vm.bus.apply_bindings(control, &mut st);
-                        st
-                    },
-                    &mut list,
-                );
-                Some(list)
-            })?;
-            self.custom_cache
-                .insert(Surface::Dialog, (key, list.clone()));
-            return Some(list);
+            return self.replacement(frame, window, (Surface::Dialog, &gui, palette));
         }
         let placed = self.dialog_placed(frame, window)?;
         let source = self.dialog.as_ref()?.as_ref()?.source;
@@ -574,6 +609,14 @@ impl OverPlay {
         kind: crate::bus::UiEventKind,
     ) -> Option<crate::hud_layer::Click> {
         self.follow_overrides(assets);
+        for surface in [Surface::VehicleLines, Surface::VehicleHud] {
+            if let Some(gui) = self.vehicle_layout((assets, surface), vm) {
+                let at = crate::hud_layer::in_frame(&gui, window, point);
+                if let Some(click) = crate::hud_layer::event_at(&gui, vm, at, kind) {
+                    return Some(click);
+                }
+            }
+        }
         if assets.replaces_hud()
             && let Some(gui) = self.custom_surface(assets, Surface::Hud)
         {
@@ -726,7 +769,8 @@ impl OverPlay {
         let covered = state.talking || state.minigame || state.faded;
         let shows = Shows {
             hud: hud.is_some() && !covered,
-            hidden: state.hidden || state.photo.is_some(),
+            hidden: state.hidden || state.seated || state.photo.is_some(),
+            display: !state.hidden && state.photo.is_none(),
             in_play: state.photo.is_none(),
             talking: state.talking,
             covered,
@@ -779,8 +823,12 @@ struct Shows {
     /// KOTOR's HUD was drawn, and no conversation, minigame or fade covers
     /// it.
     hud: bool,
-    /// The Hide interface key or photo mode hides the interface.
+    /// The Hide interface key, the seat of a vehicle or photo mode hides the
+    /// interface.
     hidden: bool,
+    /// The display of the vehicle that the player sits in shows. Only the Hide
+    /// interface key and photo mode hide it.
+    display: bool,
     /// Photo mode is off.
     in_play: bool,
     /// The main character is in a cinematic conversation.
@@ -822,9 +870,32 @@ struct Layer {
     draw: fn(&mut Drawing<'_, '_, '_>) -> Option<DrawList>,
 }
 
+/// What mods draw about the vehicle that the player sits in (`OverPlay::vehicle_layout`).
+fn vehicle_surface(drawing: &mut Drawing<'_, '_, '_>, surface: Surface) -> Option<DrawList> {
+    let (assets, vm) = (&*drawing.frame.assets, drawing.frame.vm);
+    let gui = drawing.over.vehicle_layout((assets, surface), vm)?;
+    let palette = drawing.frame.brush.palette;
+    let own = (surface, &*gui, palette);
+    drawing.over.replacement(drawing.frame, drawing.window, own)
+}
+
 /// The layers between KOTOR's HUD and the screens of the stack, under to
 /// over.
 const UNDER: &[Layer] = &[
+    Layer {
+        role: LayerRole::Under,
+        screen: HUD_LAYER,
+        layout: "vehicle_hud",
+        shows: |shows| shows.hud && shows.display,
+        draw: |drawing| vehicle_surface(drawing, Surface::VehicleHud),
+    },
+    Layer {
+        role: LayerRole::Under,
+        screen: HUD_LAYER,
+        layout: crate::vehicle_lines::LAYOUT,
+        shows: |shows| shows.hud && shows.display,
+        draw: |drawing| vehicle_surface(drawing, Surface::VehicleLines),
+    },
     Layer {
         role: LayerRole::Floaty,
         screen: "floaty",
@@ -962,6 +1033,9 @@ pub struct PlayState<'a> {
     pub faded: bool,
     /// The Hide interface key hid the interface.
     pub hidden: bool,
+    /// The player sits in a vehicle. The HUD hides then, because nothing on
+    /// it can be used. The vehicle has a display of its own.
+    pub seated: bool,
     /// Photo mode's corner lines, while photo mode is on.
     pub photo: Option<&'a photo::Lines>,
     /// The status summaries stand in the window's corner

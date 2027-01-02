@@ -23,6 +23,9 @@
 //!   objects made in the new module (`snapshot::Spawned`, from their
 //!   templates), keeping their ids, fights and sheets, on the next free
 //!   spots; the module left does not keep them;
+//! - a creature that one of them rides comes along with its riders in its
+//!   seats, made anew from its template like a companion. It stands where its
+//!   first rider would (`world::craft_mounts::Ride`);
 //! - a trigger leading out that the arrival stands in already counts the
 //!   player (and a guest's companion, as its seat) as inside, so arriving
 //!   never fires it (nor bounces the party back); any other is entered;
@@ -52,8 +55,10 @@ use crate::snapshot::{
     CellId, EntityState, Kind, ObjectState, Place, SimId, Snapshot, SnapshotHash, Stashed,
 };
 use crate::wire::{DecodeError, Reader, Writer, read_fixed, write_fixed};
-use crate::world::{Digests, Level, SimWorld, in_doorway};
+use crate::world::craft_mounts::Ride;
+use crate::world::{Digests, Level, OwnShip, SimWorld, craft_entity, in_doorway};
 use sim_core::OutOfLimits;
+use sim_world::craft::CraftState;
 
 /// Why an install (or a restore) did not happen. Nothing changed.
 #[derive(Debug, Clone, PartialEq)]
@@ -74,6 +79,8 @@ pub enum InstallError {
     Seat(Seat),
     /// A number is outside of its limits, such as that of the active cells.
     Limit(OutOfLimits),
+    /// The code of these mods works only while one area is active, and the world has several.
+    OneArea { mods: Vec<String> },
     /// A recording was made with stance sets that the level does not have
     /// exactly (`Recording::check_stances`). `missing` holds the names of the
     /// recording's sets that the level lacks. It is empty when the level only
@@ -117,6 +124,11 @@ impl fmt::Display for InstallError {
                 crate::world::MAX_SEATS - 1
             ),
             InstallError::Limit(broken) => broken.fmt(f),
+            InstallError::OneArea { mods } => write!(
+                f,
+                "several areas are active at once in this game, and these mods do not say that they work with that: {}. Turn them off, or ask their authors for `multi_cell = true` under `[streaming]` in `mod.toml`",
+                mods.join(", ")
+            ),
             InstallError::StanceSets { missing } if missing.is_empty() => f.write_str(
                 "this recording needs other Movie Duels stance sets than this machine has",
             ),
@@ -308,7 +320,10 @@ impl SimWorld {
             }
             _ => Vec::new(),
         };
+        // A host that keeps the events of mods goes on with that in the next module.
+        let kept = std::mem::take(&mut *self.world.resource_mut::<crate::events::KeptEvents>());
         *self = next;
+        *self.world.resource_mut::<crate::events::KeptEvents>() = kept;
         self.enter_module(carried);
         if let Some(report) = reconciled {
             self.reconciled_with(report);
@@ -316,6 +331,165 @@ impl SimWorld {
         self.dropped_code_with(dropped);
         self.arrival_fallback_with(fallback);
         Ok(after)
+    }
+}
+
+/// Those who come into a module from other cells of a universe.
+#[derive(Debug, Default)]
+pub(crate) struct Arriving {
+    /// The bodies that players play, by rising seat.
+    pub players: Vec<(Seat, SimId)>,
+    /// Their companions, and the own characters of players who play a companion.
+    pub companions: Vec<SimId>,
+    /// No other player is in the module.
+    pub is_first: bool,
+    /// The creatures that they ride. All of them stand on the ground until they have arrived.
+    pub rides: Vec<Ride>,
+}
+
+impl Arriving {
+    fn has(&self, id: SimId) -> bool {
+        self.companions.contains(&id)
+            || self.players.iter().any(|(_, own)| *own == id)
+            || self.rides.iter().any(|ride| ride.mount == id)
+    }
+}
+
+impl SimWorld {
+    /// Those in `who` have just come into this cell. They stand where an install puts the
+    /// party that arrives at the door or the waypoint `tag`, and the scripts of the module
+    /// hear of them.
+    pub(crate) fn receive(&mut self, tag: &str, who: &Arriving) {
+        let level = self.level().clone();
+        let here = self.snapshot();
+        let instances = Instances::in_snapshot(&level, &here);
+        let others: Vec<EntityState> = (here.entities.iter())
+            .filter(|entity| !who.has(entity.id))
+            .copied()
+            .collect();
+        let spot = level.module().map_or(
+            Spot {
+                position: [0.0; 3],
+                yaw: 0.0,
+            },
+            |module| {
+                let spot = arrival_spot(module, Some(tag), &instances, &others);
+                onto_walkmesh(&level, spot)
+            },
+        );
+        let states = level.states(objects(&others));
+        let stands = |entity: &&EntityState| matches!(entity.kind, Kind::Avatar(_));
+        let taken: Vec<([f32; 3], f32)> = (others.iter().filter(stands))
+            .filter_map(|entity| Some((entity.player?.origin, APART)))
+            .collect();
+        let count = who.players.len();
+        let placed = stand_players(&level, states.as_deref(), spot, &taken, count);
+        let by_index: std::collections::BTreeMap<u32, ObjectState> = objects(&others)
+            .map(|(index, state)| (index, *state))
+            .collect();
+        let object_state = |index: u32| {
+            let state = by_index.get(&index).copied();
+            state.unwrap_or_else(ObjectState::default)
+        };
+        let space_of = |entity: &EntityState| {
+            let facts = instances.of_entity(entity);
+            crate::world::strikes::humanoid_space(facts.map_or(0.0, |facts| facts.personal_space))
+        };
+        let mut stood: Vec<([f32; 3], f32)> = (placed.origins.iter())
+            .map(|origin| (*origin, crate::world::strikes::humanoid_space(0.0)))
+            .chain(others.iter().filter_map(|entity| {
+                let alive = entity.fighter.is_none_or(|fighter| fighter.alive());
+                alive.then_some((entity.player?.origin, space_of(entity)))
+            }))
+            .collect();
+        let mut at: Vec<(SimId, [f32; 3])> = (who.players.iter().map(|(_, id)| *id))
+            .zip(placed.origins.iter().copied())
+            .collect();
+        let mut passing = std::collections::BTreeMap::new();
+        for id in &who.companions {
+            let Some(entity) = here.entities.iter().find(|entity| entity.id == *id) else {
+                continue;
+            };
+            let space = space_of(entity);
+            let states = states.as_deref();
+            let origin = placed.companion(&level, states, &stood, space, &object_state);
+            stood.push((origin, space));
+            passing.insert(*id, inside_of(origin, &at));
+            at.push((*id, origin));
+        }
+        for ride in &who.rides {
+            // The creature stands where its first rider would.
+            let is_rider = |id: SimId| ride.riders.iter().any(|(rider, _)| *rider == id);
+            let Some((_, origin)) = at.iter().copied().find(|(id, _)| is_rider(*id)) else {
+                continue;
+            };
+            let on_foot: Vec<(SimId, [f32; 3])> = (at.iter())
+                .filter(|(id, _)| !is_rider(*id))
+                .copied()
+                .collect();
+            passing.insert(ride.mount, inside_of(origin, &on_foot));
+            at.push((ride.mount, origin));
+        }
+        let now_ms = here.time_ms;
+        let mut bodies = self.world.query::<(
+            &sim_world::Id,
+            &mut sim_world::Player,
+            Option<&mut sim_world::Fighting>,
+        )>();
+        for (id, mut player, fighting) in bodies.iter_mut(&mut self.world) {
+            let Some((_, origin)) = at.iter().find(|(of, _)| *of == id.0) else {
+                continue;
+            };
+            let command_angles = player.0.command_angles;
+            player.0 = MotionState::standing(*origin, spot.yaw);
+            player.0.command_angles = command_angles;
+            player.0.set_view([0.0, spot.yaw, 0.0]);
+            if let Some(passing) = passing.get(&id.0) {
+                player.0.jam.passing = *passing;
+            }
+            if let Some(mut fighting) = fighting
+                && let Some(fighter) = arrived(Some(fighting.0))
+            {
+                fighting.0 = fighter;
+            }
+        }
+        for ride in &who.rides {
+            ride.mount_up(&mut self.world);
+        }
+        self.enters_exits(&level, who);
+        if who.is_first {
+            let mut module = self.world.resource_mut::<crate::world::Module>();
+            module.fade = Some(crate::snapshot::Fade::level_load(now_ms));
+            module.world_fade_in = crate::snapshot::WorldFadeIn::AfterArrival;
+        }
+        let fallback = placed.fallback.map(|how| how.told(&level, &spot));
+        self.arrival_fallback_with(fallback);
+        self.greet(who);
+    }
+
+    /// Whoever arrives in a trigger that leads out, or in an open doorway, does not enter it.
+    fn enters_exits(&mut self, level: &Level, who: &Arriving) {
+        let world = &mut self.world;
+        let mut bodies = world.query::<(&sim_world::Id, &sim_world::Player)>();
+        let players: Vec<(u64, MotionState)> = (bodies.iter(world))
+            .filter_map(|(id, player)| {
+                let (seat, _) = who.players.iter().find(|(_, own)| *own == id.0)?;
+                Some((crate::party::bit(*seat), player.0))
+            })
+            .collect();
+        let mut objects = world.query::<&mut sim_world::Object>();
+        for mut object in objects.iter_mut(world) {
+            let Some(facts) = object.facts.clone() else {
+                continue;
+            };
+            let what = (facts.kind, object.index);
+            let inside = (players.iter())
+                .filter(|(_, player)| arrives_in_exit(level, what, &facts, &object.state, player))
+                .fold(0, |bits, (bit, _)| bits | bit);
+            if object.state.tenants | inside != object.state.tenants {
+                object.state.tenants |= inside;
+            }
+        }
     }
 }
 
@@ -441,6 +615,106 @@ fn companions(before: &Snapshot, old: Option<&Level>) -> Vec<(EntityState, Strin
         .collect()
 }
 
+/// The creatures that the players and `companions` ride in `before`, each with its template. A
+/// creature stays behind when `to`, the level that they go to, does not know its template.
+fn rides(
+    before: &Snapshot,
+    (from, to): (&Level, &Level),
+    companions: &[(EntityState, String)],
+) -> Vec<(Ride, EntityState, String)> {
+    let players = (before.entities.iter())
+        .filter(|entity| matches!(entity.kind, Kind::Avatar(_)))
+        .map(|entity| entity.id);
+    let who = players
+        .chain(companions.iter().map(|(entity, _)| entity.id))
+        .collect();
+    let rides = Ride::all_in(from.vehicles(), &before.crafts, &who);
+    if rides.is_empty() {
+        return Vec::new();
+    }
+    let instances = Instances::in_snapshot(from, before);
+    (rides.into_iter())
+        .filter_map(|ride| {
+            let mut all = before.entities.iter();
+            let mount = all.find(|entity| entity.id == ride.mount)?;
+            let facts = instances.of_entity(mount)?;
+            to.template(ObjectKind::Creature, &facts.template)?;
+            let mount = EntityState {
+                sheet: mount.sheet.or(facts.sheet),
+                ..*mount
+            };
+            Some((ride, mount, facts.template.clone()))
+        })
+        .collect()
+}
+
+/// Puts the riders of `ride` into their seats. The creature stands where the first of them
+/// stands in `entities`, and it looks along `yaw`. The answer is its body, and what all of them
+/// have of a craft. `state` is what the creature had.
+fn seated(
+    ride: &Ride,
+    level: &Level,
+    state: Option<&(SimId, CraftState)>,
+    (entities, yaw): (&mut [EntityState], f32),
+) -> Option<(MotionState, Vec<(SimId, CraftState)>)> {
+    let is_rider = |id: SimId| ride.riders.iter().any(|(rider, _)| *rider == id);
+    let (first, _) = ride.riders.first()?;
+    let first = entities.iter().find(|entity| entity.id == *first)?;
+    let origin = first.player?.origin;
+    let mut player = MotionState::standing(origin, yaw);
+    player.set_view([0.0, yaw, 0.0]);
+    let on_foot: Vec<(SimId, [f32; 3])> = (entities.iter())
+        .filter(|entity| matches!(entity.kind, Kind::Avatar(_)) && !is_rider(entity.id))
+        .filter_map(|entity| Some((entity.id, entity.player?.origin)))
+        .collect();
+    player.jam.passing = inside_of(origin, &on_foot);
+    let (own, riders) = ride.arrived(level.vehicles(), &state?.1, &player)?;
+    let mut crafts = vec![(ride.mount, own)];
+    for (who, state, at) in riders {
+        if let Some(entity) = entities.iter_mut().find(|entity| entity.id == who) {
+            entity.position = at;
+            if let Some(player) = &mut entity.player {
+                player.origin = math::scale(at, 1.0 / UNIT);
+            }
+            crafts.push((who, state));
+        }
+    }
+    Some((player, crafts))
+}
+
+/// Puts the ship of the players into the area with `players` and `companions` in its seats.
+/// Returns what all of them have of a craft.
+fn on_board(
+    entities: &mut Vec<EntityState>,
+    ship: &mut OwnShip,
+    ids: &mut sim_world::NextId,
+    (players, companions): (&[SimId], &[SimId]),
+) -> Vec<(SimId, CraftState)> {
+    let (Some(id), Some(body)) = (ids.take(), ship.craft.body) else {
+        return Vec::new();
+    };
+    let seated = ship.seat(id, players, companions);
+    let mut crafts: Vec<(SimId, CraftState)> = Vec::new();
+    for (who, on, at) in seated {
+        let Some(entity) = entities.iter_mut().find(|entity| entity.id == who) else {
+            continue;
+        };
+        entity.position = at;
+        if let Some(player) = &mut entity.player {
+            player.origin = math::scale(at, 1.0 / UNIT);
+        }
+        let state = CraftState {
+            attached: Some(on),
+            ..CraftState::default()
+        };
+        crafts.push((who, state));
+    }
+    entities.push(craft_entity(id, &body));
+    crafts.push((id, ship.craft.clone()));
+    crafts.sort_unstable_by_key(|(id, _)| *id);
+    crafts
+}
+
 /// The party members (`party`: each with its box origin, units) whose boxes
 /// a companion put at `origin` stands inside, as its `Jam::passing` names
 /// them. An arrival with no room round it (the narrow way into Taris's
@@ -466,6 +740,11 @@ fn arrived(fighter: Option<Fighter>) -> Option<Fighter> {
         if fighter.downed() {
             fighter.rise(crate::falls::RISE_HP, 0);
         }
+        // An unconscious one wakes, and no move of a mod goes on in another module.
+        if fighter.unconscious() {
+            fighter.rise(1, 0);
+        }
+        fighter.lock = None;
         fighter.hidden = false;
         // Leaving an area ends any in-progress fight and drops targets left behind.
         fighter.combat_until = 0;
@@ -536,10 +815,19 @@ pub(crate) fn assemble(
     // the troopers as they came and fell in the turret's fire, and its last
     // scene (turend, his) never began.
     let minigame = level.minigame().is_some();
-    let mut companions = if minigame {
-        Vec::new()
-    } else {
-        companions(before, old)
+    // Where ships fight, the companions who follow the players get the seats that are
+    // free. The others wait like those of a minigame.
+    let mut ship = OwnShip::of(level);
+    let mut companions = match (minigame, &ship) {
+        (true, None) => Vec::new(),
+        (true, Some(ship)) => {
+            let is_player = |entity: &&EntityState| matches!(entity.kind, Kind::Avatar(_));
+            let players = before.entities.iter().filter(is_player).count();
+            let mut companions = companions(before, old);
+            companions.truncate(ship.free_for_companions(players));
+            companions
+        }
+        (false, _) => companions(before, old),
     };
     for (id, template) in members.iter().filter(|_| !minigame) {
         if companions.iter().any(|(c, _)| c.id.0 == *id) {
@@ -574,13 +862,24 @@ pub(crate) fn assemble(
             companions.push((entity, template.clone()));
         }
     }
-    let following = |entity: &EntityState| companions.iter().any(|(c, _)| c.id == entity.id);
+    // The creatures that they ride come along too.
+    let rides = match old.filter(|_| !minigame) {
+        Some(old) => rides(before, (old, level), &companions),
+        None => Vec::new(),
+    };
+    let following = |entity: &EntityState| {
+        companions.iter().any(|(c, _)| c.id == entity.id)
+            || rides.iter().any(|(ride, ..)| ride.mount == entity.id)
+    };
     if let Some(current) = &before.place {
+        // A fight between ships begins anew each time, so its ships do not stay.
+        let is_fight = old.is_some_and(|old| old.ship_fight().is_some());
         let objects: Vec<EntityState> = before
             .entities
             .iter()
             .filter(|entity| {
-                matches!(entity.kind, Kind::Object(..))
+                (matches!(entity.kind, Kind::Object(..))
+                    || (entity.kind == Kind::Craft && !is_fight))
                     && !following(entity)
                     && !matches!(entity.going, Some(crate::snapshot::Going::Departs(_)))
             })
@@ -594,6 +893,12 @@ pub(crate) fn assemble(
             .collect();
         let mut stashed_ids: Vec<SimId> = objects.iter().map(|e| e.id).collect();
         stashed_ids.sort_unstable();
+        // Vehicles stay in the area. A seat of somebody who goes on is free when
+        // the party comes back (`craft_seats::vehicle_seats`).
+        let crafts = (before.crafts.iter())
+            .filter(|(id, _)| stashed_ids.binary_search(id).is_ok())
+            .cloned()
+            .collect();
         let stashed_all = crate::components::take_from_sections(&mut active_all, |eid| {
             stashed_ids.binary_search(&eid).is_ok()
         });
@@ -610,6 +915,7 @@ pub(crate) fn assemble(
             authority_components: stashed_auth,
             // The arrival made the ones its stash entry had (`reconcile`).
             awaited: Vec::new(),
+            crafts,
         });
     }
     // The area as it was left, else its placements anew (new ids, in their
@@ -661,15 +967,24 @@ pub(crate) fn assemble(
     let made = stashed.as_ref().map_or(&[][..], |stashed| &stashed.spawned);
     let mut instances = Instances::of(level, made);
     let (mut returned_all, mut returned_auth) = (Vec::new(), Vec::new());
+    let mut crafts;
     let mut entities = match stashed {
         Some(stashed) => {
             returned_all = stashed.mod_components;
             returned_auth = stashed.authority_components;
+            crafts = stashed.crafts;
             stashed.entities
         }
         None => {
             let numbers: Vec<u32> = instances.placements().map(|(index, _)| index).collect();
-            anew(level, &instances, &numbers, &mut ids, &[])
+            let mut entities = anew(level, &instances, &numbers, &mut ids, &[]);
+            let started = crate::world::level_crafts(level, &mut ids);
+            entities.extend(started.iter().map(|(entity, _)| *entity));
+            crafts = started
+                .into_iter()
+                .map(|(entity, craft)| (entity.id, craft))
+                .collect();
+            entities
         }
     };
     stash.sort_by(|a, b| a.place.module.cmp(&b.place.module));
@@ -687,71 +1002,8 @@ pub(crate) fn assemble(
         _ => unreachable!("filtered to avatars"),
     });
     let count = avatars.len();
-    // The first seat stands where the arrival puts it when the walkmesh
-    // there is floor, though a body's box does not fit around it: KOTOR's
-    // walker is a point (TSL's Peragus stands the Exile in its kolto tank,
-    // and its waking scene moves the body out onto the floor). The other
-    // seats stand clear around it.
-    let own = (!avatars.is_empty())
-        .then(|| {
-            let fits = level.with(states.as_deref(), |world| {
-                spots(world, &spot, 1, &[], None, 0).is_some()
-            });
-            let [x, y, z] = spot.position;
-            let floor = level.nav()?.height([x, y, z], OWN_FLOOR_M, OWN_FLOOR_M)?;
-            (!fits).then(|| [x / UNIT, y / UNIT, floor / UNIT - motion::SOLE_Z])
-        })
-        .flatten();
-    let origins = level.with(states.as_deref(), |world| match own {
-        Some(own) => spots(world, &spot, count - 1, &[(own, APART)], None, RINGS).map(|rest| {
-            let mut all = vec![own];
-            all.extend(rest);
-            all
-        }),
-        None => spots(world, &spot, count, &[], None, RINGS),
-    });
-    // An arrival nowhere over its walkmesh (a cutscene module's entry off
-    // its rooms in other data than ours) stands the party round the
-    // walkmesh's closest face, crowded onto the face itself where no room
-    // is found round it; a module with no walkmesh, at the arrival itself:
-    // a transition always lands. Where the party stood is said
-    // (`SimWorld::arrival_fallback`), and the companions gather there.
-    let (origins, soles, fallback) = match origins {
-        Some(origins) => (origins, spot.position, None),
-        None => match level.nav().and_then(|nav| nav.closest(spot.position)) {
-            Some(face) => {
-                let moved = Spot {
-                    position: face,
-                    ..spot
-                };
-                let found = level.with(states.as_deref(), |world| {
-                    spots(world, &moved, count, &[], None, RINGS)
-                });
-                let how = if found.is_some() {
-                    "round the walkmesh's closest face"
-                } else {
-                    "crowded on the walkmesh's closest face"
-                };
-                let origins = found.unwrap_or_else(|| at_spot(&moved, count));
-                (origins, face, Some((how, face)))
-            }
-            None => (
-                at_spot(&spot, count),
-                spot.position,
-                Some((
-                    "at the arrival, the module having no walkmesh",
-                    spot.position,
-                )),
-            ),
-        },
-    };
-    let fallback = fallback.map(|(how, [x, y, z])| {
-        let [ax, ay, az] = spot.position;
-        format!(
-            "{}: the arrival ({ax:.2}, {ay:.2}, {az:.2}) is over no floor: the party stands {how} ({x:.2}, {y:.2}, {z:.2})",
-            module.name
-        )
-    });
+    let placed_players = stand_players(level, states.as_deref(), spot, &[], count);
+    let origins = &placed_players.origins;
     // The companions follow, made anew in this module from their templates,
     // each where the safe-location search stands it within `PARTY` of the
     // arrival (`PARTY`), clear of the seats, the area's living creatures and
@@ -760,7 +1012,6 @@ pub(crate) fn assemble(
     // stands on the last seat's place. The route leads to where the first
     // seat stands, which is on the floor even when the arrival point itself
     // is above it or inside a door.
-    let arrival = origins.first().copied().unwrap_or_else(|| origin_at(soles));
     let states_by_index: std::collections::BTreeMap<u32, ObjectState> = objects(&entities)
         .map(|(index, state)| (index, *state))
         .collect();
@@ -800,22 +1051,8 @@ pub(crate) fn assemble(
                 .get(index)
                 .map_or(0.0, |facts| facts.personal_space),
         );
-        let origin = level
-            .with(states.as_deref(), |world| {
-                stand_among_reachable(level, world, soles, &stood, (space, PARTY), &|stand| {
-                    crate::walk::leads(level, stand, arrival, &object_state)
-                })
-            })
-            .or_else(|| origins.last().copied())
-            .unwrap_or_else(|| {
-                at_spot(
-                    &Spot {
-                        position: soles,
-                        ..spot
-                    },
-                    1,
-                )[0]
-            });
+        let origin =
+            placed_players.companion(level, states.as_deref(), &stood, space, &object_state);
         stood.push((origin, space));
         let mut player = MotionState::standing(origin, spot.yaw);
         player.jam.passing = inside_of(origin, &party_at);
@@ -907,6 +1144,33 @@ pub(crate) fn assemble(
         entities[avatar] = swapped(a, c);
         entities[creature] = swapped(c, a);
     }
+    for (ride, mount, template) in &rides {
+        let made = crate::snapshot::Spawned {
+            kind: ObjectKind::Creature,
+            template: template.to_string(),
+            yaw: spot.yaw,
+            holds: Vec::new(),
+        };
+        let index = instances.make(level, made);
+        let state = (before.crafts.iter()).find(|(id, _)| *id == ride.mount);
+        let come = seated(ride, level, state, (&mut entities, spot.yaw));
+        let Some((player, own)) = come else {
+            continue;
+        };
+        crafts.extend(own);
+        entities.push(EntityState {
+            kind: Kind::Object(ObjectKind::Creature, index),
+            position: math::scale(player.origin, UNIT),
+            velocity: [0.0; 3],
+            player: Some(player),
+            object: Some(ObjectState::default()),
+            fighter: arrived(mount.fighter),
+            ..*mount
+        });
+    }
+    if !rides.is_empty() {
+        crafts.sort_unstable_by_key(|(id, _)| *id);
+    }
     // Arriving inside a trigger that leads out, or in an open door's
     // doorway, is not entering it (no bounce back): for each seat's player,
     // the companion a guest drives as its seat (`world::drivers`), and the
@@ -936,22 +1200,21 @@ pub(crate) fn assemble(
             continue;
         };
         for (bit, player) in &seats {
-            let inside = match kind {
-                ObjectKind::Trigger => {
-                    facts.exit().is_some()
-                        && level.in_trigger(facts, crate::math::scale(player.origin, UNIT))
-                }
-                ObjectKind::Door => {
-                    object.state != 0
-                        && facts.exit().is_some()
-                        && in_doorway(level, index, player.origin, player.maxs_z)
-                }
-                _ => false,
-            };
-            if inside {
+            if arrives_in_exit(level, (kind, index), facts, object, player) {
                 object.tenants |= bit;
             }
         }
+    }
+    if let Some(ship) = &mut ship {
+        let players: Vec<SimId> = avatars.iter().map(|avatar| avatar.id).collect();
+        let followers: Vec<SimId> = companions.iter().map(|(entity, _)| entity.id).collect();
+        crafts.extend(on_board(
+            &mut entities,
+            ship,
+            &mut ids,
+            (&players, &followers),
+        ));
+        crafts.sort_unstable_by_key(|(id, _)| *id);
     }
     entities.sort_by_key(|entity| entity.id);
     pulled_all.retain(|s| lifetime_of(s) == ComponentLifetime::Entity);
@@ -986,6 +1249,7 @@ pub(crate) fn assemble(
         // and what lies on the floor is the area left's.
         goods: Arc::new(crate::inventory::Goods {
             trades: Vec::new(),
+            offers: Vec::new(),
             floor: Vec::new(),
             empty: Vec::new(),
             ..(*before.goods).clone()
@@ -1001,8 +1265,8 @@ pub(crate) fn assemble(
         progress: before.progress.clone(),
         personas: before.personas.clone(),
         // A minigame's area starts its course; any other has none.
-        minigame: level
-            .minigame()
+        minigame: (level.minigame())
+            .filter(|_| level.ship_fight().is_none())
             .map(|rules| crate::minigame::Course::new(rules)),
         // Matches end with the module left (`State::leave_matches`, in
         // `enter_module`).
@@ -1039,6 +1303,8 @@ pub(crate) fn assemble(
         mod_nav_goals: Vec::new(),
         mod_facing_goals: Vec::new(),
         link_crossings: Vec::new(),
+        crafts,
+        shots: Vec::new(),
         // An arrival is never lost.
         lost: None,
         // A new area: no fight, no break, no proposal (`world::party`).
@@ -1047,6 +1313,7 @@ pub(crate) fn assemble(
         ready: None,
         // The companions stay kept for their seats.
         kept: before.kept.clone(),
+        absent: before.absent.clone(),
         // The party table names the leader's body again once the world
         // stands (`world::lent`).
         leading: None,
@@ -1070,9 +1337,200 @@ pub(crate) fn assemble(
         mod_kv: before.mod_kv.clone(),
         authority_kv: before.authority_kv.clone(),
         deferred_mod_events: before.deferred_mod_events.clone(),
+        // The sensors look around anew in the area that is entered.
+        contacts: Default::default(),
+        mod_data: before.mod_data.clone(),
         seats_held: before.seats_held,
     };
+    let fallback = placed_players.fallback;
+    let fallback = fallback.map(|how| how.told(level, &spot));
     Ok((after, reconciled, fallback))
+}
+
+/// Where the players of an arrival stand.
+struct Stood {
+    spot: Spot,
+    /// Their box origins, in units.
+    origins: Vec<[f32; 3]>,
+    /// Where the companions gather around them, in metres.
+    soles: [f32; 3],
+    /// Where the players stand instead, when the arrival is over no floor.
+    fallback: Option<Fallback>,
+}
+
+/// Where a party stands whose arrival is over no floor.
+struct Fallback {
+    how: &'static str,
+    at: [f32; 3],
+}
+
+impl Fallback {
+    /// What the host is told of it. `spot` is the arrival.
+    fn told(&self, level: &Level, spot: &Spot) -> String {
+        let ([ax, ay, az], [x, y, z], how) = (spot.position, self.at, self.how);
+        format!(
+            "{}: the arrival ({ax:.2}, {ay:.2}, {az:.2}) is over no floor: the party stands {how} ({x:.2}, {y:.2}, {z:.2})",
+            level.name()
+        )
+    }
+}
+
+/// Where the soles of a character are that comes to somebody who stands at `at` in `level` and
+/// looks along `yaw`. Everybody in `taken` keeps the place. `at` and the answer are in metres, and
+/// `taken` are the origins of the others in units.
+pub(crate) fn beside(level: &Level, at: [f32; 3], yaw: f32, taken: &[[f32; 3]]) -> [f32; 3] {
+    let spot = Spot {
+        position: [at[0], at[1], at[2] + motion::SOLE_Z * UNIT],
+        yaw,
+    };
+    let taken: Vec<_> = taken.iter().map(|origin| (*origin, APART)).collect();
+    let stood = stand_players(level, None, spot, &taken, 1);
+    let origin = stood.origins.first();
+    origin.map_or(spot.position, |origin| {
+        [
+            origin[0] * UNIT,
+            origin[1] * UNIT,
+            (origin[2] + motion::SOLE_Z) * UNIT,
+        ]
+    })
+}
+
+/// Finds places for `count` players who arrive at `spot`. `states` are those of the level's
+/// objects. `taken` are the places of others in the area, each with the distance to keep from
+/// it, in units.
+fn stand_players(
+    level: &Level,
+    states: Option<&[u8]>,
+    spot: Spot,
+    taken: &[([f32; 3], f32)],
+    count: usize,
+) -> Stood {
+    // The first seat stands where the arrival puts it when the walkmesh
+    // there is floor, though a body's box does not fit around it: KOTOR's
+    // walker is a point (TSL's Peragus stands the Exile in its kolto tank,
+    // and its waking scene moves the body out onto the floor). The other
+    // seats stand clear around it.
+    let own = (count > 0)
+        .then(|| {
+            let fits = level.with(states, |world| {
+                spots(world, &spot, 1, &[], None, 0).is_some()
+            });
+            let [x, y, z] = spot.position;
+            let floor = level.nav()?.height([x, y, z], OWN_FLOOR_M, OWN_FLOOR_M)?;
+            (!fits).then(|| [x / UNIT, y / UNIT, floor / UNIT - motion::SOLE_Z])
+        })
+        .flatten();
+    let origins = level.with(states, |world| match own {
+        Some(own) => {
+            let mut taken = taken.to_vec();
+            taken.push((own, APART));
+            spots(world, &spot, count - 1, &taken, None, RINGS).map(|rest| {
+                let mut all = vec![own];
+                all.extend(rest);
+                all
+            })
+        }
+        None => spots(world, &spot, count, taken, None, RINGS),
+    });
+    // An arrival nowhere over its walkmesh (a cutscene module's entry off
+    // its rooms in other data than ours) stands the party round the
+    // walkmesh's closest face, crowded onto the face itself where no room
+    // is found round it; a module with no walkmesh, at the arrival itself:
+    // a transition always lands. Where the party stood is said
+    // (`SimWorld::arrival_fallback`), and the companions gather there.
+    let (origins, soles, fallback) = match origins {
+        Some(origins) => (origins, spot.position, None),
+        None => match level.nav().and_then(|nav| nav.closest(spot.position)) {
+            Some(face) => {
+                let moved = Spot {
+                    position: face,
+                    ..spot
+                };
+                let found = level.with(states, |world| {
+                    spots(world, &moved, count, taken, None, RINGS)
+                });
+                let how = if found.is_some() {
+                    "round the walkmesh's closest face"
+                } else {
+                    "crowded on the walkmesh's closest face"
+                };
+                let origins = found.unwrap_or_else(|| at_spot(&moved, count));
+                (origins, face, Some((how, face)))
+            }
+            None => (
+                at_spot(&spot, count),
+                spot.position,
+                Some((
+                    "at the arrival, the module having no walkmesh",
+                    spot.position,
+                )),
+            ),
+        },
+    };
+    let fallback = fallback.map(|(how, at)| Fallback { how, at });
+    Stood {
+        spot,
+        origins,
+        soles,
+        fallback,
+    }
+}
+
+impl Stood {
+    /// Where a companion with the personal space `space` stands. `stood` are those who stand
+    /// there already.
+    fn companion(
+        &self,
+        level: &Level,
+        states: Option<&[u8]>,
+        stood: &[([f32; 3], f32)],
+        space: f32,
+        object_state: &dyn Fn(u32) -> ObjectState,
+    ) -> [f32; 3] {
+        let soles = self.soles;
+        let first = self.origins.first().copied();
+        let arrival = first.unwrap_or_else(|| origin_at(soles));
+        level
+            .with(states, |world| {
+                stand_among_reachable(level, world, soles, stood, (space, PARTY), &|stand| {
+                    crate::walk::leads(level, stand, arrival, object_state)
+                })
+            })
+            .or_else(|| self.origins.last().copied())
+            .unwrap_or_else(|| {
+                at_spot(
+                    &Spot {
+                        position: soles,
+                        ..self.spot
+                    },
+                    1,
+                )[0]
+            })
+    }
+}
+
+/// Whether somebody who arrives as `player` stands in a trigger that leads out of the module,
+/// or in the doorway of an open door that does. `index`, `facts` and `object` are those of
+/// the trigger or the door.
+fn arrives_in_exit(
+    level: &Level,
+    (kind, index): (ObjectKind, u32),
+    facts: &ObjectData,
+    object: &ObjectState,
+    player: &MotionState,
+) -> bool {
+    match kind {
+        ObjectKind::Trigger => {
+            facts.exit().is_some()
+                && level.in_trigger(facts, crate::math::scale(player.origin, UNIT))
+        }
+        ObjectKind::Door => {
+            object.state != 0
+                && facts.exit().is_some()
+                && in_doorway(level, index, player.origin, player.maxs_z)
+        }
+        _ => false,
+    }
 }
 
 /// The module's creatures stood where KOTOR's area loader stands them, one

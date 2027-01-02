@@ -93,8 +93,10 @@ use sim::module::ObjectKind;
 use sim::{SimId, Snapshot};
 
 use crate::cast::BodyRoots;
+use crate::doorways::Twins;
 use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
+use crate::left_scenes::TakenAlong;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::model_fx;
@@ -754,6 +756,39 @@ pub struct ScriptFx {
 }
 
 impl ScriptFx {
+    /// The effects go on in the scene after a step through a doorway, on the
+    /// bodies that the characters have there. One on somebody who has none yet
+    /// ends.
+    fn go_on(&mut self, along: &TakenAlong<'_>, commands: &mut Commands) {
+        let point = |anchor: &mut Anchor| {
+            if let Anchor::At(at) = anchor {
+                *at = along.by.transform_point3(*at);
+            }
+        };
+        self.asked
+            .iter_mut()
+            .for_each(|asked| point(&mut asked.anchor));
+        self.held
+            .iter_mut()
+            .for_each(|held| point(&mut held.anchor));
+        self.live.retain_mut(|live| {
+            point(&mut live.anchor);
+            if live.hung {
+                return live.spawned.go_on_hung(along, commands);
+            }
+            let twin = |was: Option<Entity>| match was {
+                Some(was) => along.twin(was).map(Some),
+                None => Some(None),
+            };
+            let (Some(follows), Some(aims_at)) = (twin(live.follows), twin(live.aims_at)) else {
+                return false;
+            };
+            (live.follows, live.aims_at) = (follows, aims_at);
+            live.spawned.go_on(along, commands);
+            true
+        });
+    }
+
     /// The glows on characters and objects, for their drawing.
     pub fn glows_mut(&mut self) -> &mut [LiveGlow] {
         &mut self.glows
@@ -806,7 +841,12 @@ fn sound_name(resref: &str) -> String {
 /// `visualeffects.2da`'s rows that draw or sound anything, by their labels
 /// (the effects' numbers).
 fn table(installer: &Installer, module: &str) -> BTreeMap<u16, Row> {
-    let read = || installer.resolver(module).ok()?.two_da("visualeffects");
+    let read = || {
+        installer
+            .resolver_of_place(module)
+            .ok()?
+            .two_da("visualeffects")
+    };
     read().map_or_else(BTreeMap::new, |table| rows(&table))
 }
 
@@ -875,6 +915,60 @@ fn rows(table: &fmt_odyssey::twoda::TwoDa) -> BTreeMap<u16, Row> {
             active.then_some((id, found))
         })
         .collect()
+}
+
+/// The probes of the effects where there is no module (`kjk sim probes --only "effects outside of
+/// areas"`), for each game on this machine. Open space, the room of a ship and a port that a mod
+/// made have the script effects, the blaster bolts and the grenades of the game. A shield of a
+/// character keeps its model, its texture and its sound there.
+#[cfg(feature = "probes")]
+pub fn outside_of_areas_probes() -> sim::probe::Checks {
+    use sim::probe::check;
+    use vfs::Game;
+    const PLACES: [&str; 4] = ["space", "space7", "inside1a2b", "port:dantooine"];
+    // `VFX_DUR_SHIELD_RED_MARK_II`, which has the sphere of an energy shield.
+    const SHIELD: u16 = 2034;
+    let discovery = crate::discover();
+    let games = [(Game::Kotor1, "end_m01aa"), (Game::Kotor2, "001ebo")];
+    let mut checks = Vec::new();
+    for (game, module) in games {
+        let anims = Arc::new(sim::motion::AnimTable::stand_in());
+        let Ok(installer) = Installer::without_import(&discovery, game, anims) else {
+            continue;
+        };
+        let counts = |place: &str| {
+            let effects = table(&installer, place);
+            let shield = effects.get(&SHIELD);
+            let models = shield.into_iter().flat_map(Row::models);
+            let sounds = shield.into_iter().flat_map(Row::sounds);
+            [
+                effects.len(),
+                crate::blaster_view::feat_models(&installer, place).len(),
+                crate::grenade_view::table(&installer, place).len(),
+                models
+                    .filter(|name| read(&installer, place, name).is_some())
+                    .count(),
+                sounds
+                    .filter(|name| read_sound(&installer, place, name).is_some())
+                    .count(),
+            ]
+        };
+        let expected = counts(module);
+        let found = PLACES.map(|place| (place, counts(place)));
+        let passed = expected.iter().all(|&count| count > 0)
+            && found.iter().all(|(_, counts)| *counts == expected);
+        checks.push((
+            match game {
+                Game::Kotor1 => "k1: effects, bolts and grenades without a module",
+                _ => "tsl: effects, bolts and grenades without a module",
+            },
+            check(passed, format!("{module} {expected:?}, {found:?}")),
+        ));
+    }
+    if checks.is_empty() {
+        checks.push(("an install", check(true, "none on this machine".into())));
+    }
+    checks
 }
 
 /// The screen shake's probes (`kjk sim probes --only "screen shake"`):
@@ -1040,7 +1134,7 @@ pub(crate) fn lasting_glow(resolver: &vfs::resolver::Resolver, effect: u16) -> O
 
 /// Model `name` and its textures, read for `module`.
 pub(crate) fn read(installer: &Installer, module: &str, name: &str) -> Read {
-    let resolver = installer.resolver(module).ok()?;
+    let resolver = installer.resolver_of_place(module).ok()?;
     let model = fx_model::load(&resolver, name, false)?;
     let textures = fx_model::textures(&resolver, std::iter::once(&model));
     Some((Arc::new(model), Arc::new(textures)))
@@ -1048,12 +1142,12 @@ pub(crate) fn read(installer: &Installer, module: &str, name: &str) -> Read {
 
 /// Texture `name`, read for `module`.
 fn read_texture(installer: &Installer, module: &str, name: &str) -> Option<TextureIr> {
-    crate::viewer::texture(&installer.resolver(module).ok()?, name)
+    crate::viewer::texture(&installer.resolver_of_place(module).ok()?, name)
 }
 
 /// Sound `resref`, read for `module`.
 fn read_sound(installer: &Installer, module: &str, resref: &str) -> Option<audio::Clip> {
-    let resolver = installer.resolver(module).ok()?;
+    let resolver = installer.resolver_of_place(module).ok()?;
     let bytes = crate::sound::kotor_file(&resolver, resref)?;
     audio::Clip::kotor(&bytes).ok()
 }
@@ -1557,6 +1651,7 @@ fn spawn<H: crate::model_spawn::RenderHub>(
         Query<&Children>,
         Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
+        Option<Res<Twins>>,
     ),
     requested_hooked: (
         ResMut<console::VfxRequests>,
@@ -1596,12 +1691,13 @@ fn spawn_with(
         ResMut<Cues>,
     ),
     (hitboxes, ambience): (Res<crate::cast::Hitboxes>, Res<crate::ambience::Ambience>),
-    (bodies, made, children, placed, globals): (
+    (bodies, made, children, placed, globals, twins): (
         Option<Res<BodyRoots>>,
         Option<Res<crate::made::Made>>,
         Query<&Children>,
         Query<(Entity, &SceneModel), Without<DormantCell>>,
         Query<&GlobalTransform>,
+        Option<Res<Twins>>,
     ),
     (mut requested, mut hooked, origin): (
         ResMut<console::VfxRequests>,
@@ -1612,6 +1708,13 @@ fn spawn_with(
 ) {
     let view = &mut *view;
     let hooked = std::mem::take(&mut hooked.0);
+    if let Some(step) = swap.step_since(view.generation)
+        && let Some((root, cell)) = roots.iter().next().zip(primary.cell())
+    {
+        view.generation = swap.generation;
+        let along = TakenAlong::new(step, (root, cell), twins.as_deref());
+        view.go_on(&along, &mut commands);
+    }
     if swap.generation != view.generation {
         // Their models went with the old scene; their sounds leave the bank.
         view.generation = swap.generation;
@@ -2585,7 +2688,7 @@ fn glow(
     view.screens.retain(|live| now < live.until);
     // The speed powers' widening and blur are not drawn over a
     // conversation.
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let mine = || {
         view.screens
             .iter()

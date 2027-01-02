@@ -95,7 +95,7 @@ pub fn start(
     book: &rules::RuleBook,
 ) {
     // A grapple finisher holds its pair where it put them (`world::grapples`).
-    if !fighter.alive() || fighter.grapple.is_some() {
+    if !fighter.alive() || fighter.is_held() {
         return;
     }
     let push = &book.force.push.classic;

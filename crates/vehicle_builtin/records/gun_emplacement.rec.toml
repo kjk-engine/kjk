@@ -1,0 +1,39 @@
+schema = 1
+record = "kjk.vehicles:vehicle/gun_emplacement"
+
+# A gun that stands on the ground. It has no handling record, so nothing moves it. The gunner sits
+# behind the gun in the open. An enemy on foot can also use it.
+[fields]
+name = "Gun emplacement"
+mass_kg = 2500
+hull = [
+    { at = [0.0, 0.0, -0.5], half = [0.9, 0.9, 0.4] },
+    { at = [0.0, 0.0, 0.1], half = [0.35, 0.35, 0.3] },
+]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    { at = [0.0, 0.0, -0.78], half = [0.9, 0.9, 0.12], kind = "cylinder", along = "z", color = [0.3, 0.33, 0.38] },
+    { at = [0.0, 0.0, -0.6], half = [0.65, 0.65, 0.08], kind = "cylinder", along = "z", color = [0.6, 0.36, 0.18] },
+    { at = [0.0, 0.0, -0.1], half = [0.28, 0.28, 0.5], kind = "cylinder", along = "z", color = [0.42, 0.46, 0.52] },
+    { at = [0.5, 0.0, 0.0], half = [0.05, 0.75, 0.4], turn_deg = [0.0, -15.0, 0.0], color = [0.42, 0.46, 0.52] },
+]
+hull_points = 600
+armour = "medium"
+signature = 0.3
+
+[fields.seats.gunner]
+kind = "gunner"
+at = [-0.75, 0.0, 0.0]
+channels = ["turret", "weapon.0"]
+open = true
+exits = [[-1.6, 0.0, -0.9], [-0.7, 1.5, -0.9], [-0.7, -1.5, -0.9]]
+
+[fields.hardpoints.gun]
+kinds = ["weapon"]
+size = 2
+at = [0.0, 0.0, 0.75]
+half = [0.5, 0.5, 0.35]
+arc = { yaw_deg = [-120.0, 120.0], pitch_deg = [-15.0, 80.0], turn_deg_s = 90.0 }
+
+[fields.loadout]
+gun = "kjk.vehicles:part/twin_laser_turret"

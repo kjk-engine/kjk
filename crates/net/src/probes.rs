@@ -22,6 +22,7 @@
 //!   peers that break them;
 //! - `rate`: the reliable channel's rate over slow, lossy and changing links;
 //! - `loopback`: two links over `io::Loopback`;
+//! - `flood`: a real socket that always has one more datagram;
 //! - `determinism`: the same seed gives the same bytes;
 //! - `mutation`: a million seeded corruptions of recorded packets through
 //!   every decoder and both state machines, counting panics (must be 0)
@@ -32,7 +33,7 @@ mod rate;
 use crate::handshake::{
     self, Client, Credentials, Dropped, Event, GameFingerprint, JoinKey, Refusal,
 };
-use crate::io::{Clock, Loopback, SimNet};
+use crate::io::{Clock, Loopback, MAX_READS_IN_A_ROW, SimNet, Socket, Udp};
 use crate::link::{self, Config, Link, LinkError, MAX_IN_FLIGHT, MAX_WINDOW_BYTES};
 use crate::netem::{Conditions, Shaper, ShaperStats};
 use crate::session::msg::Message;
@@ -42,6 +43,7 @@ use crate::wire::{
 };
 use crate::{MAX_DATAGRAM, NetTime, Peer, Transport};
 use sim::SimRng;
+use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -144,10 +146,12 @@ pub fn groups() -> Vec<Group> {
         ("link rules", link_rules),
         ("rate", rate::probe_rate_adapts),
         ("loopback", loopback),
+        ("flood", flood),
         ("determinism", determinism),
         ("mutation", || mutation(MUTATIONS)),
         ("save copies", crate::session::probes::copy_probes),
         ("seats", crate::session::probes::seat_probes),
+        ("notices", crate::session::notice_probes::run),
         (
             "transport fixes",
             crate::session::probes::transport_fix_probes,
@@ -155,6 +159,7 @@ pub fn groups() -> Vec<Group> {
         ("rewinds", crate::session::rewind_probes::probes),
         ("cells", crate::session::cells_probes::probes),
         ("rows", crate::codec::rows_probes::probes),
+        ("far ships", crate::session::drawn_probes::probes),
     ];
     #[cfg(feature = "relay")]
     let list = {
@@ -1045,6 +1050,12 @@ pub fn handshake() -> Probes {
         Refusal::Plan("missing end_m01aa.rim".to_string()),
         Refusal::Kicked("too many cookies".to_string()),
         Refusal::HostQuit,
+        Refusal::Moved {
+            to: SocketAddr::from(([192, 0, 2, 7], 29_170)),
+        },
+        Refusal::Moved {
+            to: SocketAddr::from(([0x2001, 0xdb8, 0, 0, 0, 0, 0, 9], 1)),
+        },
     ] {
         let expected = want.clone();
         let mut refuse = |_: Peer, _: u64, _: &Credentials| Err(expected.clone());
@@ -1748,6 +1759,7 @@ fn variant(refusal: &Refusal) -> &'static str {
         Refusal::RulesEdition { .. } => "rules edition",
         Refusal::SyncUnavailable => "sync unavailable",
         Refusal::CombatModes { .. } => "combat modes",
+        Refusal::Moved { .. } => "moved",
     }
 }
 
@@ -2397,6 +2409,75 @@ pub fn loopback() -> Probes {
         format!("{delivered} delivered, {wrong} wrong, {} dropped", a.dropped()),
     );
     probes
+}
+
+/// A sender who is always faster than the reader, over real sockets of this
+/// computer. A host reads until nothing is there, and only then plays its next
+/// tick.
+pub fn flood() -> Probes {
+    let mut probes = Probes::default();
+    let expects = "a loop that reads until nothing is there ends after 1,024 datagrams, also when most of them are too long, and the next loop reads again";
+    let (passed, saw) = match flooded() {
+        Ok(reads) => {
+            let most = u64::from(MAX_READS_IN_A_ROW);
+            let is_right = |[first, second, long]: &[u64; 3]| {
+                *first == most && *second == most && *long == most / 4
+            };
+            (
+                reads.iter().all(is_right),
+                format!("read before each end: {reads:?} (plain, again, three of four too long)"),
+            )
+        }
+        Err(why) => (false, format!("no socket: {why}")),
+    };
+    probes.check("a flood of datagrams", expects, passed, saw);
+    probes
+}
+
+/// The datagrams that one loop reads from a socket alone and from the socket of
+/// a session: two loops with plain datagrams, and one with three long ones
+/// before each plain one.
+fn flooded() -> std::io::Result<[[u64; 3]; 2]> {
+    /// A loop that is still reading then does not end at all.
+    const GIVES_UP: u64 = 20_000;
+    /// How many rounds the sender is ahead of the reader. A Mac takes a moment to deliver a
+    /// datagram to another socket of the same computer.
+    const AHEAD: u64 = 100;
+    const DELIVERED: std::time::Duration = std::time::Duration::from_millis(50);
+    let clock: Clock = Arc::new(|| NetTime(0));
+    let bind = || Udp::bind((std::net::Ipv4Addr::LOCALHOST, 0).into(), clock.clone());
+    let sender = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
+    let reads = |to: Peer, end: &mut dyn Transport, long: u64| -> std::io::Result<u64> {
+        let Peer::Addr(to) = to else { return Ok(0) };
+        let send = || -> std::io::Result<()> {
+            for _ in 0..long {
+                sender.send_to(&[0; MAX_DATAGRAM + 1], to)?;
+            }
+            sender.send_to(&[0; 32], to).map(drop)
+        };
+        (0..AHEAD).try_for_each(|_| send())?;
+        std::thread::sleep(DELIVERED);
+        let mut reads = 0;
+        while reads < GIVES_UP {
+            send()?;
+            if end.recv().is_none() {
+                break;
+            }
+            reads += 1;
+        }
+        // The rest is read, so that the next loop begins with an empty socket.
+        std::thread::sleep(DELIVERED);
+        while end.recv().is_some() {}
+        while end.recv().is_some() {}
+        Ok(reads)
+    };
+    let (mut alone, inner) = (bind()?, bind()?);
+    let (to_alone, to_session) = (alone.local(), inner.local());
+    let mut session = Socket::udp(inner);
+    let all = |to, end: &mut dyn Transport| -> std::io::Result<[u64; 3]> {
+        Ok([reads(to, end, 0)?, reads(to, end, 0)?, reads(to, end, 3)?])
+    };
+    Ok([all(to_alone, &mut alone)?, all(to_session, &mut session)?])
 }
 
 // ---------------------------------------------------------------------------

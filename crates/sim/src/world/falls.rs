@@ -13,6 +13,8 @@
 //! 5. new revives start: a seat's acting body holding use with a downed
 //!    party member ahead in reach, the nearest;
 //! 6. out of combat (`super::InCombat`), the downed get up with `RISE_HP`.
+//!
+//! A project can want something else than the loss (`defeat`).
 
 use bevy_ecs::prelude::*;
 
@@ -64,14 +66,19 @@ pub(super) fn falls(
     clock: Res<Clock>,
     inputs: Res<Inputs>,
     level: Res<Static>,
-    (in_combat, rulebook, party_view): (
+    (in_combat, rulebook, hooks, party_view): (
         Res<super::InCombat>,
         Res<super::RuleBookRes>,
+        Res<crate::hooks::Hooks>,
         Option<Res<sim_world::UniversePartyView>>,
     ),
     scripts: Res<super::scripts::Scripts>,
     mut notices: ResMut<Notices>,
-    (mut lost, mut reviving): (ResMut<Lost>, ResMut<Reviving>),
+    (mut lost, mut reviving, mut helped): (
+        ResMut<Lost>,
+        ResMut<Reviving>,
+        ResMut<sim_world::Helped>,
+    ),
     mut actors: Query<(
         &Id,
         Option<&Avatar>,
@@ -80,8 +87,10 @@ pub(super) fn falls(
         &mut Player,
         &mut Fighting,
     )>,
+    riders: Query<&Id, With<sim_world::craft::Attached>>,
 ) {
     let book = &rulebook.0;
+    let can_lose = hooks.session.defeat == sim_core::campaign::DefeatRule::LoadSave;
     reviving.0 = 0;
     let now = clock.time_ms;
     let mut rows: Vec<Row> = actors.iter_mut().collect();
@@ -101,14 +110,19 @@ pub(super) fn falls(
     if let Some(arena) = level.0.arena_rules() {
         let seats = acting(&rows, super::lent(&scripts.state.party));
         arena_downs(&mut rows, &seats, &inputs.0, anims, now);
-        arena_falls(arena, &mut rows, &party, anims, now, book);
+        let aboard: Vec<SimId> = riders.iter().map(|id| id.0).collect();
+        arena_falls(arena, &mut rows, (&party, &aboard), anims, now, book);
         return;
     }
     // The step after the last fell: the module's `Mod_OnPlrDeath`, raised
     // the step a player falls, may raise them first (`scripts`).
     // A death has no fall's time: its blow's event, this tick, says so.
+    // One who wakes by itself after a while is not lost.
     let down = |at: usize| {
         let fighter = &rows[at].5.0;
+        if fighter.faint.is_some_and(|faint| faint.until_ms.is_some()) {
+            return false;
+        }
         let now_fell = match &fighter.fallen {
             Some(fallen) => fallen.since_ms >= now,
             None => fighter
@@ -118,7 +132,7 @@ pub(super) fn falls(
         };
         !fighter.alive() && !now_fell
     };
-    if lost.0.is_none() && !party.is_empty() && party.iter().all(|&at| down(at)) {
+    if can_lose && lost.0.is_none() && !party.is_empty() && party.iter().all(|&at| down(at)) {
         lost.0 = Some(now);
     }
     if lost.0.is_some() {
@@ -131,18 +145,36 @@ pub(super) fn falls(
         return;
     }
     let seats = acting(&rows, super::lent(&scripts.state.party));
-    chosen(&mut rows, &seats, &inputs.0, now, &mut notices.0, book);
-    revive(&mut rows, &seats, anims, now, &mut reviving.0, book);
+    let changed = &*scripts.state.reputation;
+    chosen(
+        &mut rows,
+        (&seats, changed),
+        &inputs.0,
+        now,
+        &mut notices.0,
+        book,
+    );
+    let done = revive(
+        &mut rows,
+        (&seats, changed),
+        anims,
+        now,
+        &mut reviving.0,
+        book,
+    );
+    if changed.allegiances.is_some() {
+        helped.0.extend(done);
+    }
     let any_in_combat = in_combat.0 || party_view.as_deref().is_some_and(|v| v.any_in_combat);
     if !any_in_combat {
         let down_min_ms = book.downed.rising.down_min_ms;
         for &at in &party {
-            let (.., player, fighting) = &mut rows[at];
+            let (id, .., player, fighting) = &mut rows[at];
             let due = fighting
                 .0
                 .fallen
                 .is_some_and(|fallen| now >= fallen.since_ms + down_min_ms);
-            if due {
+            if due && !defeat::is_held(id.0, &fighting.0) {
                 stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
             }
         }
@@ -193,21 +225,22 @@ fn arena_downs(
 }
 
 /// An arena's falls (`super::arena`): a body under the pit's floor dies
-/// there (the party's goes down), and the party's down come back whole at
+/// there (the party's goes down), except for those `aboard` of a vehicle. The
+/// party's down come back whole at
 /// the respawn point once they have lain `respawn_ms`; one an order downed
 /// (`arena_downs`) gets up where it lies once its revive is done.
 fn arena_falls(
     arena: &super::arena::Rules,
     rows: &mut [Row],
-    party: &[usize],
+    (party, aboard): (&[usize], &[SimId]),
     anims: &AnimTable,
     now: u64,
     book: &rules::RuleBook,
 ) {
     let pit = arena.pit / collision::UNIT;
-    for (at, (.., player, fighting)) in rows.iter_mut().enumerate() {
+    for (at, (id, .., player, fighting)) in rows.iter_mut().enumerate() {
         let fighter = &mut fighting.0;
-        if player.0.origin[2] >= pit || !fighter.alive() {
+        if player.0.origin[2] >= pit || !fighter.alive() || aboard.contains(&id.0) {
             continue;
         }
         if party.contains(&at) {
@@ -215,7 +248,7 @@ fn arena_falls(
         } else {
             fighter.hp = 0;
             fighter.life = crate::combat::Life::Dead;
-            fighter.fallen = None;
+            (fighter.fallen, fighter.faint, fighter.lock) = (None, None, None);
         }
         player.0.flags |= motion::motion_flags::DEAD;
     }
@@ -359,10 +392,11 @@ fn begin(rows: &mut [Row], by: usize, at: usize, now: u64, book: &rules::RuleBoo
 /// The revives chosen in the target block (`Action::Revive`), in the
 /// order sent: each begins on its body, the seat's body letting go of any
 /// other it revives, when the body is a downed party member ahead in reach
-/// that no other revives; else the seat is told why not.
+/// that no other revives and that the rules of a duel or a war let it help;
+/// else the seat is told why not.
 fn chosen(
     rows: &mut [Row],
-    seats: &[(Seat, usize)],
+    (seats, changed): (&[(Seat, usize)], &crate::module::Adjustments),
     inputs: &TickInput,
     now: u64,
     notices: &mut Vec<(Seat, Notice)>,
@@ -385,7 +419,7 @@ fn chosen(
                     .fallen
                     .and_then(|fallen| fallen.revive)
                     .is_some_and(|revive| revive.by != reviver);
-                if other {
+                if other || !changed.lets_help(reviver.0, body.0) {
                     Some(Notice::CannotRevive)
                 } else if !rows[by].5.0.alive()
                     || ahead(&rows[by].4.0, &rows[at].4.0, book).is_none()
@@ -415,15 +449,17 @@ fn chosen(
     }
 }
 
-/// The revives (see the module documentation, 4 and 5).
+/// The revives (see the module documentation, 4 and 5). It gives who got
+/// whom up in this step.
 fn revive(
     rows: &mut [Row],
-    seats: &[(Seat, usize)],
+    (seats, changed): (&[(Seat, usize)], &crate::module::Adjustments),
     anims: &AnimTable,
     now: u64,
     reviving: &mut u64,
     book: &rules::RuleBook,
-) {
+) -> Vec<(SimId, SimId)> {
+    let mut done = Vec::new();
     let seat_of = |by: usize| {
         seats
             .iter()
@@ -435,6 +471,9 @@ fn revive(
         let Some(revive) = rows[at].5.0.fallen.and_then(|fallen| fallen.revive) else {
             continue;
         };
+        if revive.by == rows[at].0.0 {
+            continue;
+        }
         let by = rows.binary_search_by_key(&revive.by, |(id, ..)| id.0).ok();
         let keeps = by.and_then(|by| {
             let reviver = &rows[by];
@@ -451,7 +490,7 @@ fn revive(
                 && ahead(&reviver.4.0, &rows[at].4.0, book).is_some();
             on.then_some(seat)
         });
-        let (.., player, fighting) = &mut rows[at];
+        let (id, .., player, fighting) = &mut rows[at];
         match keeps {
             None => {
                 if let Some(fallen) = &mut fighting.0.fallen {
@@ -462,6 +501,7 @@ fn revive(
                 *reviving |= party::bit(seat);
                 if now >= revive.from_ms + u64::from(revive.needs_ms) {
                     stand_with_rules(&mut player.0, &mut fighting.0, anims, now, book);
+                    done.push((revive.by, id.0));
                 }
             }
         }
@@ -474,6 +514,7 @@ fn revive(
         }
         let nearest = (0..rows.len())
             .filter(|&at| rows[at].5.0.downed())
+            .filter(|&at| changed.lets_help(rows[by].0.0.0, rows[at].0.0.0))
             .filter_map(|at| ahead(&rows[by].4.0, &rows[at].4.0, book).map(|far| (far, at)))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let Some((_, at)) = nearest else { continue };
@@ -481,6 +522,7 @@ fn revive(
         *reviving |= bit;
         begin(rows, by, at, now, book);
     }
+    done
 }
 
 /// How long a reviver of rank `rank` holds use (ms).
@@ -495,3 +537,5 @@ pub fn revive_ms_with_rules(rank: u8, book: &rules::RuleBook) -> u32 {
         .saturating_sub(rev.rank_ms * u32::from(rank))
         .max(rev.least_ms)
 }
+
+pub mod defeat;

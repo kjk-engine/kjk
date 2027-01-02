@@ -67,30 +67,6 @@ pub fn lock<E>(shared: &Mutex<E>) -> MutexGuard<'_, E> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-#[cfg(windows)]
-struct WinTimerGuard;
-
-#[cfg(windows)]
-impl WinTimerGuard {
-    fn enter() -> Self {
-        // SAFETY: paired `timeBeginPeriod(1)` / `timeEndPeriod(1)` for the net thread lifetime.
-        unsafe {
-            windows_sys::Win32::Media::timeBeginPeriod(1);
-        }
-        Self
-    }
-}
-
-#[cfg(windows)]
-impl Drop for WinTimerGuard {
-    fn drop(&mut self) {
-        // SAFETY: pairs with `timeBeginPeriod(1)` in `WinTimerGuard::enter`.
-        unsafe {
-            windows_sys::Win32::Media::timeEndPeriod(1);
-        }
-    }
-}
-
 struct KeyframeWorker {
     jobs: Sender<EncodeJob>,
     done: Receiver<EncodedJob>,
@@ -222,8 +198,7 @@ impl NetThread {
         let handle = std::thread::Builder::new()
             .name("kjk-net".into())
             .spawn(move || {
-                #[cfg(windows)]
-                let _timer = WinTimerGuard::enter();
+                let _timer = net::io::FineTimer::start();
                 let mut arrived: Vec<Datagram> = Vec::new();
                 let mut leaving: Vec<(Peer, Vec<u8>)> = Vec::new();
                 let mut encode_jobs: Vec<EncodeJob> = Vec::new();

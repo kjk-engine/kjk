@@ -1734,6 +1734,14 @@ pub fn why_none(level: &Level, from: Vec3, to: Vec3) -> String {
     }
 }
 
+/// Whether a walk in `level` asks on which floor a corner or its goal is. The
+/// areas of the games have one floor, and their walks look from above only.
+/// The rooms of a ship can be over each other, and so can the floors that
+/// links join.
+fn tells_floors(level: &Level) -> bool {
+    level.nav().is_some_and(|nav| !nav.links.is_empty()) || crate::is_inside(level.name())
+}
+
 /// The first corner of `corners` (from `route`) a character at `at` has
 /// neither reached nor passed, if any; with `skip`, also one it is within
 /// a body and a half of (a corner a wall keeps it from, or a body standing
@@ -1776,10 +1784,10 @@ fn next_corner_index_profile(
             )
         })
     };
-    let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+    let tells_floors = tells_floors(level);
     let done = |index: usize| {
         let corner = corners[index];
-        if has_links && !on_floor_of(at, corner, book) {
+        if tells_floors && !on_floor_of(at, corner, book) {
             return false;
         }
         let near = if fresh && index == last {
@@ -2154,7 +2162,7 @@ impl WalkerExt for Walker {
         if math::flat_distance(self.goal, player.origin) > book.walking.route.arrived * REACHED {
             return false;
         }
-        if level.nav().is_some_and(|nav| !nav.links.is_empty()) {
+        if tells_floors(level) {
             on_floor_of(player.origin, self.goal, book)
         } else {
             true
@@ -2699,13 +2707,13 @@ impl WalkerPriv for Walker {
     /// Whether a body at `at` (its origin) has reached the corner it makes
     /// for short of the goal, where the walk plans on.
     fn turns_at(&self, level: &Level, at: Vec3, book: &rules::RuleBook) -> bool {
-        let has_links = level.nav().is_some_and(|nav| !nav.links.is_empty());
+        let tells_floors = tells_floors(level);
         let at_goal = math::flat_distance(self.goal, at) <= book.walking.route.arrived * REACHED
-            && (!has_links || on_floor_of(at, self.goal, book));
+            && (!tells_floors || on_floor_of(at, self.goal, book));
         !at_goal
             && self.waypoint.is_some_and(|corner| {
                 math::flat_distance(corner, at) <= REACHED
-                    && (!has_links || on_floor_of(at, corner, book))
+                    && (!tells_floors || on_floor_of(at, corner, book))
             })
     }
 

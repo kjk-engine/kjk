@@ -9,7 +9,7 @@
 //! beside the results, to see that what is drawn did not change.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -344,7 +344,98 @@ pub const SCENES: &[Scene] = &[
         setup: "wait 3s; camera -33.6 48.1 2.0 0 10 90",
         held_out: true,
     },
+    // The scenes of the drawing targets in space (`TARGETS`). They run when they are named, and
+    // with a preset of a target.
+    Scene {
+        name: "space_fleet",
+        why: "64 ships, a station 5 km away and a planet, seen from the cockpit of one of them",
+        args: &["play", "--stage", "fleet:grand_ammar@2"],
+        setup: "seat pilot; wait 1s; seat camera cockpit; ui look to 0 0",
+        held_out: true,
+    },
+    Scene {
+        name: "space_fleet_outside",
+        why: "the same from behind the ship, where all 64 ships are in the picture",
+        args: &["play", "--stage", "fleet:grand_ammar@2"],
+        setup: "camera -120 0 30 0 -3 70",
+        held_out: true,
+    },
 ];
+
+/// What a kind of computer has to reach in a scene of [`SPACE_SCENES`]. Each has a preset of its
+/// own with the settings and the size of the picture that such a computer uses. docs/VEHICLES.md
+/// has the same table ("Drawing targets").
+struct Target {
+    preset: &'static str,
+    /// The value of `KJK_STREAM_TIER`.
+    tier: &'static str,
+    /// Frames in a second.
+    fps: f64,
+    /// The time of the graphics card for one frame.
+    gpu_ms: f64,
+    /// Draw calls in one frame.
+    draws: f64,
+    /// Video memory that the game holds.
+    video_mb: f64,
+}
+
+const TARGETS: &[Target] = &[
+    Target {
+        preset: "space-potato",
+        tier: "potato",
+        fps: 40.0,
+        gpu_ms: 22.0,
+        draws: 1_500.0,
+        video_mb: 1_536.0,
+    },
+    Target {
+        preset: "space-standard",
+        tier: "standard",
+        fps: 60.0,
+        gpu_ms: 14.0,
+        draws: 3_000.0,
+        video_mb: 3_072.0,
+    },
+    Target {
+        preset: "space-high",
+        tier: "high",
+        fps: 120.0,
+        gpu_ms: 7.0,
+        draws: 6_000.0,
+        video_mb: 5_120.0,
+    },
+];
+
+/// The scenes that a preset of [`TARGETS`] runs when none is named.
+const SPACE_SCENES: [&str; 2] = ["space_fleet", "space_fleet_outside"];
+
+impl Target {
+    fn of(preset: &str) -> Option<&'static Target> {
+        TARGETS.iter().find(|target| target.preset == preset)
+    }
+
+    /// Compares what a scene measured with the target. A run without a window keeps to 60 frames in
+    /// a second, so its frame rate says nothing.
+    fn judge(&self, scene: &str, measured: &Measured, headless: bool, report: &mut Report) {
+        if !headless {
+            let fps = 1_000.0 / measured.mean_ms();
+            report.check(
+                fps >= self.fps,
+                format!("{scene}: {fps:.1} frames in a second, and {} are wanted", self.fps),
+            );
+        }
+        let limits = [
+            (measured.gpu_spans(), self.gpu_ms, "ms of the graphics card for a frame"),
+            (measured.draw_calls(), self.draws, "draw calls in a frame"),
+            (measured.video_mb(), self.video_mb, "MB of video memory"),
+        ];
+        for (found, most, what) in limits {
+            let is_right = found.is_some_and(|found| found <= most);
+            let found = found.map_or("unknown".to_string(), |found| format!("{found:.1}"));
+            report.check(is_right, format!("{scene}: {found} {what}, at most {most}"));
+        }
+    }
+}
 
 /// The settings a preset puts over the defaults (`settings.rs` keys).
 fn preset(name: &str) -> Option<Value> {
@@ -563,6 +654,50 @@ fn preset(name: &str) -> Option<Value> {
         }),
         // Steam Deck 1280x800 profiles: in-game Ultra (`rt_direct=auto`) and
         // true max (`rt_direct=all`), with every visual option pinned explicitly.
+        // The three computers of the drawing targets in space (`TARGETS`).
+        "space-potato" => json!({
+            "display.size": "1280x800",
+            "display.msaa": "taa_quality",
+            "display.shadows": "low",
+            "display.pbr": "false",
+            "display.contact_shadows": "false",
+            "display.ambient_occlusion": "off",
+            "display.rt_direct": "off",
+            "display.rt_gi": "false",
+            "display.rt_reflections": "false",
+            "display.ssr": "off",
+            "display.volumetrics": "off",
+            "display.soft_particles": "false",
+            "display.effects": "low",
+        }),
+        "space-standard" => json!({
+            "display.size": "1920x1080",
+            "display.msaa": "taa",
+            "display.shadows": "high",
+            "display.pbr": "true",
+            "display.contact_shadows": "true",
+            "display.ambient_occlusion": "medium",
+            "display.rt_direct": "off",
+            "display.rt_gi": "false",
+            "display.rt_reflections": "false",
+            "display.ssr": "off",
+            "display.volumetrics": "low",
+            "display.effects": "high",
+        }),
+        "space-high" => json!({
+            "display.size": "2560x1440",
+            "display.msaa": "taa",
+            "display.shadows": "high",
+            "display.pbr": "true",
+            "display.contact_shadows": "true",
+            "display.ambient_occlusion": "high",
+            "display.rt_direct": "off",
+            "display.rt_gi": "false",
+            "display.rt_reflections": "false",
+            "display.ssr": "full",
+            "display.volumetrics": "high",
+            "display.effects": "high",
+        }),
         "deck-ultra" => deck_preset("fsr_native", "auto"),
         "deck-max" => deck_preset("fsr_native", "all"),
         "deck-max-taa" => deck_preset("taa", "all"),
@@ -671,6 +806,21 @@ impl Measured {
                     .then(|| (pass, json!(values.iter().sum::<f64>() / values.len() as f64)))
             })
             .collect()
+    }
+
+    /// The draw calls of a frame, with those of the shadows.
+    fn draw_calls(&self) -> Option<f64> {
+        let passes = ["mask_draws", "prepass_draws", "transparent_draws"];
+        let others = passes.map(|pass| self.average(pass, "mean").unwrap_or(0.0));
+        let shadows = self.tiles().and_then(|tiles| tiles["calls"].as_f64());
+        let opaque = self.average("opaque_draws", "mean")?;
+        Some(opaque + others.iter().sum::<f64>() + shadows.unwrap_or(0.0))
+    }
+
+    /// The most video memory that the game held at the end of a window, in MB.
+    fn video_mb(&self) -> Option<f64> {
+        let held = |window: &Value| window["gpu_memory"]["allocated_mb"].as_f64();
+        self.windows.iter().filter_map(held).reduce(f64::max)
     }
 
     /// The GPU ms of every top-level pass timed, added up per frame.
@@ -846,6 +996,49 @@ fn saves_folder(root: &Path) -> Result<PathBuf, String> {
     Ok(ours)
 }
 
+/// Runs the game with what `command` says until it ends, or until `limit` is over. The folder of
+/// the run, and how the game ended. That is nothing when it had to be stopped.
+pub(crate) fn run_game(
+    command: &mut Command,
+    limit: Duration,
+) -> Result<(PathBuf, Option<ExitStatus>), String> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let started = Instant::now();
+    // Both pipes read on threads, so a full one never stalls the game.
+    let mut stdout = child.stdout.take().ok_or("no stdout")?;
+    let mut stderr = child.stderr.take().ok_or("no stderr")?;
+    let out = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
+        text
+    });
+    let err = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
+        text
+    });
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            break Some(status);
+        }
+        if started.elapsed() > limit {
+            let _ = child.kill();
+            let _ = child.wait();
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    let mut text = out.join().unwrap_or_else(|_| String::new());
+    text.push_str(&err.join().unwrap_or_else(|_| String::new()));
+    let folder = text
+        .lines()
+        .find_map(|line| line.strip_prefix("run folder: "))
+        .map(|folder| PathBuf::from(folder.trim()))
+        .ok_or_else(|| format!("named no run folder (exit {status:?})"))?;
+    Ok((folder, status))
+}
+
 fn run_scene(
     scene: &Scene,
     options: &BenchOptions,
@@ -875,48 +1068,18 @@ fn run_scene(
         .env("KJK_SAVES", saves)
         .env("KJK_MUTE", "1")
         .env("KJK_MOVIES", "0")
-        .env("KJK_UNCAPPED", "1")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("KJK_UNCAPPED", "1");
     if options.trace {
         command.env("KJK_PERF", "1");
     }
     if options.gpu {
         command.env("KJK_GPU_TIMES", "1");
     }
-    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    if let Some(target) = Target::of(&options.preset) {
+        command.env("KJK_STREAM_TIER", target.tier);
+    }
     let limit = Duration::from_secs(u64::from(options.warmup + options.seconds) + 240);
-    let started = Instant::now();
-    // Both pipes read on threads, so a full one never stalls the game.
-    let mut stdout = child.stdout.take().ok_or("no stdout")?;
-    let mut stderr = child.stderr.take().ok_or("no stderr")?;
-    let out = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut stdout, &mut text);
-        text
-    });
-    let err = std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = std::io::Read::read_to_string(&mut stderr, &mut text);
-        text
-    });
-    let status = loop {
-        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
-            break Some(status);
-        }
-        if started.elapsed() > limit {
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    };
-    let text = out.join().unwrap_or_else(|_| String::new()) + &err.join().unwrap_or_else(|_| String::new());
-    let folder = text
-        .lines()
-        .find_map(|line| line.strip_prefix("run folder: "))
-        .map(|folder| PathBuf::from(folder.trim()))
-        .ok_or_else(|| format!("named no run folder (exit {status:?})"))?;
+    let (folder, status) = run_game(&mut command, limit)?;
     let read = |name: &str| -> Option<Value> {
         let bytes = std::fs::read(folder.join(format!("{name}.json"))).ok()?;
         serde_json::from_slice(&bytes).ok()
@@ -968,6 +1131,9 @@ fn run_scene(
             }
             if let Some(rays) = dump["facts"].get("ray_structures") {
                 window["ray_structures"] = rays.clone();
+            }
+            if let Some(memory) = dump["facts"]["census"].get("gpu_memory") {
+                window["gpu_memory"] = memory.clone();
             }
             for key in ["view_particles", "level_particles"] {
                 if let Some(particles) = dump["facts"].get(key) {
@@ -1144,13 +1310,20 @@ fn depth_prepass_between(first: &Value, last: &Value) -> Option<Value> {
     }))
 }
 
-pub fn bench(options: BenchOptions) -> ExitCode {
+pub fn bench(mut options: BenchOptions) -> ExitCode {
     let mut report = Report::default();
+    let target = Target::of(&options.preset);
+    if target.is_some() {
+        options.gpu = true;
+        if options.scenes.is_empty() {
+            options.scenes = SPACE_SCENES.map(str::to_string).to_vec();
+        }
+    }
     let Some(mut settings_values) = preset(&options.preset) else {
         report.check(
             false,
             format!(
-                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, cloth-off, cloth-low, cloth-medium, cloth-high, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance, taa-sharpen-off)",
+                "{}: a preset (default, low, high, shadows-off, shadows-hard, shadows-soft, shadows-ultra, shadows-high-taa, classic, enhanced, effects-high, effects-low, ao-off, ao-on, cloth-off, cloth-low, cloth-medium, cloth-high, taa, taa-quality, taa-balanced, taa-performance, taa-ultra-performance, dlss-performance, taa-sharpen-off, space-potato, space-standard, space-high)",
                 options.preset
             ),
         );
@@ -1431,6 +1604,9 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                         );
                     }
                 }
+                if let Some(target) = target {
+                    target.judge(scene.name, &measured, options.headless, &mut report);
+                }
                 let mut row = json!({
                     "label": options.label,
                     "view_particles": particles,
@@ -1474,6 +1650,8 @@ pub fn bench(options: BenchOptions) -> ExitCode {
                     "gpu_fragments": measured.gpu("fragments"),
                     "cameras": measured.windows.last().map(|window| window["cameras"].clone()),
                 });
+                row["draw_calls"] = json!(measured.draw_calls());
+                row["video_mb"] = json!(measured.video_mb());
                 row["frame_gen"] = json!(measured.frame_gen);
                 row["latency"] = json!(measured.latency);
                 row

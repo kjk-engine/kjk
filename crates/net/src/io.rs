@@ -14,15 +14,17 @@
 pub mod relay;
 #[cfg(feature = "steam")]
 pub mod steam;
+mod timer;
 mod udp;
 
 #[cfg(feature = "relay")]
 pub use relay::{DEFAULT_RELAY_URL, RELAY_ENABLE_ENV, RELAY_URL_ENV, Relay, RelayConfig};
 #[cfg(feature = "steam")]
 pub use steam::{Steam, SteamLinkInfo, SteamStats};
+pub use timer::FineTimer;
 pub use udp::{
-    LARGE_RECV_BUFFER, LARGE_SEND_BUFFER, RECV_BUFFER, SEND_BUFFER, SocketConfig, Udp, UdpStats,
-    Waker,
+    LARGE_RECV_BUFFER, LARGE_SEND_BUFFER, MAX_READS_IN_A_ROW, RECV_BUFFER, SEND_BUFFER,
+    SocketConfig, Udp, UdpStats, Waker,
 };
 
 use crate::netem::{Conditions, Shaper, ShaperStats};
@@ -63,6 +65,9 @@ pub struct Socket {
     relay: Option<Relay>,
     /// Which transport is read first next (round-robin fairness).
     next_source: u8,
+    /// The datagrams read since `recv` last answered that nothing is there,
+    /// from all transports. At most `MAX_READS_IN_A_ROW`.
+    reads: u32,
     waker: Waker,
 }
 
@@ -76,6 +81,7 @@ impl Socket {
             #[cfg(feature = "relay")]
             relay: None,
             next_source: 0,
+            reads: 0,
             waker: Waker::new(),
         }
     }
@@ -89,6 +95,7 @@ impl Socket {
             #[cfg(feature = "relay")]
             relay: None,
             next_source: 1,
+            reads: 0,
             waker: Waker::new(),
         }
     }
@@ -102,6 +109,7 @@ impl Socket {
             steam: None,
             relay: Some(relay),
             next_source: 2,
+            reads: 0,
             waker: Waker::new(),
         }
     }
@@ -248,8 +256,16 @@ impl Socket {
         }
     }
 
+    /// Lets `recv` read `MAX_READS_IN_A_ROW` datagrams again.
+    fn begin_again(&mut self) {
+        self.reads = 0;
+        if let Some(udp) = &mut self.udp {
+            udp.begin_again();
+        }
+    }
+
     fn recv_udp(&mut self) -> Option<Datagram> {
-        self.udp.as_mut()?.recv()
+        self.udp.as_mut()?.read_next()
     }
 
     #[cfg(feature = "steam")]
@@ -299,6 +315,10 @@ impl Transport for Socket {
     }
 
     fn recv(&mut self) -> Option<Datagram> {
+        if self.reads == MAX_READS_IN_A_ROW {
+            self.begin_again();
+            return None;
+        }
         let start = self.next_source;
         self.next_source = (self.next_source + 1) % 3;
         for step in 0..3 {
@@ -327,9 +347,11 @@ impl Transport for Socket {
                 }
             };
             if got.is_some() {
+                self.reads += 1;
                 return got;
             }
         }
+        self.begin_again();
         None
     }
 }

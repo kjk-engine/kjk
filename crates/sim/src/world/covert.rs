@@ -38,6 +38,7 @@ use crate::combat::passive;
 use crate::combat::sheet::flags;
 use crate::input::{Seat, buttons};
 use crate::notice::{Notice, Notices};
+use crate::script;
 use crate::snapshot::SimId;
 
 /// The skill buttons a press of which does something.
@@ -100,26 +101,30 @@ pub(super) fn covert(
         let held = command & SKILL_BUTTONS;
         // Only a seat presses a key: a body no seat controls goes by its
         // mind, which presses neither.
-        let pressed = if keyed {
+        let is_free = fighter.lock.is_none();
+        let pressed = if keyed && is_free {
             held & !fighter.covert.held
         } else {
             0
         };
         fighter.covert.held = held;
+        // A mod can hide a character that could not hide by itself.
+        let is_forced = (scripts.state.last).contains_key(&(id.0.0, script::last::FORCED_STEALTH));
         if !fighter.alive() {
             fighter.covert.stealth = false;
             continue;
         }
         let mut tell = |line: u32| notices.0.push((seat, Notice::Line(line)));
         if fighter.covert.stealth {
-            let attacked = strikes_now(&sheet, fighter);
+            let attacked = is_free && strikes_now(&sheet, fighter);
             if attacked {
                 fighter.covert.opener_until = now + rulebook.0.stealth.mode.opener_ms;
             }
             // A shot or a grenade that left this step ends Stealth Mode
             // here: `firing` set `combat_until` on that step, and opened the
             // Sneak Attack Window (`Covert::attacked`).
-            let has_unit = sheet.flags & flags::STEALTH_UNIT != 0
+            let has_unit = is_forced
+                || sheet.flags & flags::STEALTH_UNIT != 0
                 || passive::stealth_without_unit(&sheet, game);
             if attacked
                 || fighter.combat_until > now

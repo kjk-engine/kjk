@@ -16,14 +16,19 @@ name = "kjk-studio"
 path = "src/kjk_studio.rs"
 
 [dependencies]
-kjk_studio = { path = "../kjk_studio" }
+kjk_studio = { path = "../kjk_studio", default-features = false }
 # The rendering systems in crates of their own (`kjk_game::systems`).
 game_grass = { path = "../game_grass" }
 game_effects.workspace = true
+game_space.workspace = true
 
 [features]
+default = ["space", "vehicles"]
+# The vehicles and the star systems that come with kjk.
+vehicles = ["kjk_studio/vehicles"]
+space = ["kjk_studio/space"]
 # Shaders read from disk instead of built in (`game/disk-shaders`).
-disk-shaders = ["kjk_studio/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders"]
+disk-shaders = ["kjk_studio/disk-shaders", "game_grass/disk-shaders", "game_effects/disk-shaders", "game_space/disk-shaders"]
 
 [lints]
 workspace = true

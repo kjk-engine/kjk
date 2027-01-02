@@ -20,12 +20,14 @@ use std::sync::Arc;
 
 use fmt_odyssey::dlg::{Call, Dlg, Link, Node, NodeFade};
 use script_ncs::vm::{ObjectId, Value};
+use sim_core::campaign::Conversations;
 
 use super::actions::Action;
 use super::engine::{Bound, Engine, int, last, object, text, truth};
 use super::party::Party;
 use super::{Event, Step, View, key};
 use crate::module::ObjectKind;
+use crate::shared::Shared;
 use crate::wire::{DecodeError, Reader, Writer};
 mod told;
 pub use told::*;
@@ -348,11 +350,18 @@ pub(super) fn bark(
 
 /// Whether one of `conversations` holds the world (S1): one holds every
 /// seat (`party`), or each of the seats' bodies (`seat_bodies`, at least
-/// one) stands in one. One in a cell that never stops (`runs_on`) does not
-/// count.
-fn holds_world(conversations: &[Conversation], seat_bodies: &[ObjectId]) -> bool {
+/// one) stands in one. With `stops_place` one of the bodies is enough. One in
+/// a cell that never stops (`runs_on`) does not count.
+fn holds_world(
+    conversations: &[Conversation],
+    stops_place: bool,
+    seat_bodies: &[ObjectId],
+) -> bool {
     let stopping = conversations.iter().filter(|c| !c.runs_on);
-    stopping.clone().any(|c| c.party)
+    let has_player = |c: &Conversation| seat_bodies.iter().any(|body| c.holds(*body));
+    stopping
+        .clone()
+        .any(|c| c.party || stops_place && has_player(c))
         || !seat_bodies.is_empty()
             && seat_bodies
                 .iter()
@@ -480,11 +489,11 @@ pub struct Talk {
     pub asked: Vec<Start>,
     pub barks: Vec<Bark>,
     /// `SetCustomToken`: `<CUSTOMn>` in lines.
-    pub tokens: BTreeMap<i32, String>,
+    pub tokens: Shared<BTreeMap<i32, String>>,
     pub next: u32,
     /// Each seat's last answer byte (by seat number): a new count is a new
     /// answer or mark (`answer`).
-    pub heard: BTreeMap<u32, u8>,
+    pub heard: Shared<BTreeMap<u32, u8>>,
     /// The seats whose players turned "Join nearby conversations" off
     /// (`Action::JoinTalks`): they never join the first seat's own
     /// conversations by standing near them.
@@ -528,14 +537,17 @@ pub struct Talk {
     /// not carry it. The snapshot does, and `SimWorld::set_script_state`
     /// takes it from there.
     pub picked: Option<PickedReply>,
+    /// What a conversation of one player does to the others, as the project decides. Every step
+    /// sets it (`world::scripts`), so the script state's bytes do not carry it.
+    pub rule: Conversations,
 }
 
 /// Universe-global campaign fields of [`Talk`] (`PR 4.0a`).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TalkCampaign {
-    pub tokens: BTreeMap<i32, String>,
+    pub tokens: Shared<BTreeMap<i32, String>>,
     pub next: u32,
-    pub heard: BTreeMap<u32, u8>,
+    pub heard: Shared<BTreeMap<u32, u8>>,
     pub quiet: BTreeSet<u8>,
     pub screens: BTreeSet<u8>,
     pub hide_replies: bool,
@@ -556,6 +568,7 @@ pub struct TalkCell {
     pub(crate) hurt: Vec<ObjectId>,
     pub(crate) released: Vec<(ObjectId, Release)>,
     pub picked: Option<PickedReply>,
+    pub rule: Conversations,
 }
 
 impl Talk {
@@ -580,6 +593,7 @@ impl Talk {
             hurt,
             released,
             picked,
+            rule,
         } = self;
         (
             TalkCampaign {
@@ -603,6 +617,7 @@ impl Talk {
                 hurt,
                 released,
                 picked,
+                rule,
             },
         )
     }
@@ -630,6 +645,7 @@ impl Talk {
             hurt,
             released,
             picked,
+            rule,
         } = cell;
         Self {
             conversations,
@@ -650,6 +666,7 @@ impl Talk {
             hurt,
             released,
             picked,
+            rule,
         }
     }
 }
@@ -1070,7 +1087,12 @@ impl Talk {
     /// Whether a conversation under way holds the world (S1), the seats'
     /// bodies `seat_bodies`: what KOTOR's dialog state is to its barks.
     pub fn holds_world(&self, seat_bodies: &[ObjectId]) -> bool {
-        holds_world(&self.conversations, seat_bodies)
+        holds_world(&self.conversations, self.stops_place(), seat_bodies)
+    }
+
+    /// Whether the place stands still while any of its players talks.
+    pub(crate) fn stops_place(&self) -> bool {
+        self.rule == Conversations::StopPlace
     }
 
     /// [`Self::bark_line`] reading a live [`rules::RuleBook`].
@@ -1133,13 +1155,15 @@ impl Talk {
         Told {
             conversations: self.conversations.clone(),
             barks: self.barks.clone(),
-            tokens: self.tokens.clone(),
+            tokens: (*self.tokens).clone(),
             picked: self.picked.clone(),
+            stops_place: self.stops_place(),
+            elsewhere: Elsewhere::default(),
         }
     }
 
     pub(super) fn encode(&self, out: &mut Writer) {
-        encode_told(out, &self.conversations, &self.barks, &self.tokens);
+        encode_told(out, (&self.conversations, false), &self.barks, &self.tokens);
         out.u32(self.asked.len() as u32);
         for start in &self.asked {
             out.u32(start.owner.0);
@@ -1186,7 +1210,7 @@ impl Talk {
         let mut talk = Talk {
             conversations: told.conversations,
             barks: told.barks,
-            tokens: told.tokens,
+            tokens: told.tokens.into(),
             ..Talk::default()
         };
         for _ in 0..input.u32()? {
@@ -1658,6 +1682,12 @@ fn cutscene(dlg: &Dlg) -> bool {
 }
 
 impl Step<'_> {
+    /// Whether a conversation of one player leaves the others alone, because the project says so.
+    /// One player alone plays as in the games.
+    fn is_private_rule(&self) -> bool {
+        self.state.talk.rule == Conversations::Private && self.view.together()
+    }
+
     /// The companion leading the party in its player's hands
     /// (`world::lent`), whose conversations are the party's as a
     /// player's own character's are (`party_pc`).
@@ -1713,6 +1743,11 @@ impl Step<'_> {
         if call.script.is_empty() {
             return;
         }
+        self.out.told.push(crate::events::Told::new(
+            sim_core::events::topics::DIALOG_ACTION,
+            [Some(owner.0), Some(pc.0)],
+            &[("tag", &call.script.to_ascii_lowercase())],
+        ));
         let missing_before: usize = self.report.missing.values().sum();
         let uncompiled = self.library.program(&call.script).is_none();
         self.call(call, id, owner, pc);
@@ -1729,12 +1764,15 @@ impl Step<'_> {
     /// joined by `Logic`, each turned by its `Not`. A script that is
     /// missing or returns no int counts as FALSE, and its `Not` turns that
     /// to TRUE, as TSL's executable does (xoreos fails it whatever `Not`
-    /// says; reone passes it).
+    /// says; reone passes it). A mod can answer a condition in the place of
+    /// its script (`View::asks`).
     fn holds(&mut self, link: &Link, id: u32, owner: ObjectId, pc: ObjectId) -> bool {
         let mut test = |call: &Call, not: bool| -> Option<bool> {
             (!call.script.is_empty()).then(|| {
-                let returned = self.call(call, id, owner, pc).unwrap_or(0);
-                (returned != 0) != not
+                let said = (self.view.asks)(&call.script, [owner, pc]);
+                let is_so =
+                    said.unwrap_or_else(|| self.call(call, id, owner, pc).unwrap_or(0) != 0);
+                is_so != not
             })
         };
         let first = test(&link.active, link.not);

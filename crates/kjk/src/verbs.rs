@@ -220,7 +220,9 @@ pub(crate) enum Verb {
         /// `taa-quality`, `taa-balanced`, `taa-performance`,
         /// `taa-ultra-performance` and `dlss-performance` set the
         /// anti-aliasing alone. `taa-sharpen-off` is `taa` with the
-        /// Sharpening setting off
+        /// Sharpening setting off. `space-potato`, `space-standard` and
+        /// `space-high` run the two scenes with 64 ships in space and
+        /// compare them with the drawing targets of such a computer
         #[arg(long, default_value = "default")]
         preset: String,
         /// Only these scenes (a comma list); all but the held-out ones
@@ -253,6 +255,48 @@ pub(crate) enum Verb {
         /// measures the frame rate as a run in a window does
         #[arg(long)]
         headless: bool,
+    },
+    /// Takes pictures of doorways through which the player sees another
+    /// ship or an area, and checks that nothing changes beside them. The
+    /// pictures are in `kjk-artifacts/doorway-pictures`. `--size` sets
+    /// their size, which is 960x540 without it
+    DoorwayPictures {
+        /// Only this scene: `ships`, `back` or `area`
+        #[arg(long)]
+        only: Option<String>,
+    },
+    /// Two players play the whole game on a running `kjk-server`, which the
+    /// verb starts with two universes in two processes and with the files of
+    /// both games. They fly to each other and to the universe of the other
+    /// process, land, walk through a door, dock at a station, and join
+    /// again after the server has stopped and started. The pictures are in
+    /// `kjk-artifacts/server-trial`. It takes about 16 minutes.
+    /// `docs/SERVER.md` describes it. `--size` sets the size of the
+    /// pictures, which is 960x540 without it
+    ServerTrial {
+        /// The program of the server, or the `kjk-server` beside this program
+        #[arg(long)]
+        server: Option<std::path::PathBuf>,
+        /// Begins with this stage: `land`, `travel`, `visit`, `dock`,
+        /// `come-back` or `board`. An earlier trial has to have come this far
+        #[arg(long)]
+        from: Option<String>,
+    },
+    /// Films three scenes in space without a window and compares the frames
+    /// (the experiments E12, E13 and E14 in `docs/EXPERIMENTS.md`). The
+    /// pictures that show the most are kept in
+    /// `kjk-artifacts/space-pictures`. `--size` sets the size of the films,
+    /// which is 960x540 without it
+    SpacePictures {
+        /// Only this film
+        #[arg(long)]
+        only: Option<space_pictures::Which>,
+        /// Only this look: `msaa`, `taa`, `fsr`, `dlss` or `rays`
+        #[arg(long)]
+        look: Option<String>,
+        /// Keep the films, which take 1.5 MB for each frame
+        #[arg(long)]
+        keep: bool,
     },
     /// How far two pictures of one size differ: the largest and the mean
     /// difference of a channel, and the share of pixels that changed. Two
@@ -610,6 +654,25 @@ pub(crate) fn run(
             size: size.map(|(width, height)| format!("{width}x{height}")),
             headless,
         }),
+        Verb::DoorwayPictures { only } => {
+            doorway_pictures::run(&doorway_pictures::Options {
+                only,
+                size: size.unwrap_or((960, 540)),
+            })
+        }
+        Verb::ServerTrial { server, from } => server_trial::run(&server_trial::Options {
+            server,
+            from,
+            size: size.unwrap_or((960, 540)),
+        }),
+        Verb::SpacePictures { only, look, keep } => {
+            space_pictures::run(&space_pictures::Options {
+                only,
+                look,
+                size: size.unwrap_or((960, 540)),
+                keep,
+            })
+        }
         Verb::ComparePictures {
             first,
             second,
@@ -916,6 +979,7 @@ pub(crate) fn run(
             NetVerb::HostTime { creatures } => net_cells_verb::host_time(&creatures),
             NetVerb::ClientTime { creatures } => net_cells_verb::client_time(&creatures),
             NetVerb::HostCells(args) => net_host_cells_verb::host_cells(&args),
+            NetVerb::HostSpace(args) => net_host_space_verb::host_space(&args),
             NetVerb::Places {
                 game,
                 modules,
@@ -1591,6 +1655,9 @@ pub(crate) enum NetVerb {
     /// A host without a picture, whose players walk through a doorway from one
     /// module into another (`cargo xtask duo --cells`)
     HostCells(net_host_cells_verb::HostCellsArgs),
+    /// Host the space stage without a picture. Its ships can travel to other places and star
+    /// systems, and the players join with `kjk join`
+    HostSpace(net_host_space_verb::HostSpaceArgs),
     /// How long a host takes for a tick when every player is in a module of
     /// their own
     Places {
@@ -2179,6 +2246,10 @@ pub(crate) enum SimVerb {
         /// Only these groups or cases, comma-separated
         #[arg(long)]
         only: Option<String>,
+        /// A check that is skipped because a game or a module is missing fails. Use it on a
+        /// computer that has the games
+        #[arg(long)]
+        need_games: bool,
     },
     /// Time candidate tick rates: step cost, milliseconds per tick, and
     /// ticks per display frame.
@@ -2438,7 +2509,9 @@ fn sim(verb: SimVerb, size: (u32, u32), profile_flag: Option<&std::path::Path>) 
                 }
             }
         }
-        SimVerb::Probes { only } => sim_probes::probes(only.as_deref()),
+        SimVerb::Probes { only, need_games } => {
+            sim_probes::probes(only.as_deref(), need_games)
+        }
         SimVerb::Skeleton { saber, step } => skeleton_probe::skeleton(&discover(), &saber, step),
         SimVerb::View {
             replay,

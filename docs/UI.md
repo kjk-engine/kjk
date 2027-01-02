@@ -750,7 +750,7 @@ Running and checking:
   the action bar, the party portraits, the minimap, the crosshair and its
   hit marks, the target block, the words floating over creatures (names,
   health bars and combat text), the area transition panel, the arena's
-  panels and barks. The power wheel still shows while its key is held.
+  panels and barks. It also hides the lines and marks of a vehicle. The power wheel still shows while its key is held.
   Conversations, the status summary and a break's banner keep their own
   rules, and the key does nothing during a conversation. Opening any
   screen, such as the menu that Escape opens, shows the HUD again, so a
@@ -893,9 +893,10 @@ Running and checking:
   [TURN_RIGHT TURN_DOWN]` (the photo camera's move held, each from -1 to 1,
   and its turn in degrees a second; `ui photo fly 0 0 0` lets go;
   `game::photo_mode`), and `ui script upgrade|levelup|party|death|credits|end|box
-  <strref>|movie <name>|galaxy <planet> [<available> <selectable>]` (`party` lists no
+  <strref>|movie <name>|galaxy <planet> [<available> <selectable> [<site>...]]` (`party` lists no
   companions: `ui open party` in play shows the host's table; rows by commas,
-  `ui script galaxy 3 1,3,4,5,6,7,9 3,4,5,6,7`) (a store opens
+  `ui script galaxy 3 1,3,4,5,6,7,9 3,4,5,6,7`, and after them the sites of a
+  mod by the ids of their records) (a store opens
   with a trade: `kjk play --run k_ptar_larrimsto` on `tar_m02aa`). In a
   conversation: `ui reply N` (the Nth reply offered, 1 to 30, as the
   screen picks it), `ui leave` (Leave; watching a pazaak match, its
@@ -1029,7 +1030,9 @@ Running and checking:
   difficulty, auto level-up, autosave and the minigames' axis. `dump`'s
   `display` shows the window. The main page's unused auto-pause button is
   Debug: it starts the combat sandbox alone (`SessionIntent::Sandbox`,
-  `COMBAT.md`); only the main menu opens that page.
+  `COMBAT.md`); only the main menu opens that page. Under it kjk adds the
+  button Space, which starts the space stage alone (`SessionIntent::Space`,
+  `VEHICLES.md`).
 - The Interface page (`options_interface`) is kjk's own. KOTOR 2 has no
   such page. The graphics page opens it from the unused force speed box,
   drawn as a button (or added one row below the grass box when a
@@ -1571,8 +1574,16 @@ The story's progress (`docs/WORLD-STATE.md`) rides in the snapshot
   [Attack] with `ui key hold aim` and `ui key hold attack`, and let them go
   with `ui key up aim` and `ui key up attack`. They hold the movement keys
   with `ui key hold forward`, `backward`, `left` and `right`, and let them
-  go with `ui key up`. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
-  player's view 10° to the right and 5° up. `ui look to 90 0` turns it to a
+  go with `ui key up`. `ui walk to 3 7.5` lets the character walk to the place that is
+  3 m along the first axis of the area and 7.5 m along the second one. The run steers it there in every
+  frame, so it does not matter where the character stands or where the camera looks. The character
+  steps aside when it does not come closer for one second. After each of these steps it may stop
+  0.3 m further away from the place, up to 1.5 m. The walk also ends 0.5 seconds after
+  the character has gone through a doorway into another cell. A `dump` writes a `walks_to` fact, and
+  `await /walks_to/over == true 60s` waits for the end of the walk. Wait 500 ms before it, because the
+  fact of the walk before is still there at first. `ui walk off` ends the walk at once. `ui key hold switch` exchanges the weapon sets. `ui look 10 -5` turns the
+  player's view 10° to the right and 5° up. It also turns KOTOR's own camera in the classic
+  combat mode. `ui look to 90 0` turns it to a
   yaw of 90° and a level pitch. `ui look at g_sithtroop01` turns it so the
   crosshair's line meets the chest of the nearest living creature with that
   tag. A `dump` taken while the player has a gun out, seen from behind, writes a

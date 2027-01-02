@@ -594,6 +594,18 @@ pub struct LayerProblem {
     pub problem: String,
 }
 
+/// The files that no area names, but that mods can bring into every area.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ModNames {
+    /// The templates of creatures (`[encounters.<name>]` in `mod.toml`, and the records of the
+    /// kind `mount`).
+    pub creatures: Vec<String>,
+    /// The scripts of vehicles (`scripts` in their records).
+    pub scripts: Vec<String>,
+    /// The animations that the mods add to characters.
+    pub animations: Arc<kjk_anim::AnimCatalog>,
+}
+
 /// Cloning one is cheap: the layers are shared.
 #[derive(Debug, Clone)]
 pub struct Resolver {
@@ -626,6 +638,9 @@ pub struct Resolver {
     /// The lightsaber styles the profile's mods declare (`styles/*.toml`),
     /// in load order; none without a mod that declares any.
     pub saber_styles: Arc<[crate::profile::SaberStyle]>,
+    /// What the profile's mods name in their manifests and records. Every area has these
+    /// things ready.
+    pub mod_names: Arc<ModNames>,
     /// Optional lazy resource provider (such as `map_build`) mounted by
     /// [`Self::with_module`] at the rank of a `.mod` file ([`Rank::Erf2`]).
     pub provider: Option<Arc<dyn ResourceProvider>>,
@@ -1220,6 +1235,7 @@ impl Resolver {
             install_modules: Resolver::modules_of_install(index).into(),
             power_shapes: Arc::default(),
             saber_styles: Arc::default(),
+            mod_names: Arc::default(),
             provider: None,
             mounted_providers: Vec::new(),
         };
@@ -1356,6 +1372,8 @@ impl Resolver {
         index: &'a DirIndex,
         module: &str,
     ) -> Result<ModuleSources<'a>, ResolveError> {
+        // A copy of an area has the files of the area (`sim_core::campaign::files_of_area`).
+        let module = module.split('@').next().unwrap_or(module);
         let module = module.to_ascii_lowercase();
         let rim_rel = format!("modules/{module}.rim");
         let mod_rel = format!("modules/{module}.mod");

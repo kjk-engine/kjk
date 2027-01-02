@@ -1,6 +1,7 @@
 //! Unified world-scoped mod KV store codecs, mount-time quota checks, deferred
 //! mod events, and cold-hook savepoint backend.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 
 use bevy_ecs::prelude::Resource;
@@ -9,9 +10,11 @@ use sim_core::cold_cx::{
     ColdCxBackend, DeferredModEvent, KvError, KvNamespaceSpec, KvSync, KvValue,
     MAX_ALL_PEERS_KV_BYTES_PER_MOD, MAX_ALL_PEERS_KV_BYTES_PROFILE, MAX_EVENT_PAYLOAD_BYTES,
     MAX_EVENT_TOPIC_BYTES, MAX_KV_BYTES_PER_MOD, MAX_KV_BYTES_PROFILE, MAX_KV_KEY_BYTES,
-    MAX_KV_KEYS_PER_MOD, MAX_KV_VALUE_BYTES, canon_f32,
+    MAX_KV_KEYS_PER_MOD,
 };
+use sim_core::faction::Factions;
 use sim_core::hooks::PendingModNotice;
+use sim_core::tables::Tables;
 use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
 
 use crate::components::ModComponentTables;
@@ -66,69 +69,6 @@ pub fn validate_profile_quotas(specs: &[KvNamespaceSpec]) -> Result<(), String> 
         ));
     }
     Ok(())
-}
-
-/// Canonical wire and snapshot encoding of `KvValue`.
-fn encode_kv_value(val: &KvValue, out: &mut Writer) {
-    match val {
-        KvValue::Bool(b) => {
-            out.u8(0);
-            out.u8(u8::from(*b));
-        }
-        KvValue::Int(i) => {
-            out.u8(1);
-            out.u64(*i as u64);
-        }
-        KvValue::Float(bits) => {
-            out.u8(2);
-            out.u32(canon_f32(f32::from_bits(*bits)));
-        }
-        KvValue::Str(s) => {
-            out.u8(3);
-            out.u16(u16::try_from(s.len()).expect("KV string fits u16"));
-            out.bytes(s.as_bytes());
-        }
-        KvValue::Bytes(b) => {
-            out.u8(4);
-            out.u16(u16::try_from(b.len()).expect("KV bytes fit u16"));
-            out.bytes(b);
-        }
-    }
-}
-
-fn decode_kv_value(input: &mut Reader) -> Result<KvValue, DecodeError> {
-    let at = input.at();
-    match input.u8()? {
-        0 => match input.u8()? {
-            0 => Ok(KvValue::Bool(false)),
-            1 => Ok(KvValue::Bool(true)),
-            _ => Err(input.invalid("kv bool", at)),
-        },
-        1 => Ok(KvValue::Int(input.u64()? as i64)),
-        2 => {
-            let bits = input.u32()?;
-            Ok(KvValue::Float(canon_f32(f32::from_bits(bits))))
-        }
-        3 => {
-            let len = usize::from(input.u16()?);
-            if len > MAX_KV_VALUE_BYTES {
-                return Err(input.invalid("kv string length", at));
-            }
-            let raw = input.take(len)?;
-            let s = std::str::from_utf8(raw)
-                .map_err(|_| input.invalid("kv string utf8", at))?
-                .to_string();
-            Ok(KvValue::Str(s))
-        }
-        4 => {
-            let len = usize::from(input.u16()?);
-            if len > MAX_KV_VALUE_BYTES {
-                return Err(input.invalid("kv bytes length", at));
-            }
-            Ok(KvValue::Bytes(input.take(len)?.to_vec()))
-        }
-        _ => Err(input.invalid("kv value tag", at)),
-    }
 }
 
 /// Encodes KV sections into `out`. `include_rng` is `true` for `authority_kv`
@@ -316,6 +256,78 @@ fn decode_deferred_events_with_seam6(
 #[derive(Resource, Default, Clone, Debug, PartialEq, Eq)]
 pub struct DeferredModEvents(pub Vec<DeferredModEvent>);
 
+/// The values that mods keep, for a hook that can only read. It has no components.
+pub struct KvReader<'a> {
+    pub kv: &'a ModKvStore,
+    pub factions: &'a dyn Factions,
+}
+
+impl ColdCxBackend for KvReader<'_> {
+    fn kv_get(&self, mod_id: &str, sync: KvSync, key: &str) -> Option<&KvValue> {
+        self.kv.get(mod_id, sync, key)
+    }
+
+    fn kv_get_exported(&self, target_mod_id: &str, sync: KvSync, key: &str) -> Option<&KvValue> {
+        self.kv.get_exported(target_mod_id, sync, key)
+    }
+
+    fn kv_set(
+        &mut self,
+        _: &str,
+        _: KvSync,
+        _: &str,
+        _: KvValue,
+    ) -> Result<Option<KvValue>, KvError> {
+        Err(KvError::ReadOnlyContext)
+    }
+
+    fn kv_remove(&mut self, _: &str, _: KvSync, _: &str) -> Option<KvValue> {
+        None
+    }
+
+    fn comp_table_index(&self, _: u32, _: u16) -> Option<usize> {
+        None
+    }
+
+    fn comp_get(&self, _: usize, _: SimId) -> Option<&[u8]> {
+        None
+    }
+
+    fn comp_set_raw(&mut self, _: usize, _: SimId, _: Vec<u8>) -> Result<Option<Vec<u8>>, String> {
+        Err("this context can only read".to_string())
+    }
+
+    fn comp_remove_raw(&mut self, _: usize, _: SimId) -> Option<Vec<u8>> {
+        None
+    }
+
+    fn rng_counter(&self, mod_id: &str) -> u64 {
+        self.kv.rng_counter(mod_id)
+    }
+
+    fn rng_set_counter(&mut self, _: &str, _: u64) {}
+
+    fn rng_next_u32(&mut self, _: &str) -> u32 {
+        0
+    }
+
+    fn push_event(&mut self, _: DeferredModEvent) {}
+
+    fn pop_event(&mut self) {}
+
+    fn push_notice(&mut self, _: PendingModNotice) {}
+
+    fn pop_notice(&mut self) {}
+
+    fn tables(&self) -> Option<&Tables> {
+        Some(&self.kv.data().tables)
+    }
+
+    fn factions(&self) -> Option<&dyn Factions> {
+        Some(self.factions)
+    }
+}
+
 /// Concrete [`ColdCxBackend`] tying together live [`ModKvStore`],
 /// [`ModComponentTables`], deferred events, and pending notices for atomic
 /// savepoint execution (used by `Save::world_with_policy`, PR 4.5 WASM cold
@@ -364,31 +376,11 @@ impl ColdCxBackend for WorldColdBackend<'_> {
         entity: SimId,
         bytes: Vec<u8>,
     ) -> Result<Option<Vec<u8>>, String> {
-        let desc = self
-            .components
-            .descriptors()
-            .get(table_idx)
-            .ok_or_else(|| format!("invalid component table index {table_idx}"))?;
-        if !desc.size.matches_len(bytes.len()) {
-            return Err(format!(
-                "component {}/{} row length {} does not match {:?}",
-                desc.mod_id,
-                desc.component_id,
-                bytes.len(),
-                desc.size
-            ));
-        }
-        let previous = self.components.get(table_idx, entity).map(<[u8]>::to_vec);
-        self.components.set(table_idx, entity, bytes);
-        Ok(previous)
+        set_row(self.components, table_idx, entity, bytes)
     }
 
     fn comp_remove_raw(&mut self, table_idx: usize, entity: SimId) -> Option<Vec<u8>> {
-        let previous = self.components.get(table_idx, entity).map(<[u8]>::to_vec);
-        if previous.is_some() {
-            self.components.remove(table_idx, entity);
-        }
-        previous
+        remove_row(self.components, table_idx, entity)
     }
 
     fn rng_counter(&self, mod_id: &str) -> u64 {
@@ -418,4 +410,99 @@ impl ColdCxBackend for WorldColdBackend<'_> {
     fn pop_notice(&mut self) {
         let _ = self.notices.pop();
     }
+
+    fn tables(&self) -> Option<&Tables> {
+        Some(&self.kv.data().tables)
+    }
+
+    fn tables_mut(&mut self) -> Option<&mut Tables> {
+        Some(&mut self.kv.data_mut().tables)
+    }
+}
+
+/// Writes a row of a component, and gives the row that was there before.
+pub(crate) fn set_row(
+    components: &mut ModComponentTables,
+    table_idx: usize,
+    entity: SimId,
+    bytes: Vec<u8>,
+) -> Result<Option<Vec<u8>>, String> {
+    let desc = components
+        .descriptors()
+        .get(table_idx)
+        .ok_or_else(|| format!("invalid component table index {table_idx}"))?;
+    if !desc.size.matches_len(bytes.len()) {
+        return Err(format!(
+            "component {}/{} row length {} does not match {:?}",
+            desc.mod_id,
+            desc.component_id,
+            bytes.len(),
+            desc.size
+        ));
+    }
+    if !components.takes(table_idx, entity) {
+        return Err(format!(
+            "the component {} of the mod {} is not for an entity like {}",
+            desc.component_id, desc.mod_id, entity.0
+        ));
+    }
+    let previous = components.get(table_idx, entity).map(<[u8]>::to_vec);
+    components.set(table_idx, entity, bytes);
+    Ok(previous)
+}
+
+/// Removes a row of a component, and gives the row that was there.
+pub(crate) fn remove_row(
+    components: &mut ModComponentTables,
+    table_idx: usize,
+    entity: SimId,
+) -> Option<Vec<u8>> {
+    let previous = components.get(table_idx, entity).map(<[u8]>::to_vec);
+    if previous.is_some() {
+        components.remove(table_idx, entity);
+    }
+    previous
+}
+
+/// How many bytes of each mod's shared values differ between two blocks of
+/// `encode_kv_sections_arc`. A value counts with its key when it is new or changed, and a
+/// removed value counts with its key alone.
+pub fn changed_mod_bytes(before: &[u8], now: &[u8]) -> BTreeMap<String, usize> {
+    let mut changed = BTreeMap::new();
+    if before == now {
+        return changed;
+    }
+    let read = |bytes| decode_kv_sections_blob(bytes, false).unwrap_or_else(|_| Vec::new());
+    let (before, now) = (read(before), read(now));
+    let none: &[(String, KvValue)] = &[];
+    let of = |sections: &[KvSection], id: &str| {
+        let found = sections.iter().position(|section| section.mod_id == id);
+        found.unwrap_or(usize::MAX)
+    };
+    let ids: std::collections::BTreeSet<&str> = (before.iter().chain(&now))
+        .map(|section| section.mod_id.as_str())
+        .collect();
+    for id in ids {
+        let entries = |sections: &'_ [KvSection]| -> BTreeMap<String, KvValue> {
+            let section = sections.get(of(sections, id));
+            let entries = section.map_or(none, |section| section.entries.as_slice());
+            entries.iter().cloned().collect()
+        };
+        let (old, new) = (entries(&before), entries(&now));
+        let mut bytes = 0;
+        for (key, value) in &new {
+            if old.get(key) != Some(value) {
+                let mut out = Writer::default();
+                encode_kv_value(value, &mut out);
+                bytes += key.len() + out.0.len();
+            }
+        }
+        for key in old.keys().filter(|key| !new.contains_key(*key)) {
+            bytes += key.len();
+        }
+        if bytes > 0 {
+            changed.insert(id.to_string(), bytes);
+        }
+    }
+    changed
 }

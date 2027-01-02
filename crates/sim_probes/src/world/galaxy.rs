@@ -23,104 +23,20 @@
 //!   credits' roll, before `EndGame(FALSE)`: the movie rolls the credits
 //!   (`Screen::rolls_credits`) and the end follows it.
 //!
+//! The scenes are in `sim::probe::star_map`.
+//!
 //! For the approved test `galaxy_and_end`.
 
 use fmt_odyssey::ncs::{Const, Ncs, Op};
 
-use super::SimWorld;
 use crate::action::Action;
 use crate::input::Seat;
-use crate::module::{ObjectData, Placement};
 use crate::notice::{Notice, Screen};
+use crate::probe::star_map::{DANTOOINE, STEPS, TARIS, int, map, map_on, run};
 use crate::probe::{Checks, check};
-use crate::{Snapshot, StepReason, TickInput, WorldConfig};
 
-const CATALOG: &str = r#"
-int TRUE = 1;
-// 0
-void SendMessageToPC(object oPlayer, string szMessage);
-// 1
-object GetFirstPC();
-// 2
-string IntToString(int nInteger);
-// 3
-int GetSelectedPlanet();
-// 4
-void SetPlanetAvailable(int nPlanet, int bAvailable);
-// 5
-void SetPlanetSelectable(int nPlanet, int bSelectable);
-// 6
-void ShowGalaxyMap(int nPlanet);
-// 7
-void EndGame(int nShowEndGameGui=TRUE);
-// 8
-void StartCreditSequence(int bTransparentBackground);
-// 9
-void QueueMovie(string sMovie, int nSkippable = TRUE);
-// 10
-void PlayMovieQueue(int nAllowSkips = TRUE);
-// 11
-int GetIsLiveContentAvailable(int nPkg);
-"#;
-
-const TARIS: u8 = 1;
-const DANTOOINE: u8 = 3;
-/// The Xbox Live planets asked for: (package, `planetary.2da` row).
-const LIVE: [(u8, u8); 2] = [(1, 11), (2, 12)];
 /// K1's Yavin Station (package 1), the only one either game ships.
 const YAVIN: u8 = 11;
-/// The steps the map's scenario takes, and those the end's.
-const STEPS: usize = 8;
-
-fn int(asm: &mut script_ncs::probes::Asm, value: u8) -> &mut script_ncs::probes::Asm {
-    asm.op(Op::Const(Const::Int(i32::from(value))))
-}
-
-/// `routine(planet, on)` for each.
-fn planets(asm: &mut script_ncs::probes::Asm, calls: &[(u16, u8)]) {
-    for &(routine, planet) in calls {
-        int(asm, 1);
-        int(asm, planet).op(Op::Action { routine, args: 2 });
-    }
-}
-
-/// The map's spawn script, the map shown on Taris (so travelling to Dantooine changes planets).
-fn map() -> Ncs {
-    map_on(i32::from(TARIS))
-}
-
-/// The map's spawn script, the map shown on `planet`.
-fn map_on(planet: i32) -> Ncs {
-    let mut asm = script_ncs::probes::Asm::default();
-    planets(&mut asm, &[(4, TARIS), (4, DANTOOINE), (5, DANTOOINE)]);
-    // `SetPlanetAvailable(row, GetIsLiveContentAvailable(package))`.
-    for (package, row) in LIVE {
-        int(&mut asm, package).op(Op::Action {
-            routine: 11,
-            args: 1,
-        });
-        int(&mut asm, row).op(Op::Action {
-            routine: 4,
-            args: 2,
-        });
-    }
-    asm.op(Op::Const(Const::Int(planet))).op(Op::Action {
-        routine: 6,
-        args: 1,
-    });
-    asm.op(Op::Retn);
-    asm.build()
-}
-
-/// The travel script: tells the player the planet selected.
-fn travel() -> Ncs {
-    let mut asm = script_ncs::probes::Asm::default();
-    for (routine, args) in [(3, 0), (2, 1), (1, 0), (0, 2)] {
-        asm.op(Op::Action { routine, args });
-    }
-    asm.op(Op::Retn);
-    asm.build()
-}
 
 /// What comes before the end: nothing, K1's credit sequence, or TSL's
 /// light ending's movies.
@@ -172,63 +88,6 @@ fn end(before: Before, shown: Option<u8>) -> Ncs {
     asm.build()
 }
 
-/// Each step's snapshot, and the notices it told by seat.
-type Ran = (Vec<Snapshot>, Vec<Vec<(Seat, Notice)>>);
-
-/// Two seats on the ground (a module of `game`), a creature by the entry
-/// running `spawn` as it spawns, the travel script beside it; each step's
-/// actions by seat. Each step's snapshot and notices.
-fn run(game: &str, spawn: Ncs, steps: &[Vec<(u8, Action)>]) -> Result<Ran, String> {
-    let ground = crate::determinism::proving_ground();
-    let mut data = (**ground.module().ok_or("the ground has no module")?).clone();
-    data.game = game.into();
-    let at = data.entry.position;
-    data.placements.push(Placement::Own(ObjectData {
-        scripts: vec![("ScriptSpawn".into(), "probe_spawn".into())],
-        ..ObjectData::creature(
-            "herald",
-            "herald",
-            [at[0] + 2.0, at[1], at[2]],
-            crate::combat::Sheet::dev_soldier(),
-        )
-    }));
-    let library = crate::probe::library(
-        CATALOG,
-        [
-            ("probe_spawn", spawn),
-            (crate::script::TRAVEL_SCRIPT, travel()),
-        ],
-    );
-    let mut world = SimWorld::new(
-        WorldConfig {
-            seats: 2,
-            guests: crate::Guests::Avatars,
-            ..WorldConfig::one_seat()
-        },
-        ground.with_module(data).with_scripts(library),
-    )
-    .map_err(|error| error.to_string())?;
-    let (mut snapshots, mut notices) = (Vec::new(), Vec::new());
-    for (at, actions) in steps.iter().enumerate() {
-        let mut input = TickInput::default();
-        for seat in [0, 1] {
-            input.insert(Seat(seat), crate::Command::default());
-        }
-        for (seat, action) in actions {
-            input.act(Seat(*seat), action.clone());
-        }
-        snapshots.push(crate::step(
-            &mut world,
-            at as u64 + 1,
-            &input,
-            8,
-            StepReason::Authority,
-        ));
-        notices.push(world.take_notices());
-    }
-    Ok((snapshots, notices))
-}
-
 /// The steps a script's notice is told at, and to which seats.
 fn told(notices: &[Vec<(Seat, Notice)>], wanted: impl Fn(&Notice) -> bool) -> Vec<(usize, u8)> {
     notices
@@ -254,6 +113,7 @@ fn map_shown_on(planet: Option<u8>, live: u32) -> Notice {
         planet,
         available: 1 << TARIS | 1 << DANTOOINE | live,
         selectable: 1 << DANTOOINE,
+        sites: Vec::new(),
     })
 }
 

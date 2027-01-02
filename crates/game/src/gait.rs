@@ -240,6 +240,27 @@ impl Gait {
         Box::new(Gait::new(bound, clips.strides))
     }
 
+    /// Goes on where `before` was, the gait of the same body in another scene,
+    /// whose places are turned by `yaw`. This body has the node entities
+    /// `nodes`.
+    pub fn go_on(
+        &mut self,
+        before: Gait,
+        nodes: &std::sync::Arc<[bevy::prelude::Entity]>,
+        yaw: f32,
+    ) {
+        self.layers = (before.layers.into_iter())
+            .map(|layer| Layer {
+                clip: layer.clip.on(nodes),
+                ..layer
+            })
+            .collect();
+        self.fade = before.fade;
+        self.facing = before.facing.map(|facing| wrap(facing + yaw));
+        self.catching_up = before.catching_up;
+        self.last_ms = before.last_ms;
+    }
+
     pub fn new(clips: [Option<Animator>; 3], strides: [f32; 2]) -> Gait {
         Gait {
             clips,

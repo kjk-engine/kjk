@@ -37,6 +37,7 @@ use sim::minigame::Anim;
 use crate::cast::Guns;
 use crate::fx_model::{self, Drawing, Model, Spawned, Spawning};
 use crate::heat_haze::HeatHazeMaterial;
+use crate::left_scenes::TakenAlong;
 use crate::lifecycle::Installer;
 use crate::lifecycle_view::SceneCamera;
 use crate::lights::{GpuLight, LIGHT_COMBAT, fight_kind};
@@ -294,6 +295,31 @@ pub struct BlasterView {
     shown: [usize; 3],
 }
 
+impl BlasterView {
+    /// The shots and flashes go on in the scene after a step through a doorway.
+    fn go_on(&mut self, along: &TakenAlong<'_>, commands: &mut Commands) {
+        for pooled in self.pools.values_mut().flatten() {
+            pooled.spawned.go_on(along, commands);
+        }
+        let point = |at: &mut Vec3| *at = along.by.transform_point3(*at);
+        for live in &mut self.live {
+            match &mut live.kind {
+                LiveKind::Flash { at, way, .. } => {
+                    point(at);
+                    *way = along.by.transform_vector3(*way);
+                }
+                LiveKind::Tracer { from, to } => {
+                    point(from);
+                    point(to);
+                }
+            }
+        }
+        for pulse in &mut self.pulses {
+            point(&mut pulse.at);
+        }
+    }
+}
+
 /// A session's blaster fire, its models read from `installer`.
 pub fn install(world: &mut World, installer: Option<Arc<Installer>>) {
     world.insert_resource(BlasterView {
@@ -358,7 +384,7 @@ fn forget(mut shots: ResMut<BlasterShots>) {
 
 /// Model `name` read for `module`, with its light's keys.
 fn read(installer: &Installer, module: &str, name: &str) -> Option<Arc<Read>> {
-    let resolver = installer.resolver(module).ok()?;
+    let resolver = installer.resolver_of_place(module).ok()?;
     let model = fx_model::load(&resolver, name, false)?;
     let textures = fx_model::textures(&resolver, std::iter::once(&model));
     let light = crate::viewer::parsed(&resolver, name)
@@ -410,9 +436,9 @@ fn colour_at(keys: &[(f32, Vec3)], at: f32) -> Option<Vec3> {
 }
 
 /// The feats' rows' `Imp_Impact_Node` models.
-fn feat_models(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
+pub(crate) fn feat_models(installer: &Installer, module: &str) -> BTreeMap<u16, String> {
     let Some(table) = installer
-        .resolver(module)
+        .resolver_of_place(module)
         .ok()
         .and_then(|resolver| resolver.two_da("visualeffects"))
     else {
@@ -471,6 +497,12 @@ fn spawn_with(
     mut commands: Commands,
 ) {
     let view = &mut *view;
+    if let Some(step) = swap.step_since(view.generation)
+        && let Some((root, cell)) = roots.iter().next().zip(primary.cell())
+    {
+        view.generation = swap.generation;
+        view.go_on(&TakenAlong::new(step, (root, cell), None), &mut commands);
+    }
     if swap.generation != view.generation {
         // Their copies went with the old scene.
         view.generation = swap.generation;

@@ -7,6 +7,7 @@ use collision::UNIT;
 
 use super::{Avatar, Id, Inputs, LEADER_SEAT, Player, SeatsHeld, lent};
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
 use crate::math::scale;
 use crate::motion::MotionState;
 use crate::remote::Remote;
@@ -41,7 +42,7 @@ pub(super) fn launch(world: &mut World) {
             .collect()
     };
     let bodied: Vec<Seat> = world
-        .query::<&Avatar>()
+        .kept::<&Avatar>()
         .iter(world)
         .map(|avatar| avatar.0)
         .collect();
@@ -59,21 +60,22 @@ pub(super) fn launch(world: &mut World) {
         .creatures()
         .collect();
     let characters = 1 + world
-        .query_filtered::<(&Id, &super::Fighting), With<super::Object>>()
+        .kept_filtered::<(&Id, &super::Fighting), With<super::Object>>()
         .iter(world)
         .filter(|(id, fighting)| {
             members.contains(&id.0.0) && fighting.0.mind.leader.is_some() && !fighting.0.dead()
         })
         .count();
     let players = 1 + spoke.iter().filter(|seat| !phantom(seat)).count();
-    let short = players > characters;
+    // Where the guests play characters of their own, a guest without one flies until it comes.
+    let short = players > characters || super::drivers::own_only(world);
     let flies = |seat: &Seat| {
         playing && spoke.contains(seat) && !bodied.contains(seat) && (short || phantom(seat))
     };
     let leader = leader(world);
     let level = world.resource::<super::Static>().0.clone();
     let states = {
-        let mut objects = world.query::<&super::Object>();
+        let mut objects = world.kept::<&super::Object>();
         level.states(
             objects
                 .iter(world)
@@ -138,7 +140,7 @@ pub(super) fn credit(world: &mut World) -> Option<SimId> {
 
 fn led(world: &mut World) -> Option<(SimId, [f32; 3], f32)> {
     let lent = lent(&world.resource::<super::scripts::Scripts>().state.party);
-    let mut bodies = world.query::<(&Id, &Player, Option<&Avatar>)>();
+    let mut bodies = world.kept::<(&Id, &Player, Option<&Avatar>)>();
     lead(
         lent,
         bodies

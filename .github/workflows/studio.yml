@@ -113,7 +113,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libwayland-dev libxkbcommon-dev libasound2-dev libudev-dev mesa-vulkan-drivers
 
       - name: Build kjk and kjk-studio
-        run: cargo build --profile ci-smoke -p launcher -p studio --no-default-features --features launcher/editor_tools
+        run: cargo build --profile ci-smoke -p launcher -p studio --no-default-features --features launcher/editor_tools,launcher/space,launcher/vehicles,studio/space,studio/vehicles
 
       - name: Run proving-ground headless short demo (Linux)
         env:
@@ -202,7 +202,7 @@ jobs:
           }
 
       - name: Build kjk and kjk-studio
-        run: cargo build --profile ci-smoke -p launcher -p studio --no-default-features --features launcher/editor_tools
+        run: cargo build --profile ci-smoke -p launcher -p studio --no-default-features --features launcher/editor_tools,launcher/space,launcher/vehicles,studio/space,studio/vehicles
 
       - name: Run proving-ground headless short demo (Windows)
         env:

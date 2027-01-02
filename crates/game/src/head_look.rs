@@ -45,10 +45,7 @@ pub(crate) fn looks(snapshot: &Snapshot, level: &sim::Level) -> Vec<(SimId, SimI
     };
     let mut looks = Vec::new();
     for talk in &snapshot.talk.conversations {
-        if scripts
-            .dialogue(&talk.dialog)
-            .is_none_or(|dlg| dlg.animated_cut)
-        {
+        if (snapshot.talk.dialogue(talk, level)).is_none_or(|dlg| dlg.animated_cut) {
             continue;
         }
         let stunts = on_stunts(snapshot, level, &objects, talk);
@@ -211,13 +208,15 @@ pub(crate) fn players(
         .collect()
 }
 
-/// Whether `entity` is hostile to the player's party by current module
-/// faction standings.
-pub(crate) fn hostile_to_party(
+/// Whether `entity` is hostile to the player's character `who` by current module
+/// faction standings and by the factions of mods. `None` stands for the player's party in
+/// general.
+pub fn hostile_to_party(
     snapshot: &Snapshot,
     level: &sim::Level,
     objects: &Instances,
     entity: &EntityState,
+    who: Option<SimId>,
 ) -> bool {
     let Some(fighter) = entity.fighter.as_ref() else {
         return false;
@@ -229,14 +228,14 @@ pub(crate) fn hostile_to_party(
     }) else {
         return false;
     };
-    let standing = level.module().map(|module| snapshot.standings(module));
+    let standing = snapshot.standings_in(level);
     let npc = sim::module::Side {
         id: entity.id.0,
         faction: fighter.faction.unwrap_or(sheet.faction),
-        party: false,
+        party: sim::party_member(entity),
     };
     let party = sim::module::Side {
-        id: u32::MAX,
+        id: who.map_or(u32::MAX, |who| who.0),
         faction: 0,
         party: true,
     };

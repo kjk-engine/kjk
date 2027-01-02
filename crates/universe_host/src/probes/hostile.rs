@@ -32,7 +32,7 @@ use sim::interest::AddedInterest;
 use sim::{CellId, Seat, SimId, SnapshotHash, TickInput, buttons};
 
 use super::corrections::{ALLOWED_M, Sorted, Worst};
-use super::liar::{Liar, Lies, is_of_one_cell};
+use super::liar::{Liar, Lies, is_of_one_cell, late_kinds};
 use super::modules::{FOES, group, immortal, module, plain};
 use super::player::Player;
 use super::players::wait_ready;
@@ -56,6 +56,8 @@ const HONEST: Seat = Seat(0);
 const LIAR: Seat = Seat(1);
 /// A tick, in milliseconds.
 const TICK_MS: u16 = 8;
+/// The longest action of the hostile player has to have more bytes than this.
+const LONG_ACTION: usize = 1_000;
 /// Each session whose times are compared is played so often. The shortest time
 /// of each tick counts, because the other programs of this computer make some
 /// ticks longer.
@@ -120,6 +122,8 @@ struct Played {
     unread: u32,
     did: BTreeMap<&'static str, u32>,
     actions: BTreeSet<u8>,
+    /// How many bytes its longest action had.
+    longest: usize,
     /// What the players did in each tick, and the hash of the world after it.
     ticks: Vec<(TickInput, SnapshotHash)>,
     /// What each tick took on the host's thread for the world, and on the one
@@ -326,6 +330,7 @@ fn play(plan: Plan) -> Played {
     if let Some(liar) = &guest.liar {
         played.did.clone_from(&liar.did);
         played.actions.clone_from(&liar.actions);
+        played.longest = liar.longest;
     }
     played
 }
@@ -435,12 +440,18 @@ fn report(probes: &mut Probes, seeds: &[u64], ended: &[(u64, Played)]) {
         }
         actions.extend(&played.actions);
     }
+    let longest = ended.iter().map(|(_, played)| played.longest).max();
+    let longest = longest.unwrap_or(0);
     let (joins, blows) = (sum(|played| played.joins), sum(|played| played.blows));
     probes.check(
         "a hostile client: what it did",
-        "it sent every kind of lie and most kinds of actions, and creatures struck its character in the doorway",
-        did.len() == Liar::TRICKS && actions.len() > 60 && blows > 0,
-        format!("{did:?}; {} kinds of actions; it joined again {joins} times; {blows} blows in the doorway", actions.len()),
+        "it sent every kind of lie and most kinds of actions, among them long ones and those that came last, and creatures struck its character in the doorway",
+        did.len() == Liar::TRICKS
+            && actions.len() > 60
+            && actions.is_superset(&late_kinds())
+            && longest > LONG_ACTION
+            && blows > 0,
+        format!("{did:?}; {} kinds of actions, of which the longest had {longest} bytes; not sent of the last kinds: {:?}; it joined again {joins} times; {blows} blows in the doorway", actions.len(), late_kinds().difference(&actions).collect::<Vec<_>>()),
     );
 
     let most = (ended.iter()).fold([0; LIMITS.len()], |most, (_, played)| {

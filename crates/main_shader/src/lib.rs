@@ -30,6 +30,8 @@ pub const MODULES: &[&str] = &[
     "odyssey_brdf.wesl",
     "odyssey_casters.wesl",
     "odyssey_contact_shadow.wesl",
+    "odyssey_doorway.wesl",
+    "odyssey_exterior_sun.wesl",
     "odyssey_fight_lights.wesl",
     "odyssey_fitted_lights.wesl",
     "odyssey_helpers.wesl",
@@ -119,11 +121,12 @@ pub const fn is_soft_switch(bit: usize, name: &str) -> bool {
 /// (`odyssey_prepass.wesl`) reads the material. The game leaves the material
 /// out of a prepass pipeline that has none of them
 /// (`game_render::prepass_material`).
-pub const PREPASS_MATERIAL_READS: [&str; 4] = [
+pub const PREPASS_MATERIAL_READS: [&str; 5] = [
     "MOTION_PROXY",
     "CUT_ZERO_ALPHA",
     "TWO_SIDED",
     "COMPUTE_SHADOW_RAYS",
+    "DOORWAY",
 ];
 
 /// How many spare values `lookdev.toml` may name. They are the first

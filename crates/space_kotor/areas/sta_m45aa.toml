@@ -1,0 +1,98 @@
+# The airlock at the port of the Star Forge. It is there only in a world with flights.
+#
+# The middle of its opening is on the floor at [45.6, 157.9, 36.36], and people come out of it in
+# the direction 45 degrees. The record of the port has the same numbers
+# (`records/star_forge.rec.toml`). The opening is 1.6 m wide and 2.5 m high, like the
+# dock ports. The hatch closes the airlock while no ship is there. It is 0.95 m or more behind the
+# opening, because the fastest shot flies 0.71 m in one step of the simulation. A shot that
+# goes into the ship must not hit the hatch.
+schema_version = 1
+module = "sta_m45aa"
+
+[[panel]]
+name = "kjk.space.airlock-left"
+texture = "lsf_trim02"
+position = [44.546, 158.296, 36.36]
+size = [0.45, 1.17, 2.95]
+yaw = -45.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-right"
+texture = "lsf_trim02"
+position = [45.996, 156.846, 36.36]
+size = [0.45, 1.17, 2.95]
+yaw = -45.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-top"
+texture = "lsf_trim02"
+position = [45.271, 157.571, 38.86]
+size = [1.6, 1.17, 0.45]
+yaw = -45.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-hatch"
+texture = "lsf_wall12"
+position = [44.886, 157.186, 36.36]
+size = [1.6, 0.08, 2.5]
+yaw = -45.0
+scale = 1.0
+tile = 1.6
+offset = [0.0, 0.0]
+solid = true
+
+[[panel]]
+name = "kjk.space.airlock-trim-left"
+texture = "lsf_trim01"
+position = [45.063, 158.635, 36.36]
+size = [0.2, 0.04, 2.7]
+yaw = -45.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-right"
+texture = "lsf_trim01"
+position = [46.335, 157.363, 36.36]
+size = [0.2, 0.04, 2.7]
+yaw = -45.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-trim-top"
+texture = "lsf_trim01"
+position = [45.699, 157.999, 38.86]
+size = [1.6, 0.04, 0.2]
+yaw = -45.0
+scale = 1.0
+tile = 0.8
+offset = [0.0, 0.0]
+solid = false
+
+[[panel]]
+name = "kjk.space.airlock-lamp"
+texture = "lsf_lit03"
+position = [45.706, 158.006, 39.1]
+size = [1.0, 0.06, 0.14]
+yaw = -45.0
+scale = 1.0
+tile = 0.5
+offset = [0.0, 0.0]
+solid = false

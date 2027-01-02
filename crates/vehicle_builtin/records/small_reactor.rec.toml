@@ -1,0 +1,11 @@
+schema = 1
+record = "kjk.vehicles:part/small_reactor"
+
+[fields]
+name = "Small reactor"
+kind = "reactor"
+size = 2
+mass_kg = 300
+price = 5000
+points = 300
+power_output = 32

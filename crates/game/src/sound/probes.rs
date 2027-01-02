@@ -1,6 +1,6 @@
 //! The probes of `sound` (`kjk sim probes`, group "sound pause").
 
-use audio::{Channel, Clip, Emitter, Falloff, Mixer, Output, Sound, Stream};
+use audio::{Channel, Clip, Emitter, Falloff, HullWay, Mixer, Output, Sound, Stream};
 use bevy::math::Vec3;
 use sim::probe::{Checks, check};
 
@@ -120,6 +120,7 @@ fn empty_pcm_wav_probe() -> Result<String, String> {
             wall: 0.0,
             heard_at: None,
             core: Vec3::ZERO,
+            hull: HullWay::Direct,
         },
     );
     let rendered = mixer.advance(100.0);
@@ -295,5 +296,6 @@ fn tone() -> Result<Sound, String> {
         wall: 0.0,
         heard_at: None,
         core: Vec3::ZERO,
+        hull: HullWay::Direct,
     })
 }

@@ -454,7 +454,7 @@ impl Step<'_> {
                 self.library.quest_xp(&node.quest, entry),
                 self.book,
             );
-            self.out.story_xp(self.state, xp);
+            self.out.story_xp(self.view, self.state, xp);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
         if let Some(xp) = self.library.experience().plot(node.plot_index) {
@@ -464,7 +464,7 @@ impl Step<'_> {
                 (xp as f32 * node.plot_xp) as i32,
                 self.book,
             );
-            self.out.story_xp(self.state, share);
+            self.out.story_xp(self.view, self.state, share);
             crate::script::xp::tell_pc_level(self.library, self.view, self.state);
         }
     }

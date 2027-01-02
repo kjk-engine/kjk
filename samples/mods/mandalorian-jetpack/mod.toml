@@ -42,3 +42,7 @@ module = "mandalorian_jetpack_view.wasm"
 priority = 0
 components = ["mandalorian-jetpack:jetpack"]
 notices = ["mandalorian-jetpack"]
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

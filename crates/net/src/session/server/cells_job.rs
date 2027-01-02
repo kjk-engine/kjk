@@ -18,17 +18,21 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
+use sim::interest::Drawn;
 use sim::{
-    CellFrame, CellId, FramePos, Kind as EntityKind, Redacted, Seat, SimId, Snapshot, TickInput,
+    CellFrame, CellId, EntityPart, FramePos, Kind as EntityKind, Redacted, Seat, SimId, Snapshot,
+    TickInput, Unknown,
 };
 
 use super::super::cells_msg::{CellChange, UniversePart, datagrams};
 use super::super::cells_rows::{CellRows, Estimates, Skips, Wish, choose_rows};
+use super::super::drawn::{self, Crafts, Turns};
 use super::super::msg::put_cell_seats;
 use super::super::parts::Kind;
 use super::IDLE_TICKS;
 use crate::codec::{
-    CellState, Check, MAX_DELTA, MAX_SENT_VISITOR_BYTES, Pick, RowCache, Sent, encode_state,
+    CellState, Check, CraftPick, MAX_DELTA, MAX_SENT_VISITOR_BYTES, Pick, RowCache, Sent,
+    encode_state,
 };
 
 /// What a player was sent of a cell at one tick.
@@ -154,7 +158,14 @@ pub(super) struct TargetCell {
     pub own: bool,
     pub eye: FramePos,
     pub always: Vec<SimId>,
+    /// The cell is in this send also when nothing changes in it.
+    pub with_idle: bool,
+    /// The crafts that the player only sees.
+    pub drawn: Vec<Drawn>,
+    /// The player is sent only what the sensors know (`sim::Unknown::by_sensors`).
+    pub by_sensors: bool,
     pub skips: Skips,
+    pub turns: Turns,
 }
 
 /// One player to whom something is due.
@@ -164,6 +175,8 @@ pub(super) struct Target {
     pub conn_id: u64,
     pub body: Option<SimId>,
     pub hidden: Arc<BTreeSet<SimId>>,
+    /// The crafts of whose goods the player may not know.
+    pub sealed: Arc<BTreeSet<SimId>>,
     /// The entities whose crossings the player has not confirmed.
     pub crossed: BTreeSet<SimId>,
     pub universe: UniversePart,
@@ -171,6 +184,8 @@ pub(super) struct Target {
     pub with_idle: bool,
     /// The most bytes of changed rows for the cell of the body.
     pub own_bytes: usize,
+    /// The most bytes for the crafts of all cells that the player only sees.
+    pub drawn_bytes: usize,
     pub cells: Vec<TargetCell>,
 }
 
@@ -201,6 +216,8 @@ pub(super) struct TargetDone {
     pub conn_id: u64,
     pub payloads: Vec<Vec<u8>>,
     pub cells: Vec<CellDone>,
+    /// How many of the bytes for crafts that the player only sees were used.
+    pub drawn_bytes: usize,
 }
 
 #[derive(Debug)]
@@ -209,6 +226,7 @@ pub(super) struct CellDone {
     pub epoch: u16,
     pub view: SentView,
     pub skips: Skips,
+    pub turns: Turns,
     /// What goes in message 29 instead of a datagram.
     pub reliable: Option<(Kind, Vec<u8>)>,
     /// Why a client does not take the snapshot, if it is too large.
@@ -220,8 +238,12 @@ pub(super) struct CellDone {
 type Encodings = HashMap<(usize, Option<(u64, Check)>, Check), (Vec<u8>, usize)>;
 
 /// What is known of a target after its rows were chosen: for each cell in the
-/// send its place in `Target::cells`, and the view.
-type Chosen = Vec<(usize, SentView)>;
+/// send its place in `Target::cells`, the view, and the places of the crafts that
+/// the player only sees (`drawn::Chosen`).
+type Chosen = Vec<(usize, SentView, Vec<u8>)>;
+
+/// How often the rows of a cell waited for a player.
+type Waited = (Skips, Turns);
 
 impl CellsJob {
     /// Whether a cell goes to a player without a base.
@@ -232,13 +254,18 @@ impl CellsJob {
 
     /// Makes the sends.
     pub(super) fn run(mut self) -> CellsDone {
-        let mut skips: Vec<Vec<Skips>> = (self.targets.iter_mut())
+        let mut waited: Vec<Vec<Waited>> = (self.targets.iter_mut())
             .map(|target| {
                 let cells = target.cells.iter_mut();
-                cells.map(|cell| std::mem::take(&mut cell.skips)).collect()
+                cells
+                    .map(|cell| {
+                        let skips = std::mem::take(&mut cell.skips);
+                        (skips, std::mem::take(&mut cell.turns))
+                    })
+                    .collect()
             })
             .collect();
-        let chosen: Vec<Chosen> = {
+        let mut chosen: Vec<Chosen> = {
             let mut told = Told::default();
             let mut estimates = Estimates::default();
             let send = Choice {
@@ -246,15 +273,15 @@ impl CellsJob {
                 input: &self.input,
                 many_seats: self.many_seats,
             };
-            (self.targets.iter().zip(&mut skips))
-                .map(|(target, skips)| send.views(target, skips, &mut told, &mut estimates))
+            (self.targets.iter().zip(&mut waited))
+                .map(|(target, waited)| send.views(target, waited, &mut told, &mut estimates))
                 .collect()
         };
-        for ((target, chosen), skips) in self.targets.iter_mut().zip(&chosen).zip(skips) {
-            for (cell, skips) in target.cells.iter_mut().zip(skips) {
-                cell.skips = skips;
+        for ((target, chosen), waited) in self.targets.iter_mut().zip(&mut chosen).zip(waited) {
+            for (cell, waited) in target.cells.iter_mut().zip(waited) {
+                (cell.skips, cell.turns) = waited;
             }
-            for (at, view) in chosen {
+            for (at, view, _) in chosen {
                 let cell = &mut target.cells[*at];
                 let other = cell.had.is_some_and(|had| had != view.state.check);
                 cell.base.take_if(|_| cell.goal == Goal::Hold && other);
@@ -265,7 +292,10 @@ impl CellsJob {
         let bytes: Vec<Vec<(Vec<u8>, usize)>> = (self.targets.iter().zip(&chosen))
             .map(|(target, chosen)| {
                 (chosen.iter())
-                    .map(|(at, view)| encode(&target.cells[*at], view, &mut cache, &mut encodings))
+                    .map(|(at, view, places)| {
+                        let cell = &target.cells[*at];
+                        encode(cell, view, places, &mut cache, &mut encodings)
+                    })
                     .collect()
             })
             .collect();
@@ -286,6 +316,7 @@ impl CellsJob {
 fn encode<'a>(
     cell: &'a TargetCell,
     view: &'a SentView,
+    places: &[u8],
     cache: &mut RowCache<'a>,
     encodings: &mut Encodings,
 ) -> (Vec<u8>, usize) {
@@ -302,7 +333,7 @@ fn encode<'a>(
     let none = TickInput::default();
     let before = base.map_or(&none, |base| &base.commands);
     let waiting = view.state.waiting();
-    put_cell_seats(&mut bytes, &view.commands, before, None, waiting);
+    put_cell_seats(&mut bytes, &view.commands, before, None, waiting, places);
     (bytes, *unpacked)
 }
 
@@ -315,7 +346,7 @@ fn finish(
 ) -> TargetDone {
     let whole = |cell: &TargetCell| cell.goal == Goal::Hold || cell.base.is_none();
     let changes: Vec<CellChange> = (chosen.iter().zip(&bytes))
-        .map(|((at, _), (bytes, _))| (&target.cells[*at], bytes))
+        .map(|((at, ..), (bytes, _))| (&target.cells[*at], bytes))
         .filter(|(cell, _)| !whole(cell))
         .map(|(cell, bytes)| CellChange {
             cell: cells[cell.now].cell,
@@ -333,8 +364,9 @@ fn finish(
         false => datagrams(&target.universe, own.unwrap_or(CellId(0)), &changes),
     };
     let mut kept: Vec<Option<TargetCell>> = target.cells.into_iter().map(Some).collect();
+    let drawn_bytes = chosen.iter().map(|(.., places)| places.len()).sum();
     let cells = (chosen.into_iter().zip(bytes))
-        .filter_map(|((at, view), (bytes, unpacked))| {
+        .filter_map(|((at, view, _), (bytes, unpacked))| {
             let from = kept[at].take()?;
             let cell = cells[from.now].cell;
             let reliable = whole(&from) || made.large.contains(&cell);
@@ -362,6 +394,7 @@ fn finish(
                 epoch: from.epoch,
                 view,
                 skips: from.skips,
+                turns: from.turns,
                 too_large: too_large.map(told),
                 reliable: reliable.then_some((kind, bytes)),
             })
@@ -372,28 +405,35 @@ fn finish(
         conn_id: target.conn_id,
         payloads: made.payloads,
         cells,
+        drawn_bytes,
     }
 }
 
-/// The tails for players who may not know of some entities, by the place of the
-/// cell and the set of entities. Players often have the same set.
+/// The tails for players who may not know of some entities. Players often have
+/// the same sets of entities.
 #[derive(Default)]
-struct Told(HashMap<(usize, *const BTreeSet<SimId>), Option<Redacted>>);
+struct Told(HashMap<ToldTo, Option<Redacted>>);
+
+/// The place of a cell, the two sets of entities, and whether the player is sent
+/// only what the sensors know.
+type ToldTo = (usize, [*const BTreeSet<SimId>; 2], bool);
 
 impl Told {
-    /// The tail of the cell at `at` without `hidden`. None when nothing is
+    /// The tail of `cell` without what `target` may not know of. None when nothing is
     /// hidden.
-    fn of(
-        &mut self,
-        cells: &[CellNow],
-        at: usize,
-        hidden: &Arc<BTreeSet<SimId>>,
-    ) -> Option<&Redacted> {
-        if hidden.is_empty() {
+    fn of(&mut self, cells: &[CellNow], cell: &TargetCell, target: &Target) -> Option<&Redacted> {
+        let unknown = Unknown {
+            hidden: &target.hidden,
+            sealed: &target.sealed,
+            by_sensors: cell.by_sensors,
+        };
+        if unknown.is_nothing() {
             return None;
         }
-        let redacted = || cells[at].snapshot.redacted(hidden);
-        (self.0.entry((at, Arc::as_ptr(hidden))))
+        let now = &cells[cell.now];
+        let redacted = || (now.snapshot).without(unknown, Some(&now.made().state.parts));
+        let sets = [&target.hidden, &target.sealed].map(Arc::as_ptr);
+        (self.0.entry((cell.now, sets, cell.by_sensors)))
             .or_insert_with(redacted)
             .as_ref()
     }
@@ -407,52 +447,78 @@ struct Choice<'a> {
 }
 
 impl<'a> Choice<'a> {
-    /// What `target` is sent of each of its cells. `skips` has one entry for
+    /// What `target` is sent of each of its cells. `waited` has one entry for
     /// each of them.
     fn views(
         &self,
         target: &'a Target,
-        skips: &'a mut [Skips],
+        waited: &'a mut [Waited],
         told: &mut Told,
         estimates: &mut Estimates<'a>,
     ) -> Chosen {
-        let (sent, mut rows): (Vec<usize>, Vec<CellRows>) = (target.cells.iter().zip(skips))
+        let mut room = target.drawn_bytes;
+        let (sent, mut rows): (Vec<_>, Vec<CellRows>) = (target.cells.iter().zip(waited))
             .enumerate()
             .filter(|(_, (cell, _))| {
-                let waits = cell.goal == Goal::Send && !target.with_idle;
+                let waits = cell.goal == Goal::Send && !target.with_idle && !cell.with_idle;
                 let idle = |base| self.cells[cell.now].idle_for(base);
                 !(waits && cell.base.as_ref().is_some_and(idle))
             })
-            .map(|(at, (cell, skips))| {
+            .map(|(at, (cell, (skips, turns)))| {
+                let now = &self.cells[cell.now].made().state;
+                let base = cell.base.as_ref().map(|base| &base.state);
+                let redacted = told.of(self.cells, cell, target);
+                let shown = redacted.map_or(&now.parts.crafts, |told| &told.crafts);
+                // The kept bodies are places in the frame of the base.
+                let same_frame = base.is_some_and(|base| {
+                    base.frame == now.frame
+                        || sim::read_cell_frame(&base.frame).is_ok_and(|frame| {
+                            frame.moved_steps == self.cells[cell.now].frame.moved_steps
+                        })
+                });
+                let crafts = Crafts {
+                    now: shown,
+                    base: base.filter(|_| same_frame && cell.goal == Goal::Send),
+                    drawn: &cell.drawn,
+                    shots: redacted
+                        .map_or(&self.cells[cell.now].snapshot.shots, |told| &told.flying),
+                    time_ms: self.cells[cell.now].snapshot.time_ms,
+                    turns,
+                };
+                let crafts = drawn::choose(crafts, &mut room);
                 let rows = CellRows {
-                    now: &self.cells[cell.now].made().state,
+                    now,
                     own: cell.own,
-                    base: cell.base.as_ref().map(|base| &base.state),
-                    wishes: self.wishes(target, cell),
+                    base,
+                    wishes: self.wishes(target, cell, &only_drawn(shown, &crafts.picks)),
                     skips,
                 };
-                (at, rows)
+                ((at, crafts), rows)
             })
             .unzip();
         let picks = choose_rows(&mut rows, target.own_bytes, estimates);
-        let views = (rows.iter().zip(&sent).zip(&picks)).map(|((row, at), picks)| {
-            let cell = &target.cells[*at];
-            let redacted = told.of(self.cells, cell.now, &target.hidden);
+        let views = (rows.iter().zip(sent).zip(&picks)).map(|((row, (at, crafts)), picks)| {
+            let cell = &target.cells[at];
+            let redacted = told.of(self.cells, cell, target);
             let known = |wish: &&Wish| **wish != Wish::Hidden;
             let new = |pick: &Pick| matches!(pick, Pick::Now(_));
+            let some = (&crafts.picks[..], crafts.shots.as_deref());
             let view = SentView {
-                state: row.now.view(row.base, picks, redacted),
+                state: row.now.view_drawn(row.base, picks, some, redacted),
                 commands: Arc::new(self.commands(target, cell)),
                 is_all: picks.iter().all(new)
+                    && crafts.picks.iter().all(|pick| *pick == CraftPick::Now)
+                    && crafts.shots.is_none()
                     && picks.len() == row.wishes.iter().filter(known).count(),
             };
-            (*at, view)
+            (at, view, crafts.places)
         });
         views.collect()
     }
 
-    /// What the player is sent of each entity of a cell.
-    fn wishes(&self, target: &Target, cell: &TargetCell) -> Vec<Wish> {
+    /// What the player is sent of each entity of a cell. `drawn` are the crafts whose bodies it
+    /// is not sent.
+    fn wishes(&self, target: &Target, cell: &TargetCell, drawn: &BTreeSet<SimId>) -> Vec<Wish> {
         let now = &self.cells[cell.now];
         let entities = &now.snapshot.entities;
         let eye = (now.frame.since(cell.eye.moved_steps)).apply_metres(cell.eye.at);
@@ -468,6 +534,8 @@ impl<'a> Choice<'a> {
                     || target.crossed.contains(&id)
                 {
                     Wish::Always
+                } else if drawn.contains(&id) {
+                    Wish::Drawn
                 } else {
                     let way = entity.position.iter().zip(eye);
                     Wish::Near(way.map(|(at, eye)| (at - eye) * (at - eye)).sum())
@@ -497,6 +565,14 @@ impl<'a> Choice<'a> {
         }
         commands
     }
+}
+
+/// The crafts of `rows` that keep the bodies which the player has.
+fn only_drawn(rows: &[EntityPart], picks: &[CraftPick]) -> BTreeSet<SimId> {
+    (rows.iter().zip(picks))
+        .filter(|(_, pick)| matches!(pick, CraftPick::Drawn { .. }))
+        .map(|(row, _)| row.id)
+        .collect()
 }
 
 /// Whether the character of `seat` itself is hidden, while its player moves

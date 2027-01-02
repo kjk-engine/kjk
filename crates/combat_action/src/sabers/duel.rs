@@ -152,7 +152,7 @@ impl Step<'_> {
             }
             let saber = &man.f.saber;
             let mv = saber.current_move;
-            let unarmed_busy = man.f.grapple.is_some()
+            let unarmed_busy = man.f.is_held()
                 || man.f.unarmed.kick_charge_ms > 0
                 || motion::anim::is_kick(man.ps.legs.anim)
                 || motion::anim::is_kick(man.ps.torso.anim)

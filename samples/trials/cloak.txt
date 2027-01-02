@@ -1,0 +1,29 @@
+wait world
+await /launch/marks/4/ms > 0 120s
+wait 1s
+seat pilot
+wait 2s
+refit courier_shadow
+wait 2s
+voyage launch
+await /net/cells/entered >= 1 120s
+await /vehicles/seated/travel == null 60s
+wait 3s
+screenshot 1-in-space
+dump 1-in-space
+ui keys tap KeyG
+await /vehicles/systems/shields/0 == 0 30s
+wait 1s
+screenshot 2-field-is-up
+dump 2-field-is-up
+wait 14s
+screenshot 3-field-is-still-up
+dump 3-field-is-still-up
+await /vehicles/systems/shields/0 > 0 120s
+screenshot 4-field-is-down
+dump 4-field-is-down
+await /vehicles/systems/parts/6/wait_ms == 0 240s
+await /vehicles/systems/shields/0 >= 290 240s
+screenshot 5-field-is-ready-again
+dump 5-field-is-ready-again
+quit

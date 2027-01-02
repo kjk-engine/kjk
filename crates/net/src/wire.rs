@@ -31,6 +31,7 @@
 
 use crate::MAX_DATAGRAM;
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 
 /// The first four bytes of every handshake packet.
 pub const MAGIC: [u8; 4] = *b"KJKN";
@@ -89,7 +90,26 @@ pub const MAGIC: [u8; 4] = *b"KJKN";
 /// `frame::CELLS` and `frame::CELL_COMMANDS`, and the messages 26 to 28, 30
 /// and 31 (`session::cells_msg`). A session with one active cell has the same
 /// bytes as before.
-pub const PROTOCOL_VERSION: u16 = 25;
+/// 26: the axes of a pilot (`Command::vehicle_axes`, bit 11 of a command's
+/// mask), entering a seat of a vehicle (`Action::EnterSeat`, tag 90), a trip to
+/// a place of the records (`Action::TravelTo`, tag 91), a guest's own
+/// character (`Action::MakeCharacter`, tag 92), an order for a squad of ships
+/// (`Action::OrderWing`, tag 93), one for the helm of a ship
+/// (`Action::OrderHelm`, tag 94), one for where it travels
+/// (`Action::OrderTravel`, tag 95), the wish of a player to skip time
+/// (`Action::SkipTime`, tag 97), what a player does on a screen of a mod
+/// (`Action::UseScreen`, tag 98), and an order for the crew, the squad, the
+/// parts or the missiles of a ship (`Action::OrderCraft`, tag 99). A player answers a duel or a war
+/// (`Action::AnswerAgreement`, tag 120) and gives one up (`Action::GiveUp`, tag 121).
+/// The tags 96 (`Action::AnswerTrade`) and 101 (`Action::Host`) are only for
+/// recordings, because no client may send them. The host tells each player what
+/// the sensors of that player's craft have found (`Message::SeatContacts`,
+/// message 33). It tells the players of a session with several cells where their
+/// cell is in the galaxy (`Message::SeatPlace`, message 34), and which crafts are at the ports
+/// of a station that lead into it (`Message::SeatPorts`, message 35). A cell can be the room inside of
+/// a ship (`CellPlace::Inside`, kind 3). A host sends a player on to another server with
+/// `Refusal::Moved` (code 19).
+pub const PROTOCOL_VERSION: u16 = 26;
 /// The protocol generation in every session packet's kind byte (high
 /// nibble). Never 4: see the module docs.
 pub const GENERATION: u8 = 1;
@@ -112,11 +132,11 @@ pub const MAX_TEXT: usize = 128;
 /// `Deny` fits inside `MAX_DATAGRAM` (1120 B).
 pub const MAX_REFUSAL_GROUP_TEXT: usize = 96;
 /// The most entries of `Credentials::games`: KOTOR, KOTOR II, Jedi Academy,
-/// the stance sets (`STANCE_GAME`), and three lists of mods
-/// (`GameFingerprint::of_mods`). A guest that joins with the profile of one
-/// game sends that profile's other list and both lists of the other game's
-/// profile.
-pub const MAX_GAMES: usize = 7;
+/// the stance sets (`STANCE_GAME`), three lists of mods
+/// (`GameFingerprint::of_mods`), and the mods for a server (`SERVER_MODS`).
+/// A guest that joins with the profile of one game sends that profile's
+/// other list and both lists of the other game's profile.
+pub const MAX_GAMES: usize = 8;
 /// The longest name of an entry of `Credentials::games`, so that all
 /// `MAX_GAMES` entries without their groups fit in one datagram.
 pub const MAX_GAME_NAME: usize = 32;
@@ -135,6 +155,12 @@ pub const MAX_GROUPS: usize = 8;
 /// The name of the game entry that carries `StanceSets::base_digest` in
 /// `Credentials::games`. It has no groups.
 pub const STANCE_GAME: &str = "movie-duels-stances";
+/// The name of the entry in `Credentials::games` with the mods of a server
+/// that often has no files of a game (`kjk-server`). Its digest covers the
+/// mods and their order, and it is zero without mods. Each group of the
+/// server's entry is a mod with its version. The entry of a guest has no
+/// groups.
+pub const SERVER_MODS: &str = "server-mods";
 /// The most stance sets a `Refusal::Stances` names.
 pub const MAX_STANCE_SETS: usize = 32;
 /// The longest stance set name a `Refusal::Stances` carries, in bytes.
@@ -1126,13 +1152,16 @@ impl Credentials {
                 here: here.combat_modes.clone(),
             });
         }
+        // The mods come before the rules, because other mods often have other
+        // rules, and the names of the mods say more.
+        Self::check_server_mods(host, here)?;
         if host.rules_edition != here.rules_edition {
             return Err(Refusal::RulesEdition {
                 host: host.rules_edition,
                 here: here.rules_edition,
             });
         }
-        for game in &host.games {
+        for game in host.games.iter().filter(|game| game.game != SERVER_MODS) {
             let theirs = here.games.iter().find(|other| other.game == game.game);
             let differ = match theirs {
                 Some(theirs) if theirs.digest == game.digest => continue,
@@ -1169,6 +1198,28 @@ impl Credentials {
             });
         }
         Ok(())
+    }
+
+    /// Compares the mods of a server that has an entry for them
+    /// (`SERVER_MODS`). A guest without such an entry has no mods. The refusal
+    /// names all mods of the server.
+    fn check_server_mods(host: &Credentials, here: &Credentials) -> Result<(), Refusal> {
+        let entry = |of: &Credentials| {
+            of.games
+                .iter()
+                .find(|game| game.game == SERVER_MODS)
+                .cloned()
+        };
+        let Some(mods) = entry(host) else {
+            return Ok(());
+        };
+        if entry(here).map_or([0; 32], |theirs| theirs.digest) == mods.digest {
+            return Ok(());
+        }
+        Err(Refusal::GameData {
+            game: mods.game,
+            groups: mods.groups.into_iter().map(|(name, _)| name).collect(),
+        })
     }
 
     /// [`Self::check_with_policy`] for a session with Jedi Academy
@@ -1272,6 +1323,9 @@ pub enum Refusal {
         host: Vec<(String, String)>,
         here: Vec<(String, String)>,
     },
+    /// The player's character is on another server now, which has this
+    /// address. The player joins there with the same reconnect token.
+    Moved { to: SocketAddr },
 }
 
 impl Refusal {
@@ -1428,6 +1482,20 @@ impl Refusal {
                     }
                 }
             }
+            Refusal::Moved { to } => {
+                out.push(19);
+                match to.ip() {
+                    IpAddr::V4(ip) => {
+                        out.push(4);
+                        out.extend_from_slice(&ip.octets());
+                    }
+                    IpAddr::V6(ip) => {
+                        out.push(6);
+                        out.extend_from_slice(&ip.octets());
+                    }
+                }
+                put_u16(out, to.port());
+            }
         }
     }
 
@@ -1535,6 +1603,26 @@ impl Refusal {
                 let here = read_list("client combat modes")?;
                 Refusal::CombatModes { host, here }
             }
+            19 => {
+                let ip = match input.u8("address family")? {
+                    4 => IpAddr::from(input.array::<4>("IPv4 address")?),
+                    6 => IpAddr::from(input.array::<16>("IPv6 address")?),
+                    _ => {
+                        return Err(WireError::Invalid {
+                            what: "address family",
+                        });
+                    }
+                };
+                let port = input.u16("port")?;
+                if port == 0 || ip.is_unspecified() || ip.is_multicast() {
+                    return Err(WireError::Invalid {
+                        what: "server address",
+                    });
+                }
+                Refusal::Moved {
+                    to: SocketAddr::new(ip, port),
+                }
+            }
             got => {
                 return Err(WireError::Kind {
                     what: "refusal",
@@ -1555,6 +1643,17 @@ impl fmt::Display for Refusal {
             Refusal::Build { host, here } => {
                 write!(f, "the host runs build {host}, this is build {here}")
             }
+            Refusal::GameData { game, groups } if game == SERVER_MODS => match &groups[..] {
+                [] => write!(
+                    f,
+                    "The server plays without mods, and your mods change the game. Take these mods out of your profile."
+                ),
+                mods => write!(
+                    f,
+                    "The server plays with these mods: {}. Your profile needs the same mods in the same versions and in the same order. It can have more mods only when they change nothing but pictures, sounds or screens.",
+                    mods.join(", ")
+                ),
+            },
             Refusal::GameData { game, groups } => {
                 // A group is a folder, a file at the data's root, a Steam
                 // Workshop item (`workshop/<id>`, the items past the groups
@@ -1666,6 +1765,9 @@ impl fmt::Display for Refusal {
                     format_list(host),
                     format_list(here)
                 )
+            }
+            Refusal::Moved { to } => {
+                write!(f, "this player's character is on the server {to} now")
             }
         }
     }

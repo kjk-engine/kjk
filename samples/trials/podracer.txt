@@ -1,0 +1,54 @@
+wait world
+await /launch/marks/4/ms > 0 120s
+wait 1s
+ui keys hold KeyW
+wait 3s
+ui keys up KeyW
+wait 1s
+ui look to 30 0
+wait 1s
+ui keys hold KeyW
+wait 300ms
+ui keys up KeyW
+wait 1s
+vehicle racer
+wait 1s
+screenshot 1-beside-the-racer
+seat pilot
+wait 2s
+screenshot 2-in-the-racer
+dump 2-in-the-racer
+god
+spawn c_kinrath001
+await /rtwp/paused == true 10s
+ui keys hold KeyW
+ui keys tap KeyZ
+await /vehicles/crafts/0/speed_m_s > 4 20s
+ui keys tap KeyZ
+await /rtwp/paused == true 10s
+screenshot 3-speeds-up
+dump 3-speeds-up
+ui keys hold KeyA
+ui keys tap KeyZ
+await /vehicles/seated/turns_deg_s > 40 20s
+ui keys tap KeyZ
+await /rtwp/paused == true 10s
+screenshot 4-turns-left
+dump 4-turns-left
+ui keys up KeyA
+ui keys hold ShiftLeft
+ui keys tap KeyZ
+await /vehicles/crafts/0/speed_m_s > 35 20s
+ui keys tap KeyZ
+await /rtwp/paused == true 10s
+screenshot 5-boosts
+dump 5-boosts
+ui keys up all
+ui keys hold ControlLeft
+ui keys tap KeyZ
+await /rtwp/paused == false 10s
+await /vehicles/crafts/0/speed_m_s < 1 20s
+ui keys up all
+screenshot 6-has-braked
+dump 6-has-braked
+quit

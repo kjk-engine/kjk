@@ -809,6 +809,7 @@ impl Duel {
                     mod_components: Vec::new(),
                     authority_components: Vec::new(),
                     awaited: Vec::new(),
+                    crafts: Vec::new(),
                 });
                 start.stash = crate::snapshot::Stash::new(left);
             }
@@ -927,8 +928,7 @@ impl Duel {
                 .unwrap_or(Style::Medium)
         };
         let stage_plugins = level.stage_plugins();
-        let (attacker_open, defender_open, distance) = stage_plugins
-            .iter()
+        let (attacker_open, defender_open, distance) = sim_world::combat_stages(&stage_plugins)
             .find_map(|plugin| {
                 plugin.lock_opening(
                     kind.0,

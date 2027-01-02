@@ -1,5 +1,7 @@
 //! Inventory: what the party carries and its credits; adding from every
-//! item the install holds (mods marked), removing, restacking.
+//! item the install holds (mods marked), removing, restacking. When the
+//! save's project gives each player or each group their own items, the page
+//! has those of the character picked in the strip.
 
 use egui::RichText;
 
@@ -12,7 +14,30 @@ use sim::inventory::PARTY;
 /// Selection keys of the catalog's rows, past the items' ids.
 const ADDING: u64 = 1 << 40;
 
+/// Who carries the items of the page, and what to call them. A character can
+/// use the items of another one (`State::pack_of`).
+fn pack(app: &App) -> (u32, String) {
+    let own = app
+        .open
+        .as_ref()
+        .zip(app.member())
+        .and_then(|(open, member)| {
+            let save = &open.session.edited;
+            let pack = save.script.pack_of(edit::holder_of(save, &member.who)?);
+            let mut members = open.members.iter();
+            let owner = members.find(|other| edit::holder_of(save, &other.who) == Some(pack));
+            let name = match owner {
+                _ if pack == PARTY => return None,
+                Some(owner) => owner.name.clone(),
+                None => format!("the group of {}", member.name),
+            };
+            Some((pack, name))
+        });
+    own.unwrap_or_else(|| (PARTY, "the party".to_string()))
+}
+
 pub fn draw(app: &mut App, ui: &mut egui::Ui) {
+    let (holder, name) = pack(app);
     let Some(open) = &app.open else {
         return;
     };
@@ -39,7 +64,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         hint(
             ui,
             &format!(
-                "{} of {} items the install holds: double-click to give the party one (count on the right)",
+                "{} of {} items the install holds: double-click to give {name} one (count on the right)",
                 shown.len(),
                 catalog.items.len()
             ),
@@ -68,15 +93,14 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
         }
         if let Some(clicked) = clicked.filter(|clicked| clicked.double) {
             change = Some(Change::AddItem {
-                holder: PARTY,
+                holder,
                 template: catalog.items[clicked.key as usize].resref.clone(),
                 stack: app.pages.add_count.max(1),
             });
         }
     } else {
-        let carried: Vec<(u32, &sim::inventory::Item)> = save.script.items.held_by(PARTY).collect();
-        let shown: Vec<_> = carried
-            .into_iter()
+        let shown: Vec<_> = (save.script.items.held_by(holder))
+            .filter(|(_, item)| item.slot.is_none())
             .map(|(id, item)| item_row(catalog, id, item))
             .filter(|row| {
                 let lower = format!("{} {}", row.cells[0], row.cells[4]).to_lowercase();
@@ -85,7 +109,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
                     .all(|word| lower.contains(&word.to_lowercase()))
             })
             .collect();
-        hint(ui, &format!("the party carries {} things", shown.len()));
+        hint(ui, &format!("{name} carries {} things", shown.len()));
         let mut selected = app.selected.filter(|key| *key < ADDING);
         list::rows(
             ui,
@@ -113,6 +137,7 @@ pub fn draw(app: &mut App, ui: &mut egui::Ui) {
 }
 
 pub fn details(app: &mut App, ui: &mut egui::Ui) {
+    let (holder, whose) = pack(app);
     let catalog = ready(&app.catalogs, app.game());
     let mut change = None;
     match app.selected {
@@ -144,9 +169,9 @@ pub fn details(app: &mut App, ui: &mut egui::Ui) {
                 let mut count = app.pages.add_count.max(1);
                 ui.add(egui::DragValue::new(&mut count).range(1..=100));
                 app.pages.add_count = count;
-                if ui.button("Give the party").clicked() {
+                if ui.button(format!("Give {whose}")).clicked() {
                     change = Some(Change::AddItem {
-                        holder: PARTY,
+                        holder,
                         template: resref.clone(),
                         stack: count,
                     });
@@ -191,7 +216,7 @@ pub fn details(app: &mut App, ui: &mut egui::Ui) {
         }
         None => hint(
             ui,
-            "Pick an item to see it here, or Add items… to give the party more.",
+            &format!("Pick an item to see it here, or Add items… to give {whose} more."),
         ),
     }
     if let Some(change) = change {

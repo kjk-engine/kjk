@@ -106,6 +106,7 @@ impl CustomRecordPack {
 /// - `<game>:2da/<table>/<label>`
 /// - `<game>:override/<kind>/<resref>`
 /// - `<game>:mod/<module>/<kind>/<resref>`
+/// - `<owner>:<kind>/<name>`, a record of new content
 ///
 /// For `2da` tables that have a `label` column (such as `spells.2da`, `feat.2da`,
 /// `appearance.2da`), `<label>` matches the `label` column case-insensitively —
@@ -138,6 +139,14 @@ pub enum RecordId {
         record_type: String,
         key: String,
     },
+    /// A record of new content (`<owner>:<kind>/<name>`, such as
+    /// `kjk.vehicles:vehicle/speeder_bike`). The owner is a mod or a crate of
+    /// kjk and never a game. See [`crate::ContentRecords`].
+    Content {
+        owner: String,
+        kind: String,
+        name: String,
+    },
 }
 
 impl Ord for RecordId {
@@ -160,6 +169,7 @@ impl Ord for RecordId {
                     record_type,
                     key,
                 } => (3, game.key(), interface, 0, record_type, key),
+                RecordId::Content { owner, kind, name } => (4, "", owner, 0, kind, name),
             }
         }
         rank(self).cmp(&rank(other))
@@ -205,6 +215,7 @@ impl fmt::Display for RecordId {
             } => {
                 write!(f, "{}:custom/{interface}/{record_type}/{key}", game.key())
             }
+            RecordId::Content { owner, kind, name } => write!(f, "{owner}:{kind}/{name}"),
         }
     }
 }
@@ -216,8 +227,9 @@ impl RecordId {
         let (game_raw, path_raw) = trimmed
             .split_once(':')
             .ok_or_else(|| format!("record id {raw:?} missing `<game>:` prefix"))?;
-        let game = Game::from_key(game_raw.trim())
-            .ok_or_else(|| format!("record id {raw:?} has unknown game {game_raw:?}"))?;
+        let Some(game) = Game::from_key(game_raw.trim()) else {
+            return Self::parse_content(raw, game_raw, path_raw);
+        };
         let segments: Vec<&str> = path_raw.split('/').collect();
         match segments.as_slice() {
             ["2da", table, label] => {
@@ -258,13 +270,53 @@ impl RecordId {
         }
     }
 
-    /// The game this record targets.
-    pub fn game(&self) -> Game {
+    /// Reads the id of a record of new content. Its first part is no game's
+    /// name.
+    fn parse_content(raw: &str, owner: &str, path: &str) -> Result<Self, String> {
+        let owner = crate::validate_mod_id(owner)
+            .map_err(|err| format!("record id {raw:?} has a wrong owner: {err}"))?;
+        let [kind, name] = path.split('/').collect::<Vec<_>>()[..] else {
+            return Err(format!(
+                "record id {raw:?} starts with no game (`k1`, `tsl`), so it must be `<owner>:<kind>/<name>`"
+            ));
+        };
+        let [kind, name] = [kind, name].map(|part| part.trim().to_ascii_lowercase());
+        for part in [&kind, &name] {
+            if !crate::content::valid_name(part) {
+                return Err(format!(
+                    "record id {raw:?}: {part:?} may contain only letters, digits, `_` and `-`"
+                ));
+            }
+        }
+        Ok(RecordId::Content { owner, kind, name })
+    }
+
+    /// The game this record targets. A record of new content has none.
+    pub fn game(&self) -> Option<Game> {
         match self {
             RecordId::TwoDa { game, .. }
             | RecordId::OverrideGff { game, .. }
             | RecordId::ModuleGff { game, .. }
-            | RecordId::Custom { game, .. } => *game,
+            | RecordId::Custom { game, .. } => Some(*game),
+            RecordId::Content { .. } => None,
+        }
+    }
+
+    /// Whether a mod for `game` can have this record.
+    pub fn fits(&self, game: Game) -> bool {
+        self.game().is_none_or(|own| own == game)
+    }
+
+    /// Whether this is a record of new content.
+    pub fn is_content(&self) -> bool {
+        matches!(self, RecordId::Content { .. })
+    }
+
+    /// The kind of a record of new content, such as `vehicle`.
+    pub fn content_kind(&self) -> Option<&str> {
+        match self {
+            RecordId::Content { kind, .. } => Some(kind),
+            _ => None,
         }
     }
 
@@ -272,7 +324,10 @@ impl RecordId {
     pub fn module(&self) -> Option<&str> {
         match self {
             RecordId::ModuleGff { module, .. } => Some(module.as_str()),
-            RecordId::TwoDa { .. } | RecordId::OverrideGff { .. } | RecordId::Custom { .. } => None,
+            RecordId::TwoDa { .. }
+            | RecordId::OverrideGff { .. }
+            | RecordId::Custom { .. }
+            | RecordId::Content { .. } => None,
         }
     }
 }

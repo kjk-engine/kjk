@@ -31,6 +31,14 @@ script_ncs.workspace = true
 patcher.workspace = true
 level_data.workspace = true
 record.workspace = true
+vehicle_api.workspace = true
+faction_api.workspace = true
+server_port.workspace = true
+faction_builtin.workspace = true
+kjk_anim.workspace = true
+space_api.workspace = true
+# A character in a vehicle of a real simulation, for the checks of the keys.
+vehicle_fixtures = { workspace = true, optional = true }
 store.workspace = true
 ui.workspace = true
 perf_job.workspace = true
@@ -39,6 +47,7 @@ asset_odyssey.workspace = true
 asset_ja.workspace = true
 map_build.workspace = true
 blake3.workspace = true
+content_catalog.workspace = true
 notify = { workspace = true, optional = true }
 commands.workspace = true
 console.workspace = true
@@ -46,6 +55,7 @@ golden.workspace = true
 mod_abi.workspace = true
 mod_assets.workspace = true
 sim.workspace = true
+sim_core.workspace = true
 wasm_host = { workspace = true, optional = true }
 collision.workspace = true
 collision_odyssey.workspace = true
@@ -113,7 +123,6 @@ dlss_wgpu = { version = "6", optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
-    "Win32_Media",
     "Win32_System_LibraryLoader",
     "Win32_System_ProcessStatus",
     "Win32_System_Threading",
@@ -131,6 +140,10 @@ windows = { version = "0.62", default-features = false, features = [
 # for the players' build. Without it the game refuses a profile with a WASM
 # mod (`mod_hooks::unsupported`).
 wasm-mods = ["session/wasm-mods", "dep:wasm_host"]
+# The scripts of mods (`session/script-mods`, `script_host`, docs/MODS.md). It
+# is turned on wherever `wasm-mods` is. Without it the game refuses a profile
+# with a mod that has a script.
+script-mods = ["session/script-mods"]
 # Hosting and joining through Steam as well as by address (`net/steam`).
 steam = ["net/steam"]
 # Hosting and joining by short room code (`net/relay`).
@@ -173,6 +186,7 @@ probes = [
     "saves/probes",
     "script_ncs/probes",
     "sim/probes",
+    "dep:vehicle_fixtures",
     "vfs/probes",
 ]
 

@@ -11,8 +11,8 @@
 //! runs on it, as the host's rules read them.
 
 use bevy::prelude::*;
+use sim::inventory::Item;
 use sim::inventory::workshop::{Piece, Workshop, yield_skill};
-use sim::inventory::{Item, PARTY};
 use sim::notice::Bench;
 use sim::script::Library;
 use ui::assets::GuiAssets;
@@ -97,7 +97,8 @@ pub fn view(
                 sim::combat::Sheet::commoner(),
             )
         });
-    let carried: Vec<(u32, &Item)> = snapshot.goods.carried(PARTY).collect();
+    let pack = snapshot.goods.pack_of(bench.0.maker);
+    let carried: Vec<(u32, &Item)> = snapshot.goods.carried(pack).collect();
     let met = snapshot.screens.bao_dur_met;
     of(assets, bench, (&worn, &sheet), library, (&carried, met))
 }

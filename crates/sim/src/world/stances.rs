@@ -14,6 +14,7 @@ use super::{Avatar, Away, Benched, Fighting, Leaving, Level, Module, Object, Sim
 use crate::Instances;
 use crate::combat::Fighter;
 use crate::combat::saber::SaberRules;
+use crate::kept::KeepsQueries as _;
 use crate::skeleton::StanceSets;
 use crate::snapshot::{Kind, Snapshot};
 use crate::wire::{DecodeError, Reader};
@@ -170,7 +171,7 @@ impl SimWorld {
         let sets = playing(self.saber_rules(), &level);
         let lent = first_lent(&level);
         self.world.resource_scope(|world, module: Mut<Module>| {
-            let mut fighters = world.query_filtered::<(
+            let mut fighters = world.kept_filtered::<(
                 Option<&Avatar>,
                 Option<&Benched>,
                 Option<&Object>,

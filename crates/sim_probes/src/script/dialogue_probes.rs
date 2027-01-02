@@ -358,7 +358,8 @@ fn told() -> Told {
             },
         ],
         tokens: BTreeMap::from([(0, "Revan".to_string())]),
-        picked: None,
+        stops_place: true,
+        ..Told::default()
     }
 }
 
@@ -387,9 +388,10 @@ fn state() -> Check {
                 after_talk: None,
             }],
             barks: told.barks,
-            tokens: told.tokens,
+            tokens: told.tokens.into(),
             next: 4,
-            heard: BTreeMap::from([(0, answer(0, Pick::Reply(0))), (2, answer(0, Pick::Skip))]),
+            heard: BTreeMap::from([(0, answer(0, Pick::Reply(0))), (2, answer(0, Pick::Skip))])
+                .into(),
             quiet: [1].into(),
             screens: [1, 2].into(),
             hide_replies: true,
@@ -496,12 +498,24 @@ fn holds_world() -> Check {
         !private(&[2]).holds_world(&[ObjectId(2), ObjectId(3)]),
         !private(&[2]).holds_world(&[]),
         private(&[2, 3]).holds_world(&[ObjectId(2), ObjectId(3)]),
+        {
+            // In a project whose conversations stop the place, one of the seats is enough.
+            let stops = Told {
+                stops_place: true,
+                ..private(&[2])
+            };
+            let seats = [ObjectId(2), ObjectId(3)];
+            stops.holds_world(&seats)
+                && stops.stopping(&seats).is_some()
+                && private(&[2]).stopping(&seats).is_none()
+                && stops.stopping(&[ObjectId(3)]).is_none()
+        },
     ];
     check(
         "holds_world",
         cases.iter().all(|ok| *ok),
         format!(
-            "party, one seat held, two seats one held, no seats, two seats both held: {cases:?}"
+            "party, one seat held, two seats one held, no seats, two seats both held, one of two seats in a place that stops: {cases:?}"
         ),
     )
 }

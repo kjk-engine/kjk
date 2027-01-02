@@ -1,0 +1,151 @@
+# The Faction Ledger: the guilds with the fame of the player, and the ranks of one guild. The script
+# `scripts/ledger.rhai` fills both tables (docs/modding-sdk/screens.md).
+frame = [800, 600]
+
+[screen]
+title = "Faction Ledger"
+# Alone, the game stops while the screen is open. In co-op it goes on for everybody.
+pause_policy = "single_player_only"
+# The key of `[inputs.ledger]` in `mod.toml` opens the screen.
+open_input = "ledger"
+
+[root]
+like = "optionsmain"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optionsmain:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optionsmain:LBL_BAR2"
+
+[[control]]
+tag = "LBL_NAME"
+part = "optsound:LBL_MUSIC"
+left = 105
+top = 103
+width = 200
+align = "left middle"
+text = "Guild"
+
+[[control]]
+tag = "LBL_RANK"
+part = "optsound:LBL_MUSIC"
+left = 314
+top = 103
+width = 170
+align = "left middle"
+text = "Your rank"
+
+[[control]]
+tag = "LBL_FAME"
+part = "optsound:LBL_MUSIC"
+left = 487
+top = 103
+width = 90
+align = "right middle"
+text = "Fame"
+
+[[control]]
+tag = "LBL_INFAMY"
+part = "optsound:LBL_MUSIC"
+left = 577
+top = 103
+width = 90
+align = "right middle"
+text = "Infamy"
+
+[[control]]
+tag = "LB_GUILDS"
+part = "saveload:LB_GAMES"
+left = 78
+top = 126
+width = 640
+height = 142
+row_height = 24
+component = "list_table"
+options = { table = "guilds", columns = [{ width = 7 }, { width = 6 }, { width = 3, align = "right" }, { width = 3, align = "right" }] }
+move_to = { down = "LB_RANKS" }
+
+[[control]]
+tag = "LBL_CHOSEN"
+part = "optsound:LBL_MUSIC"
+left = 105
+top = 274
+width = 300
+align = "left middle"
+bind_text = "mod:faction-ledger:guild"
+
+[[control]]
+tag = "LBL_NEEDED"
+part = "optsound:LBL_MUSIC"
+left = 467
+top = 274
+width = 200
+align = "right middle"
+text = "Fame needed"
+
+[[control]]
+tag = "LB_RANKS"
+part = "saveload:LB_GAMES"
+left = 78
+top = 300
+width = 640
+height = 142
+row_height = 24
+component = "list_table"
+options = { table = "ranks", columns = [{ width = 1 }, { width = 12 }, { width = 6, align = "right" }] }
+move_to = { up = "LB_GUILDS", down = "BTN_JOIN" }
+
+[[control]]
+tag = "LBL_SAID"
+part = "optsound:LBL_MUSIC"
+left = 78
+top = 456
+width = 640
+bind_text = "mod:faction-ledger:said"
+
+[[control]]
+tag = "BTN_JOIN"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 500
+width = 150
+text = "Join"
+on_press = "@screen:press"
+move_to = { up = "LB_RANKS", right = "BTN_RISE" }
+
+[[control]]
+tag = "BTN_RISE"
+part = "optionsmain:BTN_BACK"
+left = 241
+top = 500
+width = 150
+text = "Rise in rank"
+on_press = "@screen:press"
+move_to = { up = "LB_RANKS", left = "BTN_JOIN", right = "BTN_LEAVE" }
+
+[[control]]
+tag = "BTN_LEAVE"
+part = "optionsmain:BTN_BACK"
+left = 404
+top = 500
+width = 150
+text = "Leave"
+on_press = "@screen:press"
+move_to = { up = "LB_RANKS", left = "BTN_RISE", right = "BTN_BACK" }
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 567
+top = 500
+width = 150
+text = "Close"
+on_press = "@screen:close"
+move_to = { up = "LB_RANKS", left = "BTN_LEAVE" }

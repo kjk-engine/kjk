@@ -705,8 +705,8 @@ pub(super) fn round_of(world: &sim::SimWorld, snapshot: &Snapshot, module: Strin
         .collect();
     (
         module,
-        state.numbers.clone(),
-        state.booleans.clone(),
+        (*state.numbers).clone(),
+        (*state.booleans).clone(),
         state.locals.clone(),
         state.gold,
         lives,

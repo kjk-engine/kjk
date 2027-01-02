@@ -932,6 +932,7 @@ fn snapshot_has_trace_of_mod(snapshot: &Snapshot, mod_id: &str) -> bool {
             .iter()
             .chain(&snapshot.authority_kv)
             .any(|s| s.mod_id == mod_id && (!s.entries.is_empty() || s.rng_counter != 0))
+        || (snapshot.mod_data.tables.filled()).any(|table| table.mod_id() == mod_id)
 }
 
 fn snapshot_referenced_mod_ids(snapshot: &Snapshot) -> BTreeSet<String> {
@@ -954,6 +955,9 @@ fn snapshot_referenced_mod_ids(snapshot: &Snapshot) -> BTreeSet<String> {
     }
     for s in snapshot.mod_kv.iter().chain(&snapshot.authority_kv) {
         ids.insert(s.mod_id.clone());
+    }
+    for table in snapshot.mod_data.tables.filled() {
+        ids.insert(table.mod_id().to_string());
     }
     ids
 }
@@ -1096,6 +1100,20 @@ fn fit_components(snapshot: &mut Snapshot, level: &Level) -> Vec<String> {
     let mut descriptors = level
         .mods()
         .map_or_else(Vec::new, |mods| mods.components().to_vec());
+    for (nth, native) in (0..).zip(level.native_hooks()) {
+        let mod_index = u32::from(sim_world::native_hooks::FIRST_NATIVE + nth);
+        let components = (0..).zip(native.components);
+        descriptors.extend(components.map(|(local_index, component)| {
+            crate::hooks::ComponentDescriptor {
+                mod_id: native.id.clone(),
+                component_id: component.id,
+                mod_index,
+                local_index,
+                size: component.size,
+                sync: component.sync,
+            }
+        }));
+    }
     for registered in level.combat_modes().entries() {
         let mod_id = &registered.description().id;
         for comp in &registered.description().components {
@@ -1262,7 +1280,7 @@ impl Save {
     /// Computes the sim-affecting mod diff between this save and `level`'s
     /// active mod profile (client-only mods are ignored).
     pub fn diff_mods(&self, level: &Level) -> SaveModDiff {
-        let active: &[SavedModRecord] = level.mods().map_or(&[][..], |m| m.mod_records());
+        let active: &[SavedModRecord] = &level.saved_records();
         let builtin_mode_ids: BTreeSet<&str> = level
             .combat_modes()
             .entries()
@@ -1400,9 +1418,8 @@ impl Save {
         if missing.is_empty() {
             return Ok(());
         }
-        let known_mods: BTreeSet<&str> = level
-            .mods()
-            .map_or(&[][..], |m| m.mod_records())
+        let records = level.saved_records();
+        let known_mods: BTreeSet<&str> = records
             .iter()
             .map(|r| r.id.as_str())
             .chain(
@@ -1460,12 +1477,14 @@ impl Save {
         }
         let restamp = self.restamp(level).map_err(SaveLoadError::Other)?;
         let mut snapshot = self.snapshot.clone();
+        if diff.has_mod_changes() {
+            // The hooks for events are others now, so all of them hear the event anew.
+            snapshot.mod_data.heard.clear();
+        }
         // Run `on_save_upgrade` hooks in strict `sim_mod_index` order BEFORE
         // `fit_components()`, each inside its own atomic `ColdCx` savepoint.
-        if !diff.upgraded.is_empty()
-            && let Some(mods) = level.mods()
-        {
-            let hooks = mods.hooks();
+        if !diff.upgraded.is_empty() {
+            let hooks = level.make_hooks();
             if !hooks.save_upgrades.is_empty() {
                 let upgrades_by_mod: BTreeMap<&str, &SaveModUpgrade> = diff
                     .upgraded
@@ -1473,8 +1492,12 @@ impl Save {
                     .map(|u| (u.mod_id.as_str(), u))
                     .collect();
                 let mut kv =
-                    crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs);
+                    crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs)
+                        .with_tables(hooks.table_specs);
                 kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+                // The hook reads the rows in their old form and writes them in the new one.
+                // Those that still have the old form afterwards are lost.
+                kv.replace_data(&snapshot.mod_data);
                 let mut components = crate::components::ModComponentTables::new(hooks.components);
                 components.replace_from_snapshot(
                     &snapshot.mod_components,
@@ -1507,6 +1530,7 @@ impl Save {
                 let (mod_kv, authority_kv) = kv.to_shared_sections();
                 snapshot.mod_kv = mod_kv;
                 snapshot.authority_kv = authority_kv;
+                snapshot.mod_data = kv.data().clone();
                 let (mod_comp, auth_comp) = components.to_sections();
                 // Preserve any sections belonging to removed/other mods until
                 // `fit_components()` strips them cleanly so `components_gone`
@@ -1827,9 +1851,9 @@ impl Save {
         out.0
     }
 
-    /// Encodes the save without any `authority_only` mod state (neither active
-    /// nor stashed `authority_components`, `authority_kv`, or
-    /// `deferred_mod_events`), for co-op save copies sent to peers so
+    /// Encodes the save without any `authority_only` state (neither active
+    /// nor stashed `authority_components`, `authority_kv`,
+    /// `deferred_mod_events`, `contacts`, or `mod_data`), for co-op save copies sent to peers so
     /// host-only state never leaves the host.
     pub fn encode_without_authority(&self) -> Vec<u8> {
         let has_active_comp = !self.snapshot.authority_components.is_empty();
@@ -1840,13 +1864,23 @@ impl Save {
             .stash
             .iter()
             .any(|m| !m.authority_components.is_empty());
-        if !has_active_comp && !has_active_kv && !has_deferred && !has_stashed {
+        let has_contacts = !self.snapshot.contacts.is_empty();
+        let has_data = !self.snapshot.mod_data.is_empty();
+        let has_host_only = has_active_comp
+            || has_active_kv
+            || has_deferred
+            || has_contacts
+            || has_data
+            || has_stashed;
+        if !has_host_only {
             return self.encode();
         }
         let mut shared = self.clone();
         shared.snapshot.authority_components.clear();
         shared.snapshot.authority_kv.clear();
         shared.snapshot.deferred_mod_events.clear();
+        shared.snapshot.contacts.clear();
+        shared.snapshot.mod_data = Default::default();
         if has_stashed {
             let mut stripped = shared.snapshot.stash.to_vec();
             for stashed in &mut stripped {

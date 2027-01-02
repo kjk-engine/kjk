@@ -1,0 +1,17 @@
+[package]
+name = "faction_builtin"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Adds the records of the games' own factions to an engine."
+
+# `rules::audit::FIREWALLS` lists what this crate may depend on.
+[dependencies]
+faction_api.workspace = true
+record.workspace = true
+sim_world.workspace = true
+
+[lints]
+workspace = true

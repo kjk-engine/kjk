@@ -171,6 +171,60 @@ pub enum ComponentLifetime {
     Game,
 }
 
+/// What an entity is to a mod component (`[components.<id>].on`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum EntityKind {
+    /// A player's character, a companion or a creature.
+    Character = 0,
+    /// A vehicle, a ship or a station.
+    Craft = 1,
+    /// Everything else, such as a door, a placeable or a cargo capsule in space.
+    Object = 2,
+}
+
+impl EntityKind {
+    pub const ALL: [Self; 3] = [Self::Character, Self::Craft, Self::Object];
+
+    /// The kind as text for a message, in the plural.
+    pub const fn plural(self) -> &'static str {
+        match self {
+            Self::Character => "characters",
+            Self::Craft => "crafts",
+            Self::Object => "objects",
+        }
+    }
+}
+
+/// The kinds of entities that can have a mod component. A component whose mod does not
+/// say it belongs to all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityKinds(u8);
+
+impl EntityKinds {
+    pub const ALL: Self = Self(0b111);
+
+    pub const fn has(self, kind: EntityKind) -> bool {
+        self.0 & (1 << kind as u8) != 0
+    }
+
+    pub const fn is_all(self) -> bool {
+        self.0 == Self::ALL.0
+    }
+}
+
+impl Default for EntityKinds {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl FromIterator<EntityKind> for EntityKinds {
+    fn from_iter<I: IntoIterator<Item = EntityKind>>(kinds: I) -> Self {
+        Self(kinds.into_iter().fold(0, |all, kind| all | 1 << kind as u8))
+    }
+}
+
 /// Where the rows of a mod component store places of the cell that they are in
 /// (`[components.<id>].places`). These places move with the cell's origin, and
 /// with a character into another cell.

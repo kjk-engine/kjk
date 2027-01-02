@@ -1,0 +1,293 @@
+# The speeder that comes when it is called, a beast to ride, the ferry between the planets, and an
+# engine that a settler builds.
+schema = 1
+
+[[records]]
+record = "settlers:vehicle/landspeeder"
+[records.fields]
+name = "Landspeeder"
+mass_kg = 900
+hull = [
+    { at = [0.0, 0.0, -0.1], half = [2.2, 1.0, 0.35] },
+    { at = [-1.6, 1.3, 0.2], half = [0.8, 0.3, 0.3] },
+    { at = [-1.6, -1.3, 0.2], half = [0.8, 0.3, 0.3] },
+]
+tuning = { air = "kjk.vehicles:handling/speeder_hover" }
+hull_points = 500
+armour = "light"
+signature = 0.3
+
+[records.fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [0.2, 0.45, 0.3]
+channels = ["flight"]
+camera = "chase_low"
+exits = [[0.2, 2.0, -0.4], [0.2, -2.0, -0.4]]
+open = true
+
+[records.fields.seats.front]
+order = 1
+kind = "passenger"
+at = [0.2, -0.45, 0.3]
+camera = "chase_low"
+exits = [[0.2, -2.0, -0.4], [0.2, 2.0, -0.4]]
+open = true
+
+[records.fields.seats.rear_left]
+order = 2
+kind = "passenger"
+at = [-0.8, 0.45, 0.3]
+camera = "chase_low"
+exits = [[-0.8, 2.0, -0.4], [-0.8, -2.0, -0.4]]
+open = true
+
+[records.fields.seats.rear_right]
+order = 3
+kind = "passenger"
+at = [-0.8, -0.45, 0.3]
+camera = "chase_low"
+exits = [[-0.8, -2.0, -0.4], [-0.8, 2.0, -0.4]]
+open = true
+
+# Settlers ride the banthas of the game.
+[[records]]
+record = "settlers:mount/bantha"
+[records.fields]
+name = "Bantha"
+creatures = ["c_bantha", "g_bantha01"]
+size_m = [4.2, 2.2, 2.6]
+accel_m_s2 = 2.5
+brake_m_s2 = 5.0
+turn_deg_s = 70.0
+rest_s = 20.0
+[records.fields.gaits.walk]
+speed_m_s = 2.0
+[records.fields.gaits.trot]
+speed_m_s = 4.5
+[records.fields.seats.rider]
+order = 0
+kind = "pilot"
+at = [0.3, 0.0, 2.4]
+pose = "kjk.vehicles:anim/ride_upright"
+channels = ["flight"]
+open = true
+
+# Each engine of this kind is different. The permanent number of the part decides what it gets.
+[[records]]
+record = "settlers:part/tuned_engine"
+[records.fields]
+name = "Tuned engine"
+kind = "engine"
+size = 2
+mass_kg = 900
+points = 220
+power_draw = 3
+[records.fields.rolled]
+accel = [50, 250]
+top_speed = [0, 120]
+turn = [0, 100]
+signature = [0, 80]
+
+# The ferry has ten seats and a room in which people walk about during the flight.
+[[records]]
+record = "settlers:vehicle/ferry"
+[records.fields]
+name = "Ferry"
+mass_kg = 30000
+max_mass_kg = 36000
+hull = [{ at = [0.0, 0.0, 0.0], half = [8.0, 3.4, 2.2] }]
+tuning = { air = "kjk.vehicles:handling/freighter_air", vacuum = "kjk.vehicles:handling/freighter_space" }
+hull_points = 2600
+sensors_m = 8000.0
+on_disconnect = "ai"
+autopilot = "kjk.vehicles:pilot/trader"
+
+[records.fields.seats.pilot]
+order = 0
+kind = "pilot"
+at = [6.0, 0.8, -0.4]
+channels = ["flight", "weapon.0"]
+camera = "chase"
+exits = [[4.8, 0.8, -1.0], [4.8, 0.0, -1.0]]
+
+[records.fields.seats.copilot]
+order = 1
+kind = "copilot"
+at = [6.0, -0.8, -0.4]
+channels = ["flight", "power", "systems"]
+camera = "chase"
+exits = [[4.8, -0.8, -1.0], [4.8, 0.0, -1.0]]
+
+[records.fields.seats.bench_1]
+name = "Seat 1"
+order = 2
+kind = "passenger"
+at = [-1.5, 2.4, -0.4]
+facing_deg = -90.0
+camera = "chase"
+exits = [[-1.5, 1.2, -1.0], [-1.5, 0.0, -1.0]]
+
+[records.fields.seats.bench_2]
+name = "Seat 2"
+order = 3
+kind = "passenger"
+at = [-2.9, 2.4, -0.4]
+facing_deg = -90.0
+camera = "chase"
+exits = [[-2.9, 1.2, -1.0], [-2.9, 0.0, -1.0]]
+
+[records.fields.seats.bench_3]
+name = "Seat 3"
+order = 4
+kind = "passenger"
+at = [-4.3, 2.4, -0.4]
+facing_deg = -90.0
+camera = "chase"
+exits = [[-4.3, 1.2, -1.0], [-4.3, 0.0, -1.0]]
+
+[records.fields.seats.bench_4]
+name = "Seat 4"
+order = 5
+kind = "passenger"
+at = [-5.7, 2.4, -0.4]
+facing_deg = -90.0
+camera = "chase"
+exits = [[-5.7, 1.2, -1.0], [-5.7, 0.0, -1.0]]
+
+[records.fields.seats.bench_5]
+name = "Seat 5"
+order = 6
+kind = "passenger"
+at = [0.9, -2.4, -0.4]
+facing_deg = 90.0
+camera = "chase"
+exits = [[0.9, -1.2, -1.0], [0.9, 0.0, -1.0]]
+
+[records.fields.seats.bench_6]
+name = "Seat 6"
+order = 7
+kind = "passenger"
+at = [-0.5, -2.4, -0.4]
+facing_deg = 90.0
+camera = "chase"
+exits = [[-0.5, -1.2, -1.0], [-0.5, 0.0, -1.0]]
+
+[records.fields.seats.bench_7]
+name = "Seat 7"
+order = 8
+kind = "passenger"
+at = [-1.9, -2.4, -0.4]
+facing_deg = 90.0
+camera = "chase"
+exits = [[-1.9, -1.2, -1.0], [-1.9, 0.0, -1.0]]
+
+[records.fields.seats.bench_8]
+name = "Seat 8"
+order = 9
+kind = "passenger"
+at = [-3.3, -2.4, -0.4]
+facing_deg = 90.0
+camera = "chase"
+exits = [[-3.3, -1.2, -1.0], [-3.3, 0.0, -1.0]]
+
+[records.fields.hardpoints.airlock]
+order = 0
+kinds = ["dock"]
+size = 1
+at = [2.0, 3.4, 0.25]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+
+[records.fields.hardpoints.ramp]
+order = 1
+kinds = ["ramp"]
+at = [2.0, 4.6, -0.9]
+turn_deg = [90.0, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]
+door_at = [2.0, 3.4, 0.25]
+
+[records.fields.hardpoints.gun_front]
+order = 2
+kinds = ["weapon"]
+size = 1
+at = [8.4, 0.0, -1.4]
+half = [0.8, 0.2, 0.2]
+
+[records.fields.hardpoints.reactor]
+order = 3
+kinds = ["reactor"]
+size = 2
+at = [-7.0, 0.0, -0.4]
+half = [0.7, 1.0, 0.6]
+required = true
+
+[records.fields.hardpoints.engine_left]
+name = "Left engine"
+order = 4
+kinds = ["engine"]
+size = 2
+at = [-7.6, 2.2, 0.6]
+half = [1.0, 0.7, 0.7]
+required = true
+
+[records.fields.hardpoints.engine_right]
+name = "Right engine"
+order = 5
+kinds = ["engine"]
+size = 2
+at = [-7.6, -2.2, 0.6]
+half = [1.0, 0.7, 0.7]
+required = true
+
+[records.fields.hardpoints.shield]
+order = 6
+kinds = ["shield"]
+size = 2
+at = [-5.0, 0.0, 1.9]
+half = [0.8, 0.8, 0.3]
+
+[records.fields.hardpoints.hyperdrive]
+order = 7
+kinds = ["hyperdrive"]
+size = 2
+at = [-6.4, 0.0, 1.6]
+half = [0.6, 0.6, 0.3]
+
+[records.fields.loadout]
+gun_front = "kjk.vehicles:part/light_laser_cannon"
+reactor = "kjk.vehicles:part/small_reactor"
+engine_left = "kjk.vehicles:part/ion_engine"
+engine_right = "kjk.vehicles:part/ion_engine"
+shield = "kjk.vehicles:part/light_shield"
+hyperdrive = "kjk.vehicles:part/hyperdrive"
+
+[records.fields.inside]
+walls = [
+    # The floor and the ceiling, which go on behind the airlock.
+    { from = [-8.0, -3.4, -1.5], to = [8.0, 3.4, -1.0], color = [0.42, 0.44, 0.48] },
+    { from = [0.9, 3.4, -1.5], to = [3.1, 5.0, -1.0], color = [0.42, 0.44, 0.48] },
+    { from = [-8.0, -3.4, 1.5], to = [8.0, 3.4, 1.9] },
+    { from = [0.9, 3.4, 1.5], to = [3.1, 5.0, 1.9] },
+    # The rear wall, and the right side.
+    { from = [-8.0, -3.0, -1.0], to = [-6.2, 3.0, 1.5] },
+    { from = [-6.2, -3.4, -1.0], to = [8.0, -3.0, 1.5] },
+    # The left side with the doorway of the airlock.
+    { from = [-6.2, 3.0, -1.0], to = [1.2, 3.4, 1.5] },
+    { from = [2.8, 3.0, -1.0], to = [8.0, 3.4, 1.5] },
+    # The front, under and over the window.
+    { from = [7.6, -3.0, -1.0], to = [8.0, 3.0, -0.2] },
+    { from = [7.6, -3.0, 1.3], to = [8.0, 3.0, 1.5] },
+    # The chamber of the airlock.
+    { from = [0.9, 3.4, -1.0], to = [1.2, 5.0, 1.5] },
+    { from = [2.8, 3.4, -1.0], to = [3.1, 5.0, 1.5] },
+    { from = [1.2, 4.7, -1.0], to = [2.8, 5.0, 1.5], color = [0.85, 0.5, 0.16] },
+    # The benches on both sides.
+    { from = [-6.2, 2.1, -1.0], to = [-1.0, 3.0, -0.55], color = [0.3, 0.2, 0.16] },
+    { from = [-3.9, -3.0, -1.0], to = [1.5, -2.1, -0.55], color = [0.3, 0.2, 0.16] },
+    # The seats of the pilot and the copilot, and the controls in front of them.
+    { from = [5.7, 0.5, -1.0], to = [6.3, 1.1, -0.55], color = [0.3, 0.2, 0.16] },
+    { from = [5.7, -1.1, -1.0], to = [6.3, -0.5, -0.55], color = [0.3, 0.2, 0.16] },
+    { from = [7.0, -2.0, -1.0], to = [7.6, 2.0, -0.3], color = [0.24, 0.27, 0.34] },
+]
+windows = [{ from = [7.75, -3.0, -0.2], to = [7.85, 3.0, 1.3] }]

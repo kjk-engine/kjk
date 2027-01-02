@@ -11,6 +11,8 @@
 //! (`Feed`, `room`). An echo fills the room, so it falls off more slowly over
 //! distance than the sound that made it.
 //!
+//! A sound of a ship first goes through the hull that the listener is in (`hull`).
+//!
 //! With headphones the last thing done to a sound is to bring it to two ears
 //! (`ears`). The echo gets it from before that: it comes from everywhere.
 
@@ -24,6 +26,7 @@ use kira::info::Info;
 use kira::sound::{Sound, SoundData};
 
 use crate::ears::Ears;
+use crate::hull::{Hull, Passage};
 use crate::room::Glide;
 
 /// How loud a sound is from fully behind a wall, 1 as in the clear.
@@ -112,29 +115,59 @@ pub(crate) struct Told {
     far: AtomicU32,
     /// How much of it goes into the echo.
     echo: AtomicU32,
+    /// What a ship's hull leaves of it: how loud, and up to which notes (`Passage`).
+    hull: [AtomicU32; 2],
     /// Whether two ears hear it from somewhere (`ears`), and from where.
     placed: AtomicBool,
     from: [AtomicU32; 3],
 }
 
 impl Told {
-    /// A sound that comes by `way`, with `echo` of it (next to the sound
-    /// close by) for the room, heard by two ears from `from` (`face`).
-    pub(crate) fn new(way: Way, echo: f32, from: Option<Vec3>) -> Arc<Told> {
+    /// A sound that comes by `way` and through a hull that leaves `passage` of
+    /// it, with `echo` of it (next to the sound close by) for the room, heard by
+    /// two ears from `from` (`face`).
+    pub(crate) fn new(way: Way, passage: Passage, echo: f32, from: Option<Vec3>) -> Arc<Told> {
         let told = Told {
             behind: AtomicU32::new(0),
             far: AtomicU32::new(0),
             echo: AtomicU32::new(0),
+            hull: Default::default(),
             placed: AtomicBool::new(false),
             from: Default::default(),
         };
+        told.pass(passage);
         told.set(way, echo);
         told.face(from);
         Arc::new(told)
     }
 
+    /// A ship's hull leaves `passage` of it. This comes before `set` and
+    /// `set_mean`, which go by it.
+    pub(crate) fn pass(&self, passage: Passage) {
+        for (to, value) in (self.hull.iter()).zip([passage.gain, passage.cutoff_hz]) {
+            to.store(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    fn passage(&self) -> Passage {
+        let [gain, cutoff_hz] =
+            [0, 1].map(|at: usize| f32::from_bits(self.hull[at].load(Ordering::Relaxed)));
+        Passage { gain, cutoff_hz }
+    }
+
     pub(crate) fn set(&self, way: Way, echo: f32) {
-        self.set_parts(way.behind(), way.far(), echo * way.echo());
+        self.set_parts(way.behind(), way.far(), echo * self.echoes(way));
+    }
+
+    /// How loud its echo is next to the sound itself. What comes through a hull
+    /// comes out of the walls of the listener's room, however far off it was
+    /// made, so it echoes as a sound close by does.
+    fn echoes(&self, way: Way) -> f32 {
+        if self.passage().is_open() {
+            way.echo()
+        } else {
+            1.0
+        }
     }
 
     /// The same for several sounds that play as one: the mean of what each
@@ -145,7 +178,7 @@ impl Told {
             all += loud;
             behind += way.behind() * loud;
             far += way.far() * loud;
-            echoes += way.echo() * loud;
+            echoes += self.echoes(way) * loud;
         }
         // Heard by nobody, it stays as it was.
         if all > 0.0 {
@@ -253,6 +286,7 @@ struct Through {
     sound: Box<dyn Sound>,
     told: Arc<Told>,
     feed: Arc<Feed>,
+    hull: Hull,
     wall: Dull,
     air: Dull,
     echo: Glide,
@@ -268,6 +302,7 @@ impl Sound for Through {
         self.sound.process(out, dt, info);
         let dt = dt as f32;
         let [behind, far, echo] = self.told.now();
+        self.hull.run(out, self.told.passage(), dt);
         self.wall.run(out, behind, dt);
         self.air.run(out, far, dt);
         self.echo.to = echo;
@@ -297,10 +332,12 @@ impl<D: SoundData> SoundData for Sent<D> {
         let (sound, handle) = self.data.into_sound()?;
         let [behind, far, echo] = self.told.now();
         let ears = Box::new(Ears::new(self.told.faced()));
+        let hull = Hull::new(self.told.passage());
         let through = Through {
             sound,
             told: self.told,
             feed: self.feed,
+            hull,
             wall: Dull::new(behind, BEHIND_FROM),
             air: Dull::new(far, FAR_FROM),
             echo: Glide {

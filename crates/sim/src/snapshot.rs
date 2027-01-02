@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use script_ncs::vm::ObjectId;
 pub use sim_core::{CellId, SimId, SnapshotHash};
+pub use sim_world::{Absence, Absent};
 
 use crate::combat::bar::BarSimExt as _;
 use crate::combat::fighter::{FighterSimExt as _, Life};
@@ -34,9 +35,12 @@ use crate::wire::{DecodeError, Reader, Stored, Versions, Writer, read_fixed, wri
 mod redact;
 
 use redact::Named;
-pub use redact::Redacted;
+pub use redact::{NOBODY, Redacted, Unknown};
 
 const MAGIC: &[u8; 4] = b"KJKS";
+/// How many entities a client can make by itself in a cell where it is not told the next free
+/// number (`Snapshot::encode_head_unknown`).
+const NUMBERS_OF_CLIENT: u32 = 1 << 16;
 /// Bump when the encoding changes: old snapshots then refuse to decode
 /// instead of decoding wrong. 2: avatars carry their movement state (I13).
 /// 3: the module, its objects, the transition asked for, the modules left
@@ -666,6 +670,8 @@ pub enum Kind {
     Object(ObjectKind, u32),
     /// A bolt in flight (`combat::Missile`).
     Missile,
+    /// A vehicle, a ship or a station (`Snapshot::crafts`).
+    Craft,
 }
 
 pub use sim_world::object::{ObjectState, lock, look, pin, sound, trap};
@@ -1095,6 +1101,9 @@ pub struct Stashed {
     /// which the next arrival makes from the module's templates
     /// (`crate::reconcile`). Play never leaves one here.
     pub awaited: Vec<Awaited>,
+    /// The vehicles that were left in it (`Snapshot::crafts`), and who of
+    /// `entities` sits in one. Their entities are in `entities` too.
+    pub crafts: Vec<(SimId, sim_world::craft::CraftState)>,
 }
 
 /// A creature of a module left that a story restore kept only by what the
@@ -1228,6 +1237,7 @@ impl Stash {
             crate::components::encode_sections(&stashed.mod_components, &mut out);
             crate::components::encode_sections(&stashed.authority_components, &mut out);
             encode_awaited(&stashed.awaited, &mut out);
+            sim_world::craft::CraftState::encode_list(&stashed.crafts, &mut out);
         }
         let entities = modules
             .iter()
@@ -1378,6 +1388,11 @@ impl Stash {
             } else {
                 Vec::new()
             };
+            let crafts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                sim_world::craft::CraftState::decode_list(input)?
+            } else {
+                Vec::new()
+            };
             modules.push(Stashed {
                 place,
                 entities,
@@ -1386,6 +1401,7 @@ impl Stash {
                 mod_components,
                 authority_components,
                 awaited,
+                crafts,
             });
         }
         Ok(Stash::new(modules))
@@ -1677,6 +1693,9 @@ pub struct Snapshot {
     /// The companions kept for the seats that drove them, by seat
     /// (`world::drivers`).
     pub kept: Vec<Kept>,
+    /// The own characters of the players who are away, by seat, when the project wants something
+    /// for them (`world::drivers`).
+    pub absent: Vec<Absent>,
     /// The companion leading the party (`world::lent`: the host's portrait
     /// click or a script's `SetPartyLeader`), which the first seat moves
     /// while its own character stands.
@@ -1767,6 +1786,15 @@ pub struct Snapshot {
     /// (`ActiveLinkCrossings`), in rising actor id order. Empty on levels
     /// without navigation links and left out of `first_party_hash()`.
     pub link_crossings: Vec<(SimId, crate::walk::LinkCrossing)>,
+    /// The vehicles, ships and stations, and who rides in them, in rising id
+    /// order. A riding creature and a character in a seat are entities of their
+    /// own kind, and here is only what they have to do with a craft. It is
+    /// empty in KOTOR and TSL without mods, and no part of
+    /// [`Snapshot::first_party_hash`].
+    pub crafts: Vec<(SimId, sim_world::craft::CraftState)>,
+    /// The shots from the guns of crafts, in the order in which they were fired.
+    /// It is left out of [`Snapshot::first_party_hash`] like the crafts.
+    pub shots: Vec<sim_world::craft::CraftShot>,
     pub shared: SimRng,
     pub authority: SimRng,
     /// Numbers the entities the world makes.
@@ -1804,6 +1832,12 @@ pub struct Snapshot {
     /// Authority-only deferred mod events carried across ticks (PR 4.3 / 4.5).
     /// Omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
     pub deferred_mod_events: Vec<sim_core::cold_cx::DeferredModEvent>,
+    /// What the crafts of the active cell know of each other through their
+    /// sensors. Saved and replayed on the host; never sent to clients and
+    /// omitted from `Snapshot::hash()`, covered by `Snapshot::authority_hash()`.
+    pub contacts: sim_world::contacts::Contacts,
+    /// The campaign tables of the mods, and where their systems are. Never sent to clients.
+    pub mod_data: sim_world::ModData,
 }
 
 /// A companion kept for the seat that drove it (I31): its `NPC_*` number
@@ -1850,7 +1884,8 @@ impl Snapshot {
 
     /// Host-only determinism hash covering [`Self::hash`] plus every
     /// authority-only mod state surface (`authority_components`, `authority_kv`
-    /// including per-mod RNG counters, and `deferred_mod_events`). Never sent
+    /// including per-mod RNG counters, and `deferred_mod_events`) and the
+    /// `contacts` of crafts and the `mod_data`. Never sent
     /// on the wire or compared against client `Snapshot::hash()`.
     pub fn authority_hash(&self) -> SnapshotHash {
         let mut hasher = blake3::Hasher::new();
@@ -1867,6 +1902,14 @@ impl Snapshot {
         let mut ev = Writer::default();
         crate::kv::encode_deferred_events(&self.deferred_mod_events, &mut ev);
         hasher.update(&ev.0);
+        // A game without crafts keeps the hash that it had before there were
+        // contacts.
+        if !self.contacts.is_empty() {
+            hasher.update(&self.contacts.bytes());
+        }
+        if !self.mod_data.is_empty() {
+            hasher.update(&self.mod_data.digest());
+        }
         SnapshotHash(*hasher.finalize().as_bytes())
     }
 
@@ -2068,18 +2111,30 @@ impl Snapshot {
     /// another (`world::switch`).
     pub fn benched(&self, entity: &EntityState) -> bool {
         match entity.kind {
-            Kind::Avatar(seat) => self.driven(seat).is_some(),
+            Kind::Avatar(seat) => self.driven(seat).is_some() || self.absence(seat).is_some(),
             _ => false,
         }
     }
 
+    /// What became of the own character of `seat`, whose player is away.
+    pub fn absence(&self, seat: Seat) -> Option<Absence> {
+        let absent = self.absent.iter().find(|absent| absent.seat == seat)?;
+        Some(absent.is).filter(|is| *is != Absence::Waits)
+    }
+
     /// Whether `entity` is benched out of the area, as its game has it
-    /// (`world::switch::leaves_area`: TSL's, not K1's).
+    /// (`world::switch::leaves_area`: TSL's, not K1's), or gone because its player is away.
     pub fn away(&self, entity: &EntityState) -> bool {
+        let Kind::Avatar(seat) = entity.kind else {
+            return false;
+        };
+        if let Some(absence) = self.absence(seat) {
+            return absence == Absence::Gone;
+        }
         let game = self.place.as_ref().map_or_else(Default::default, |place| {
             crate::combat::passive::Game::named(&place.game)
         });
-        self.benched(entity) && crate::world::switch::leaves_area(game)
+        self.driven(seat).is_some() && crate::world::switch::leaves_area(game)
     }
 
     /// A new id, the next the world would give, taken: for what is put
@@ -2101,7 +2156,7 @@ impl Snapshot {
             .filter(|_| seat == crate::world::LEADER_SEAT)
             .and_then(|id| self.get(id))
             .or_else(|| self.driven(seat))
-            .or_else(|| self.own(seat))
+            .or_else(|| self.own(seat).filter(|_| self.absence(seat).is_none()))
     }
 
     /// The seat whose commands act through `entity`, if any. It is worked
@@ -2120,7 +2175,7 @@ impl Snapshot {
     fn carried(&self, entity: &EntityState) -> Option<Seat> {
         let driver = entity.fighter.and_then(|fighter| fighter.mind.driver);
         driver.or(match entity.kind {
-            Kind::Avatar(seat) if self.driven(seat).is_none() => Some(seat),
+            Kind::Avatar(seat) if !self.benched(entity) => Some(seat),
             _ => None,
         })
     }
@@ -2187,7 +2242,8 @@ impl Snapshot {
     ) -> bool {
         use crate::combat::{FriendlyFire, Relation};
         let party = [shooter, target].map(|entity| self.in_party(entity));
-        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] {
+        let are_rivals = self.standing.parts(shooter.id.0, target.id.0);
+        if level.friendly_fire() == FriendlyFire::Off && party == [true, true] && !are_rivals {
             return false;
         }
         let side = |entity: &EntityState, party: bool| {
@@ -2202,7 +2258,7 @@ impl Snapshot {
         let (Some(from), Some(to)) = (side(shooter, party[0]), side(target, party[1])) else {
             return true;
         };
-        let standing = level.module().map(|module| self.standings(module));
+        let standing = self.standings_in(level);
         shooter.fighter.as_ref().and_then(|fighter| fighter.target) == Some(target.id)
             || (from.party && to.party)
             || crate::module::relation(standing, from, to) == Relation::Hostile
@@ -2227,7 +2283,7 @@ impl Snapshot {
     ) -> Vec<collision::Body> {
         use crate::module::ObjectKind;
         use crate::script::{Holder, Hook};
-        let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+        let table = (level.script_module()).map_or(&[][..], |module| &module.traps[..]);
         self.entities
             .iter()
             .filter(|entity| matches!(entity.kind, Kind::Object(ObjectKind::Trigger, _)))
@@ -2623,6 +2679,10 @@ impl Snapshot {
         out.extend_from_slice(&auth_comp);
         out.extend_from_slice(&auth_kv);
         out.extend_from_slice(&ev.0);
+        out.extend_from_slice(&self.contacts.bytes());
+        let mut data = Writer::default();
+        self.mod_data.encode(&mut data);
+        out.extend_from_slice(&data.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
@@ -2674,6 +2734,7 @@ impl Snapshot {
         for (now, before) in parts.shared_mut().into_iter().zip(base.shared()) {
             share(now, before);
         }
+        share_rows(&mut parts.crafts, &base.crafts);
         if crate::components::has_mod_sections(&parts.mod_components) {
             let ids = self.entities.iter().map(|entity| entity.id);
             for (row, at) in (parts.entities.iter_mut()).zip(places(&base.entities, ids)) {
@@ -2690,8 +2751,13 @@ impl Snapshot {
     fn split_rows(&self, rows: impl Iterator<Item = EntityPart>) -> Parts {
         let mut head = Writer::default();
         self.encode_head(&mut head);
+        let named = Named::of(self);
         let mut tail = Writer::default();
-        self.encode_tail_hot(&mut tail);
+        self.encode_tail_start(&named, &self.stash.digest(), false, &mut tail);
+        let mut shots = Writer::default();
+        sim_world::craft::CraftShot::encode_list(&named.shots, &mut shots);
+        let mut tail_end = Writer::default();
+        encode_absent(&self.absent, &mut tail_end);
         let (mod_components, entities) = if self.mod_components.is_empty() {
             (crate::components::empty_sections_bytes(), rows.collect())
         } else {
@@ -2719,6 +2785,9 @@ impl Snapshot {
             head: head.0,
             entities,
             tail: tail.0,
+            crafts: craft_rows(&named.crafts),
+            shots: shots.0,
+            tail_end: tail_end.0,
             tail_cold: self.encode_tail_cold_parts(),
             mod_components,
             mod_kv: self
@@ -2731,6 +2800,8 @@ impl Snapshot {
                 .authority_kv
                 .encoded_or_init(|s| crate::kv::encode_kv_sections_arc(s, true)),
             deferred_mod_events: crate::kv::encode_deferred_events_arc(&self.deferred_mod_events),
+            contacts: self.contacts.bytes(),
+            mod_data: self.mod_data.clone(),
             stash: self.stash.clone(),
         }
     }
@@ -2794,6 +2865,8 @@ impl Snapshot {
                 &parts.authority_components,
                 &parts.authority_kv,
                 &parts.deferred_mod_events,
+                &parts.contacts,
+                &parts.mod_data,
             )),
             VERSION,
             &mut { Versions::THIS_BUILD },
@@ -2803,20 +2876,40 @@ impl Snapshot {
     fn encode_head(&self, out: &mut Writer) {
         out.bytes(MAGIC);
         out.u32(VERSION);
-        self.encode_head_body(false, out);
+        self.encode_head_body(false, (&self.authority, &self.ids), out);
+    }
+
+    /// The head for a player who may not know what else is in the cell. The dice of the host and
+    /// the next free number would tell that a craft was made or that a pilot did something. A
+    /// client rolls no dice of the host, and what it makes itself is there only until the host
+    /// tells of it.
+    fn encode_head_unknown(&self, out: &mut Writer) {
+        let end = sim_core::id_space::ENTITY_ID_LIMIT;
+        let ids = sim_world::NextId {
+            shared_end: Some(end),
+            ..sim_world::NextId::alone(end - NUMBERS_OF_CLIENT)
+        };
+        out.bytes(MAGIC);
+        out.u32(VERSION);
+        self.encode_head_body(false, (&SimRng::new(0, 0), &ids), out);
     }
 
     fn encode_head_first_party(&self, out: &mut Writer) {
         out.bytes(MAGIC);
-        self.encode_head_body(true, out);
+        self.encode_head_body(true, (&self.authority, &self.ids), out);
     }
 
-    fn encode_head_body(&self, first_party: bool, out: &mut Writer) {
+    fn encode_head_body(
+        &self,
+        first_party: bool,
+        (authority, ids): (&SimRng, &sim_world::NextId),
+        out: &mut Writer,
+    ) {
         out.u64(self.tick);
         out.u64(self.time_ms);
         self.shared.encode(out);
-        self.authority.encode(out);
-        self.ids.encode(out);
+        authority.encode(out);
+        ids.encode(out);
         if !first_party {
             out.u32(self.next_cell);
             out.u16(self.active_sim_modes.len() as u16);
@@ -2867,6 +2960,22 @@ impl Snapshot {
     }
 
     fn encode_tail_hot_inner(
+        &self,
+        named: &Named<'_>,
+        stash_digest: &[u8; 32],
+        first_party: bool,
+        out: &mut Writer,
+    ) {
+        self.encode_tail_start(named, stash_digest, first_party, out);
+        if !first_party {
+            sim_world::craft::CraftState::encode_list(&named.crafts, out);
+            sim_world::craft::CraftShot::encode_list(&named.shots, out);
+            encode_absent(&self.absent, out);
+        }
+    }
+
+    /// The tail up to the crafts. They and their shots are parts of their own (`Parts::crafts`).
+    fn encode_tail_start(
         &self,
         named: &Named<'_>,
         stash_digest: &[u8; 32],
@@ -3006,11 +3115,12 @@ impl Snapshot {
     /// component sections and the stash's bytes (`Parts::state`), whose digest
     /// must be the one the tail carries. With `rows` given, the entities come
     /// from there and are not in `bytes`.
+    #[allow(clippy::type_complexity)]
     fn read(
         bytes: &[u8],
         rows: Option<Rows>,
         stash: Option<&Stash>,
-        authority_override: Option<(&[u8], &[u8], &[u8])>,
+        authority_override: Option<(&[u8], &[u8], &[u8], &[u8], &sim_world::ModData)>,
         oldest: u32,
         versions: &mut Versions,
     ) -> Result<Self, DecodeError> {
@@ -3110,6 +3220,7 @@ impl Snapshot {
                 mod_pause,
                 world_conversations,
                 link_crossings,
+                (crafts, shots, absent),
             ),
         ) = if current {
             let lost = read_fixed(&mut input, &0, |input| input.u64(), "lost flag")?;
@@ -3182,6 +3293,16 @@ impl Snapshot {
                     } else {
                         Vec::new()
                     };
+                // Older snapshots have no crafts, no shots of them and no absent players.
+                let crafts = if input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS) {
+                    (
+                        sim_world::craft::CraftState::decode_list(&mut input)?,
+                        sim_world::craft::CraftShot::decode_list(&mut input)?,
+                        decode_absent(&mut input)?,
+                    )
+                } else {
+                    Default::default()
+                };
                 (
                     ai_styles,
                     mod_nav_goals,
@@ -3189,9 +3310,10 @@ impl Snapshot {
                     mod_pause,
                     world_conversations,
                     link_crossings,
+                    crafts,
                 )
             } else {
-                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new())
+                Default::default()
             };
             let spawned = Arc::new(decode_spawned(&mut input)?);
             let goods = Arc::new(Goods::decode(&mut input)?);
@@ -3321,7 +3443,7 @@ impl Snapshot {
                 damage_taken,
                 cheats,
                 (Vec::new(), Vec::new()),
-                (Vec::new(), Vec::new(), Vec::new(), None, 0, Vec::new()),
+                Default::default(),
             )
         };
         let has_phase4_state = input.since(crate::since::snapshot::PHASE4_MOD_STATE_AND_MANIFEST);
@@ -3336,12 +3458,19 @@ impl Snapshot {
             Vec::new()
         };
         let has_seam6_events = input.since(crate::since::snapshot::M4_WORLD_STREAMING);
-        let (authority_components, authority_kv, deferred_mod_events) = match authority_override {
-            Some((comp_bytes, kv_bytes, ev_bytes)) => (
-                crate::components::decode_sections_blob(comp_bytes)?,
-                crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
-                crate::kv::decode_deferred_events_blob_versioned(ev_bytes, has_seam6_events)?,
-            ),
+        let authority_only = match authority_override {
+            Some((comp_bytes, kv_bytes, ev_bytes, contact_bytes, data)) => {
+                let mut contacts = Reader::new("contacts of crafts", contact_bytes);
+                let lists = sim_world::contacts::Contacts::decode(&mut contacts)?;
+                contacts.finish()?;
+                (
+                    crate::components::decode_sections_blob(comp_bytes)?,
+                    crate::kv::decode_kv_sections_blob(kv_bytes, true)?,
+                    crate::kv::decode_deferred_events_blob_versioned(ev_bytes, has_seam6_events)?,
+                    lists,
+                    data.clone(),
+                )
+            }
             None => {
                 let auth_comp = if has_cells {
                     crate::components::decode_sections(&mut input)?
@@ -3356,9 +3485,20 @@ impl Snapshot {
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                (auth_comp, auth_kv, deferred)
+                let is_new = input.since(crate::since::snapshot::M5_SPACE_VEHICLES_SHIPS);
+                let (contacts, data) = if is_new {
+                    (
+                        sim_world::contacts::Contacts::decode(&mut input)?,
+                        sim_world::ModData::decode(&mut input)?,
+                    )
+                } else {
+                    Default::default()
+                };
+                (auth_comp, auth_kv, deferred, contacts, data)
             }
         };
+        let (authority_components, authority_kv, deferred_mod_events, contacts, mod_data) =
+            authority_only;
         let mut stash = match stash {
             Some(stash) => stash.clone(),
             None => Stash::read(&mut input)?,
@@ -3409,6 +3549,7 @@ impl Snapshot {
             paused_by,
             ready,
             kept,
+            absent,
             leading,
             solo,
             minigame,
@@ -3433,6 +3574,8 @@ impl Snapshot {
             mod_nav_goals,
             mod_facing_goals,
             link_crossings,
+            crafts,
+            shots,
             shared,
             authority,
             ids,
@@ -3445,6 +3588,8 @@ impl Snapshot {
             mod_kv: sim_world::SharedSections::from_vec(mod_kv),
             authority_kv: sim_world::SharedSections::from_vec(authority_kv),
             deferred_mod_events,
+            contacts,
+            mod_data,
             seats_held,
         })
     }
@@ -3456,6 +3601,14 @@ impl Snapshot {
         module: &'a crate::module::ModuleData,
     ) -> crate::module::Standing<'a> {
         module.repute.with(&self.standing)
+    }
+
+    /// The same for `level`, which can also be open space or the room of a ship.
+    pub fn standings_in<'a>(
+        &'a self,
+        level: &'a crate::Level,
+    ) -> Option<crate::module::Standing<'a>> {
+        level.standing(&self.standing)
     }
 
     /// `seat`'s remote droid, if it flies one.
@@ -3471,7 +3624,12 @@ impl Snapshot {
 pub struct Progress {
     /// The entry each quest has reached, the latest updated last.
     pub journal: Vec<(String, i32)>,
+    /// The party's XP, or that of the first player when each player has
+    /// their own.
     pub xp: i32,
+    /// The players with XP of their own, by seat. It is empty when the party
+    /// shares its XP (`script::mods::Shares`).
+    pub learners: Vec<(crate::script::mods::Purse, i32)>,
     /// The levels taken in play, by character id: its classes and levels
     /// in each (`State::careers`), what the level-up screen offers from.
     pub careers: std::collections::BTreeMap<u32, crate::levels::Career>,
@@ -3752,7 +3910,22 @@ impl Progress {
             out.u32(*id);
             out.u8(*npc);
         }
-        out.u8(u8::from(self.unjoined_switch));
+        let has_learners = !self.learners.is_empty();
+        out.u8(u8::from(self.unjoined_switch) | u8::from(has_learners) << 1);
+        if has_learners {
+            out.u8(self.learners.len() as u8);
+            for (who, xp) in &self.learners {
+                who.encode(out);
+                out.u32(*xp as u32);
+            }
+        }
+    }
+
+    /// The XP that counts for the level of `who`, a character of the party
+    /// (`script::State::learner`).
+    pub fn xp_of(&self, who: SimId) -> i32 {
+        let its = self.learners.iter().find(|(player, _)| player.has(who.0));
+        its.map_or(self.xp, |(_, xp)| *xp)
     }
 
     fn decode(input: &mut Reader) -> Result<Progress, DecodeError> {
@@ -3823,12 +3996,25 @@ impl Progress {
                 companions.insert(id, input.u8()?);
             }
         }
-        let unjoined_switch = input
-            .since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
-            && input.u8()? != 0;
+        let flags = match input.since(crate::since::snapshot::DISCORD_COMBAT_FORCE_RULES_2026_12_05)
+        {
+            true => input.u8()?,
+            false => 0,
+        };
+        let unjoined_switch = flags & 1 != 0;
+        let mut learners = Vec::new();
+        if flags & 2 != 0 {
+            for _ in 0..input.u8()? {
+                learners.push((
+                    crate::script::mods::Purse::decode(input)?,
+                    input.u32()? as i32,
+                ));
+            }
+        }
         Ok(Progress {
             journal,
             xp,
+            learners,
             careers,
             unspent,
             kills,
@@ -3887,6 +4073,36 @@ fn share(now: &mut Arc<[u8]>, before: &Arc<[u8]>) {
         && let Some(before) = kept(before, now)
     {
         *now = before;
+    }
+}
+
+/// `share` for the parts of the rows that `before` has too.
+fn share_rows(now: &mut [EntityPart], before: &[EntityPart]) {
+    let mut at = 0;
+    for row in now {
+        while before.get(at).is_some_and(|old| old.id < row.id) {
+            at += 1;
+        }
+        if let Some(old) = before.get(at).filter(|old| old.id == row.id) {
+            share(&mut row.hot, &old.hot);
+            share(&mut row.cold, &old.cold);
+        }
+    }
+}
+
+/// The rows of crafts (`Parts::crafts`).
+fn craft_rows(crafts: &[(SimId, sim_world::craft::CraftState)]) -> Vec<EntityPart> {
+    (crafts.iter().take(sim_world::craft::MAX_CRAFTS))
+        .map(|(id, craft)| craft_row(*id, craft))
+        .collect()
+}
+
+fn craft_row(id: SimId, craft: &sim_world::craft::CraftState) -> EntityPart {
+    EntityPart {
+        id,
+        hot: with_scratch(|out| craft.encode_moving(id, out), |bytes| Arc::from(bytes)),
+        cold: with_scratch(|out| craft.encode_rest(out), |bytes| Arc::from(bytes)),
+        mods: crate::components::empty_entity_mods(),
     }
 }
 
@@ -3953,7 +4169,8 @@ fn in_order(last: Option<&EntityState>, id: SimId, ids_end: u32) -> bool {
 }
 
 /// A snapshot's encoding split for delta compression (`head`, entity hot/cold parts,
-/// `tail`, `tail_cold` [spawned, goods, progress, personas, explored, roster, standing],
+/// `tail`, `crafts`, `shots`, `tail_end`,
+/// `tail_cold` [spawned, goods, progress, personas, explored, roster, standing],
 /// `mod_components`, `authority_components`, and `stash`). Concatenated in canonical
 /// order, `state()` matches `Snapshot::encode_state()` byte for byte so `Parts::hash()`
 /// equals `Snapshot::hash()`.
@@ -3961,7 +4178,16 @@ fn in_order(last: Option<&EntityState>, id: SimId, ids_end: u32) -> bool {
 pub struct Parts {
     pub head: Vec<u8>,
     pub entities: Vec<EntityPart>,
+    /// The tail up to the crafts.
     pub tail: Vec<u8>,
+    /// The crafts, and who rides in one. `hot` has the entity's number and the body of the
+    /// craft, and `cold` has its other components.
+    pub crafts: Vec<EntityPart>,
+    /// The shots of the crafts in the order in which they were fired, behind their count. Each
+    /// has `CraftShot::BYTES`, and it never changes.
+    pub shots: Vec<u8>,
+    /// The tail after the shots.
+    pub tail_end: Vec<u8>,
     pub tail_cold: [Arc<[u8]>; 7],
     /// The active cell's `all_peers` mod component sections (Phase 2B.3).
     pub mod_components: Arc<[u8]>,
@@ -3975,6 +4201,10 @@ pub struct Parts {
     pub authority_kv: Arc<[u8]>,
     /// Authority-only deferred mod events (PR 4.3 / 4.5). Never sent to clients.
     pub deferred_mod_events: Arc<[u8]>,
+    /// The sensor contacts of the crafts. Never sent to clients.
+    pub contacts: Arc<[u8]>,
+    /// The mods' tables and systems. Never sent to clients.
+    pub mod_data: sim_world::ModData,
     pub stash: Stash,
 }
 
@@ -3984,12 +4214,17 @@ impl Default for Parts {
             head: Vec::new(),
             entities: Vec::new(),
             tail: Vec::new(),
+            crafts: Vec::new(),
+            shots: vec![0; 2],
+            tail_end: Vec::new(),
             tail_cold: std::array::from_fn(|_| empty_bytes()),
             mod_components: crate::components::empty_sections_bytes(),
             mod_kv: crate::kv::empty_kv_bytes(),
             authority_components: crate::components::empty_sections_bytes(),
             authority_kv: crate::kv::empty_kv_bytes(),
             deferred_mod_events: crate::kv::empty_deferred_events_bytes(),
+            contacts: sim_world::contacts::Contacts::default().bytes(),
+            mod_data: sim_world::ModData::default(),
             stash: Stash::default(),
         }
     }
@@ -4096,6 +4331,10 @@ impl Parts {
         out.extend_from_slice(&self.authority_components);
         out.extend_from_slice(&self.authority_kv);
         out.extend_from_slice(&self.deferred_mod_events);
+        out.extend_from_slice(&self.contacts);
+        let mut data = Writer::default();
+        self.mod_data.encode(&mut data);
+        out.extend_from_slice(&data.0);
         out.extend_from_slice(self.stash.bytes());
         out
     }
@@ -4111,7 +4350,7 @@ impl Parts {
                 hasher.update(&entity.hot);
                 hasher.update(&entity.cold);
             }
-            hasher.update(&self.tail);
+            self.for_tail(|bytes| hasher.update(bytes));
             for cold in &self.tail_cold {
                 hasher.update(cold);
             }
@@ -4126,7 +4365,7 @@ impl Parts {
 
     /// The encoding up to `authority_components` and the stash's bytes, with
     /// or without the entities.
-    fn state(&self, with_entities: bool) -> Vec<u8> {
+    pub fn state(&self, with_entities: bool) -> Vec<u8> {
         let entities: &[EntityPart] = if with_entities { &self.entities } else { &[] };
         let records: usize = entities
             .iter()
@@ -4138,7 +4377,7 @@ impl Parts {
             self.head.len()
                 + 4
                 + records
-                + self.tail.len()
+                + self.tail_bytes()
                 + cold
                 + self.mod_components.len()
                 + mods_est
@@ -4152,7 +4391,7 @@ impl Parts {
             out.extend_from_slice(&entity.hot);
             out.extend_from_slice(&entity.cold);
         }
-        out.extend_from_slice(&self.tail);
+        self.for_tail(|bytes| out.extend_from_slice(bytes));
         for blob in &self.tail_cold {
             out.extend_from_slice(blob);
         }
@@ -4163,6 +4402,25 @@ impl Parts {
         );
         out.extend_from_slice(&self.mod_kv);
         out
+    }
+
+    /// Calls `each` for every piece of the tail, in the order of the snapshot's encoding.
+    fn for_tail(&self, mut each: impl FnMut(&[u8])) {
+        each(&self.tail);
+        each(&(self.crafts.len() as u16).to_le_bytes());
+        for craft in &self.crafts {
+            each(&craft.hot);
+            each(&craft.cold);
+        }
+        each(&self.shots);
+        each(&self.tail_end);
+    }
+
+    /// How long the tail is.
+    pub fn tail_bytes(&self) -> usize {
+        let mut bytes = 0;
+        self.for_tail(|piece| bytes += piece.len());
+        bytes
     }
 
     fn count(&self) -> u32 {
@@ -4180,13 +4438,88 @@ fn absent_cold_byte() -> Arc<[u8]> {
     ZERO.get_or_init(|| Arc::from(&[0u8][..])).clone()
 }
 
-fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
-    out.u32(u32::try_from(standing.len()).expect("fewer than 2^32 standings"));
-    for (&(a, b), &by) in standing {
+/// Set in the number of standings when the boardings follow them. A standing is a cell of a
+/// table of 256 by 256, so the number itself never needs this bit.
+const HAS_BOARDINGS: u32 = 1 << 31;
+/// The same for what characters have beside the factions of the game.
+const HAS_ALLEGIANCES: u32 = 1 << 30;
+
+/// The changed standings, which crews board each other's ships, and what characters have beside
+/// the factions of the game.
+pub(crate) fn encode_standing(standing: &crate::module::Adjustments, out: &mut Writer) {
+    let count = u32::try_from(standing.len()).expect("fewer than 2^16 standings");
+    let boards = !standing.boardings.is_empty();
+    let allegiances = if standing.allegiances.is_some() {
+        HAS_ALLEGIANCES
+    } else {
+        0
+    };
+    out.u32(count | allegiances | if boards { HAS_BOARDINGS } else { 0 });
+    for (&(a, b), &by) in standing.iter() {
         out.u8(a);
         out.u8(b);
         out.u16(by as u16);
     }
+    if boards {
+        out.u32(standing.boardings.len() as u32);
+        for boarding in &standing.boardings {
+            for (ship, crew) in boarding.ships.iter().zip(&boarding.crews) {
+                out.u32(*ship);
+                out.u32(crew.len() as u32);
+                for id in crew {
+                    out.u32(*id);
+                }
+            }
+        }
+    }
+    if let Some(allegiances) = &standing.allegiances {
+        crate::script::factions::encode_allegiances(allegiances, out);
+    }
+}
+
+/// What follows the standings. `count` is the number of standings as it was read.
+pub(crate) fn decode_after_standings(
+    input: &mut Reader,
+    count: u32,
+    standing: &mut crate::module::Adjustments,
+) -> Result<(), DecodeError> {
+    standing.boardings = decode_boardings(input, count)?;
+    if count & HAS_ALLEGIANCES != 0 {
+        let allegiances = crate::script::factions::decode_allegiances(input)?;
+        standing.allegiances = Some(Arc::new(allegiances));
+    }
+    Ok(())
+}
+
+fn decode_boardings(
+    input: &mut Reader,
+    count: u32,
+) -> Result<Vec<crate::module::Boarding>, DecodeError> {
+    let mut boardings = Vec::new();
+    if count & HAS_BOARDINGS == 0 {
+        return Ok(boardings);
+    }
+    for _ in 0..input.u32()? {
+        let mut boarding = crate::module::Boarding::default();
+        for (ship, crew) in boarding.ships.iter_mut().zip(&mut boarding.crews) {
+            *ship = input.u32()?;
+            for _ in 0..input.u32()? {
+                let at = input.at();
+                let id = input.u32()?;
+                if crew.last().is_some_and(|last| *last >= id) {
+                    return Err(input.invalid("order of a crew", at));
+                }
+                crew.push(id);
+            }
+        }
+        boardings.push(boarding);
+    }
+    Ok(boardings)
+}
+
+/// How many standings `count` says.
+pub(crate) const fn standings_in(count: u32) -> u32 {
+    count & !(HAS_BOARDINGS | HAS_ALLEGIANCES)
 }
 
 fn decode_standing(
@@ -4197,7 +4530,8 @@ fn decode_standing(
     if !present {
         return Ok(standing);
     }
-    for _ in 0..input.u32()? {
+    let count = input.u32()?;
+    for _ in 0..standings_in(count) {
         let at = input.at();
         let (a, b, by) = (input.u8()?, input.u8()?, input.u16()? as i16);
         if standing
@@ -4208,6 +4542,7 @@ fn decode_standing(
         }
         standing.insert((a, b), by);
     }
+    decode_after_standings(input, count, &mut standing)?;
     Ok(standing)
 }
 
@@ -4321,6 +4656,35 @@ fn decode_kept(input: &mut Reader) -> Result<Vec<Kept>, DecodeError> {
         });
     }
     Ok(kept)
+}
+
+fn encode_absent(absent: &[Absent], out: &mut Writer) {
+    out.u8(u8::try_from(absent.len()).expect("no more absent players than seats"));
+    for absent in absent {
+        let is = Absence::ALL.iter().position(|is| *is == absent.is);
+        out.u8(absent.seat.0);
+        out.u64(absent.since_ms);
+        out.u8(is.map_or(0, |code| code as u8));
+    }
+}
+
+fn decode_absent(input: &mut Reader) -> Result<Vec<Absent>, DecodeError> {
+    let mut absent: Vec<Absent> = Vec::new();
+    for _ in 0..input.u8()? {
+        let at = input.at();
+        let seat = Seat(input.u8()?);
+        if seat.0 >= crate::MAX_SEATS || absent.last().is_some_and(|last| last.seat >= seat) {
+            return Err(input.invalid("absent seat", at));
+        }
+        let since_ms = input.u64()?;
+        let is = Absence::ALL.get(usize::from(input.u8()?)).copied();
+        absent.push(Absent {
+            seat,
+            since_ms,
+            is: is.ok_or_else(|| input.invalid("absent player", at))?,
+        });
+    }
+    Ok(absent)
 }
 
 fn decode_minigame(input: &mut Reader) -> Result<Option<crate::minigame::Course>, DecodeError> {
@@ -4494,6 +4858,7 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Avatar(_) => "avatar",
         Kind::Wanderer => "wanderer",
         Kind::Missile => "bolt",
+        Kind::Craft => "craft",
         Kind::Object(kind, _) => kind.name(),
     }
 }
@@ -4608,6 +4973,10 @@ fn encode_entity_hot(entity: &EntityState, out: &mut Writer) {
         }
         Kind::Missile => {
             out.u8(3);
+            out.u8(0);
+        }
+        Kind::Craft => {
+            out.u8(4);
             out.u8(0);
         }
         Kind::Object(kind, index) => {
@@ -4789,6 +5158,7 @@ fn decode_entity(
         (0, seat) => Kind::Avatar(Seat(seat)),
         (1, 0) => Kind::Wanderer,
         (3, 0) => Kind::Missile,
+        (4, 0) => Kind::Craft,
         (2, kind) => Kind::Object(
             ObjectKind::from_index(kind).ok_or(input.invalid("object kind", at))?,
             input.u32()?,

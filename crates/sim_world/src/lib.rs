@@ -2,7 +2,7 @@
 //! both `sim` and the combat crates (`combat_action`, `combat_rtwp`).
 //!
 //! This crate holds only ECS components, resources, the `Stage`/`Phase` table,
-//! the `StagePlugin` contract, and small leaf helpers. It contains no tick
+//! the `SimPlugin` contract, the `EngineBuilder`, and small leaf helpers. It contains no tick
 //! systems, no `Snapshot`, no `Level`, and no `scripts::Scripts`.
 
 pub mod bolts;
@@ -10,6 +10,11 @@ pub mod bulk;
 pub mod classic_bridge;
 pub mod combat;
 pub mod components;
+pub mod contacts;
+pub mod craft;
+pub mod craft_history;
+pub mod engine;
+pub mod factions;
 pub mod ground_nav;
 pub mod history;
 pub mod hooks;
@@ -19,11 +24,14 @@ pub mod level;
 pub mod location;
 pub mod math;
 pub mod mind;
+pub mod mod_data;
 pub mod mod_state;
 pub mod modes;
 pub mod motion;
 pub mod muzzle;
+pub mod native_hooks;
 pub mod notice;
+mod notice_wire;
 pub mod object;
 pub mod party;
 pub mod rebase;
@@ -33,6 +41,7 @@ pub mod skeleton;
 pub mod stages;
 pub mod stances;
 pub mod step;
+pub mod travel;
 pub mod universe_views;
 pub mod walk;
 pub mod world;
@@ -47,6 +56,7 @@ pub use combat::{
     Weapon,
 };
 pub use components::ModComponentTables;
+pub use engine::{Engine, EngineBuilder, EngineError, NativePlugin, Register};
 pub use ground_nav::{
     ActiveCombatExchanges, CombatExchange, CombatExchangeKind, EXCHANGE_FLAG_CLOSE_THROW,
     EXCHANGE_FLAG_DEFLECTED, FacingGoalEntry, Goal, MAX_MOD_FACING_GOALS, MAX_MOD_NAV_GOALS,
@@ -64,6 +74,7 @@ pub use location::{Location, locate, locate_with_rules};
 #[cfg(feature = "probes")]
 pub use mind::ActionMindProbes;
 pub use mind::{ActionMind, GunSpec, MindNav, OwnMind, PerchPlan, TargetView};
+pub use mod_data::{Heard, ModData};
 pub use mod_state::{
     DamageTaken, Feedback, InCombat, MAX_BUFFERED_MOD_RECORDS, ModCombatExchangeBuffer,
     ModCombatLogBuffer, ModFloatingFeedbackBuffer, ModPause, ModPauseState, ModSettings,
@@ -75,6 +86,7 @@ pub use muzzle::{
     AIM_STEP, CROSSHAIR_ABOVE_EYE, SIGHTS_REACH, aim, aim_for, chest, chest_of, crosshair, eye,
     hand_muzzle, muzzle, shot_muzzle,
 };
+pub use native_hooks::{NativeComponent, NativeHooks, NativeSystem};
 pub use notice::{ModNotice, ModNoticeSink, Notice, Notices};
 pub use object::{Object, ObjectData, ObjectKind, ObjectState, Repute, Side, Standing};
 pub use party::{PartyState, ReadyCheck};
@@ -83,13 +95,14 @@ pub use shared_sections::SharedSections;
 #[cfg(feature = "probes")]
 pub use stages::LockOpening;
 pub use stages::{
-    Phase, Stage, StageCoreSet, StageFlushSet, StagePlugin, StagePluginSet, StageSet,
+    CombatStageExt, Phase, SimPlugin, Stage, StageCoreSet, StageFlushSet, StagePluginSet, StageSet,
+    combat_stages,
 };
 pub use stances::InstanceNames;
 pub use step::{
-    Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heals, Id, NextId, Placed, RuleBookRes,
-    SABER, ShotTraps, Spent, StepReason, Streams, TorsoSent, humanoid_space,
-    humanoid_space_with_rules,
+    Absence, Absent, Avatar, Away, BODY, Benched, Clock, DespawnedIds, Heal, Heals, Helped, Id,
+    NextId, Placed, RuleBookRes, SABER, ShotTraps, Silent, Spent, StepReason, Streams, TorsoSent,
+    humanoid_space, humanoid_space_with_rules,
 };
 pub use universe_views::{
     ActiveEntityEntry, CampaignIntent, CampaignOverlay, PortalNeighbor, PortalNeighborView,

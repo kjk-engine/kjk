@@ -517,6 +517,9 @@ pub struct AreaLight {
     /// room's lamp that the files do not set to glow may glow
     /// (`fitted_lights::switched_on`).
     pub fitted: bool,
+    /// Its models are in the rooms of a ship, so its sun reaches them
+    /// through the windows alone (`exterior_sun`).
+    pub windowed: bool,
 }
 
 impl AreaLight {
@@ -530,6 +533,7 @@ impl AreaLight {
             dark_unlit: false,
             baked: false,
             fitted: false,
+            windowed: false,
         }
     }
 }

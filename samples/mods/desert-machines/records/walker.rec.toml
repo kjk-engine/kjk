@@ -1,0 +1,47 @@
+schema = 1
+
+# A droid on four legs. A character steers it from a distance of at most 80 m and stays where they
+# stand.
+[[records]]
+record = "desert-machines:vehicle/spider_droid"
+[records.fields]
+name = "Spider droid"
+mass_kg = 300
+model = "c_drdspyder"
+# The model stands on its feet. The middle of the vehicle is higher, by `height_m` of the handling
+# record.
+model_at = [0.0, 0.0, -1.3]
+# Shots and walls meet only the body, and not the legs.
+hull = [{ at = [0.0, 0.0, -0.1], half = [0.3, 0.3, 0.9] }]
+tuning = { air = "desert-machines:handling/spider_legs" }
+hull_points = 200
+armour = "medium"
+signature = 0.2
+
+[records.fields.seats.operator]
+kind = "operator"
+at = [0.2, 0.0, 0.15]
+remote_m = 80.0
+channels = ["flight"]
+camera = "chase"
+camera_at = [0.3, 0.0, 0.15]
+
+# The way in which it walks. The animation of the model takes each step at the same time.
+[[records]]
+record = "desert-machines:handling/spider_legs"
+[records.fields]
+model = "walker"
+# How high the middle of the droid is over the ground.
+height_m = 1.3
+# How far two steps bring it, one of each side.
+stride_m = 1.6
+top_speed_m_s = 3.0
+boost_speed_m_s = 5.0
+reverse_speed_m_s = 1.5
+accel_m_s2 = 4.0
+turn_deg_s = 90.0
+# With thin legs the body hardly slows down between two steps.
+sway = 0.1
+# It leans half as much as the ground does, and it climbs steep dunes.
+follow_ground = 0.5
+climb_deg = 45.0

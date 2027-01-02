@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use script_ncs::catalog::Routine;
 use script_ncs::vm::{self, Deferred, Handle, Host, ObjectId, Value};
+use sim_core::campaign::files_of_area;
 
 use super::actions::{Action, Target, Use};
 use super::effects::{self, Applied, Effect, Hold};
@@ -247,11 +248,12 @@ bound! {
 }
 
 /// Whether the routine `name` (`nwscript.nss`) is bound: in the table here,
-/// or a minigame's that `script::minigame` answers on a course (it reaches
-/// those by name first). Every other one is a counted gap (`kjk script
-/// check` lists those the scripts call).
+/// a minigame's that `script::minigame` answers on a course (it reaches
+/// those by name first), or one of `kjk_vehicles` (`script::vehicles`).
+/// Every other one is a counted gap (`kjk script check` lists those the
+/// scripts call).
 pub fn bound(name: &str) -> bool {
-    Bound::named(name).is_some() || super::minigame::handles(name)
+    Bound::named(name).is_some() || super::minigame::handles(name) || super::vehicles::handles(name)
 }
 
 /// TSL's game key (`ModuleData::game`), for its executable's own rules.
@@ -359,6 +361,12 @@ pub mod last {
     pub const ENTERED: u8 = 39;
     pub const EXITED: u8 = 40;
     pub const CLICKED: u8 = 41;
+    /// Set (1) while a mod keeps the character in stealth that could not hide by itself
+    /// (`world::mod_interact`).
+    pub const FORCED_STEALTH: u8 = 44;
+    /// Until when nobody hears the character shout, in whole seconds of the simulation. A silent
+    /// blow of a mod hit it (`world::harm`).
+    pub const HUSHED: u8 = 45;
 }
 
 /// The listen pattern number `who`'s last dialogue event matched, kept on
@@ -374,8 +382,9 @@ fn listen_pattern(state: &State, who: ObjectId) -> i32 {
         .map_or(-1, |bits| *bits as i32)
 }
 
-/// The game's clock as `GetTimeHour` … `GetTimeMillisecond` read it, sim
-/// time `now_ms` in: an hour lasts `minutes_per_hour` real minutes
+/// The game's clock as `GetTimeHour` … `GetTimeMillisecond` read it, at the
+/// time `now_ms` of the campaign's clock (the sim time and the time that was
+/// skipped): an hour lasts `minutes_per_hour` real minutes
 /// (`rules::scripts::clock::MINUTES_PER_HOUR` where the IFO does not say),
 /// a minute of it is counted up to that, a
 /// second is a real one. The day starts at hour 0 [verify: the IFO's
@@ -736,7 +745,7 @@ fn save_immunity(library: &Library, kind: i32) -> Option<u8> {
 }
 
 /// The kinds of walk `GetFirst…`/`GetNext…` keep (`Iterators`).
-mod walk {
+pub(super) mod walk {
     pub const AREA: u8 = 0;
     pub const PERSISTENT: u8 = 1;
     pub const SHAPE: u8 = 2;
@@ -745,6 +754,7 @@ mod walk {
     pub const MAIN_CHARACTERS: u8 = 5;
     /// Keyed by the faction (`GetFirstFactionMember`), not the caller.
     pub const FACTION: u8 = 6;
+    pub const VEHICLES: u8 = 7;
 }
 
 /// `GetEffectType`'s `EFFECT_TYPE_*` name for a lasting effect.
@@ -968,10 +978,13 @@ pub(super) fn seconds_ms(seconds: f32) -> u32 {
 }
 
 /// Who holds `item` (`GetItemPossessor`): the first PC for the party's
-/// own, none for one on the floor or unknown.
+/// own, the first player of a group for the group's, none for one on the
+/// floor or unknown.
 fn possessor(state: &State, view: &View, item: ObjectId) -> ObjectId {
     match state.items.get(&item.0) {
-        Some(held) if held.holder == inventory::PARTY => view.first_main_character(&state.party),
+        Some(held) if state.is_shared_pack(held.holder) => state
+            .user_of_pack(held.holder, |own| view.thing(ObjectId(own)).is_some())
+            .map_or_else(|| view.first_main_character(&state.party), ObjectId),
         Some(held) if held.holder == AREA.0 => ObjectId::INVALID,
         Some(held) => ObjectId(held.holder),
         None => ObjectId::INVALID,
@@ -1120,8 +1133,10 @@ impl Engine<'_> {
                     .is_some_and(|facts| facts.tag == wanted_held)
             })
             .filter_map(move |(id, item)| {
-                let at = if item.holder == crate::inventory::PARTY {
+                let at = if item.holder == crate::inventory::PARTY && !self.state.mods.apart {
                     self.position(pc)?
+                } else if self.state.is_shared_pack(item.holder) {
+                    self.position(possessor(self.state, self.view, ObjectId(*id)))?
                 } else {
                     self.position(ObjectId(item.holder))?
                 };
@@ -1218,6 +1233,15 @@ impl Engine<'_> {
             })
         };
         let (from, to) = (side(from)?, side(to)?);
+        if self.state.reputation.allegiances.is_some() && from.id != to.id {
+            use crate::combat::damage::Relation;
+            let standing = self.view.module.repute.with(&self.state.reputation);
+            return Some(match crate::module::relation(Some(standing), from, to) {
+                Relation::Itself | Relation::Party => Regard::Friend,
+                Relation::Outsider { .. } | Relation::Open | Relation::Protected => Regard::Neutral,
+                Relation::Hostile => Regard::Enemy,
+            });
+        }
         if from.party && to.party {
             return Some(Regard::Friend);
         }
@@ -1672,14 +1696,14 @@ impl Engine<'_> {
     }
 
     /// Starts `caller`'s walk of `kind` over `objects`: the first of them.
-    fn first(&mut self, caller: ObjectId, kind: u8, objects: Vec<ObjectId>) -> Value {
+    pub(super) fn first(&mut self, caller: ObjectId, kind: u8, objects: Vec<ObjectId>) -> Value {
         let first = objects.first().copied();
         self.iterators.insert((caller.0, kind), (objects, 1));
         maybe(first)
     }
 
     /// The next of `caller`'s walk of `kind`.
-    fn next(&mut self, caller: ObjectId, kind: u8) -> Value {
+    pub(super) fn next(&mut self, caller: ObjectId, kind: u8) -> Value {
         let Some((objects, at)) = self.iterators.get_mut(&(caller.0, kind)) else {
             return maybe(None);
         };
@@ -1807,6 +1831,10 @@ impl Engine<'_> {
         let Some(from) = self.position(speaker) else {
             return;
         };
+        let hushed = self.state.last.get(&(speaker.0, last::HUSHED));
+        if hushed.is_some_and(|until| self.view.now_ms / 1000 <= u64::from(*until)) {
+            return;
+        }
         let reach = volume_reach_with_rules(self.library, volume, self.book);
         let listeners: Vec<(ObjectId, i32)> = self
             .state
@@ -1895,6 +1923,7 @@ impl Engine<'_> {
                     .map(|made| made.at)
             })
             .or_else(|| self.lying(id).map(|lying| lying.at))
+            .or_else(|| self.view.vehicle_place(id).map(|(at, _)| at))
     }
 
     /// Where item `id` lies on this area's floor, if it does.
@@ -2170,7 +2199,7 @@ impl Engine<'_> {
         let worn = self.state.in_slot(who.0, slot);
         let carried = self
             .state
-            .carried(items::holder(self.view, &self.state.party, who));
+            .carried(items::holder(self.view, self.state, who));
         let weapons: Vec<(ObjectId, crate::combat::Weapon)> = worn
             .into_iter()
             .chain(carried)
@@ -2215,7 +2244,7 @@ impl Engine<'_> {
         let worn = self.state.in_slot(who.0, slots::BODY);
         let bar = worn.and_then(&class).map_or(0, |(_, class)| class);
         self.state
-            .carried(items::holder(self.view, &self.state.party, who))
+            .carried(items::holder(self.view, self.state, who))
             .into_iter()
             .filter_map(|id| {
                 let (facts, class) = class(id)?;
@@ -2557,12 +2586,13 @@ impl Engine<'_> {
             // makes no difference to a comparison, because NWScript
             // compares strings without regard to case.
             GetModuleName => string(if view.module.game == TSL {
-                view.module.name.as_str()
+                files_of_area(&view.module.name)
             } else {
                 view.module.title.as_str()
             }),
             GetTimeHour | GetTimeMinute | GetTimeSecond | GetTimeMillisecond => {
-                Value::Int(clock(view.now_ms, view.module.minutes_per_hour, bound))
+                let now_ms = view.now_ms.saturating_add(self.state.mods.skipped_ms);
+                Value::Int(clock(now_ms, view.module.minutes_per_hour, bound))
             }
             // With its death screen (the default, which K1's older calls
             // take) the game is lost: the turret's hull, the krayt dragon.
@@ -2699,6 +2729,7 @@ impl Engine<'_> {
                 view.thing(object(args, 0))
                     .map(|thing| thing.yaw)
                     .or_else(|| self.lying(object(args, 0)).map(|lying| lying.yaw))
+                    .or_else(|| view.vehicle_place(object(args, 0)).map(|(_, yaw)| yaw))
                     .unwrap_or(0.0),
             ),
             GetLocation => {
@@ -2711,7 +2742,8 @@ impl Engine<'_> {
                         let lying = state.lying(&view.module.name, id)?;
                         Some((lying.at, lying.yaw))
                     })
-                    .or_else(|| view.minigame_place(id).map(|at| (at, 0.0)));
+                    .or_else(|| view.minigame_place(id).map(|at| (at, 0.0)))
+                    .or_else(|| view.vehicle_place(id));
                 let (at, yaw) = place.unwrap_or(([0.0; 3], 0.0));
                 Value::Location(state.location(at, yaw))
             }
@@ -3082,7 +3114,7 @@ impl Engine<'_> {
             ),
             // The module's resref (`GetModuleName` is K1's title, and the
             // resref too in TSL).
-            GetModuleFileName => string(view.module.name.as_str()),
+            GetModuleFileName => string(files_of_area(&view.module.name)),
             // KOTOR's Xbox Live packages: K1's PC and Mac releases ship the
             // first, Yavin Station (`liv_m99aa`, `planetary.2da` row 11),
             // which `k_pebn_galaxy` puts on the galaxy map by this check;
@@ -5517,7 +5549,7 @@ impl Engine<'_> {
                     .then(|| self.most_damaging(caller, ranged, slot))
                     .flatten();
                 if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     let catalog = self.library.items();
                     self.state
                         .equip(catalog, self.out, best, caller.0, slot, back);
@@ -5532,7 +5564,7 @@ impl Engine<'_> {
                 use crate::inventory::slots;
                 let best = self.most_effective_armour(caller);
                 if let Some(best) = best.and_then(|best| self.state.one_of(best)) {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     let catalog = self.library.items();
                     self.state
                         .equip(catalog, self.out, best, caller.0, slots::BODY, back);
@@ -5979,7 +6011,8 @@ impl Engine<'_> {
             ShowGalaxyMap => {
                 let planet = u8::try_from(int(args, 0)).ok();
                 self.state.galaxy.current = planet;
-                let shown = self.state.galaxy.shown(planet);
+                let sites = super::sites::offered(self.view, self.state);
+                let shown = self.state.galaxy.shown(planet, sites);
                 self.tell(None, Notice::Show(shown))
             }
             SetPlanetSelectable | SetPlanetAvailable => {
@@ -6443,9 +6476,12 @@ impl Engine<'_> {
                 .and_then(|item| state.item_facts(catalog, &item.template))
         }
         let purse = |who: ObjectId| {
-            view.thing(who)
-                .and_then(|thing| thing.character)
-                .map(|_| items::holder(view, &self.state.party, who))
+            view.thing(who).and_then(|thing| thing.character).map(|_| {
+                match items::shares(view, &self.state.party, who) {
+                    true => self.state.payer(who.0),
+                    false => who.0,
+                }
+            })
         };
         match bound {
             // A component or chemical made on a creature is a count, no
@@ -6459,7 +6495,7 @@ impl Engine<'_> {
                 if !self.exists(on) {
                     return Value::Object(ObjectId::INVALID);
                 }
-                let holder = items::holder(view, &self.state.party, on);
+                let holder = items::holder(view, self.state, on);
                 let stack = int(args, 2).clamp(1, i32::from(u16::MAX)) as u16;
                 let mut made =
                     self.state
@@ -6500,16 +6536,14 @@ impl Engine<'_> {
                     .unwrap_or(ObjectId::INVALID),
             ),
             GetFirstItemInInventory => {
-                let carried = self
-                    .state
-                    .carried(items::holder(view, &self.state.party, item));
+                let carried = self.state.carried(items::holder(view, self.state, item));
                 self.first(caller, walk::INVENTORY, carried)
             }
             GetNextItemInInventory => self.next(caller, walk::INVENTORY),
             GetItemPossessedBy => {
                 let who = item;
                 let tag = key(text(args, 1));
-                let holder = items::holder(view, &self.state.party, who);
+                let holder = items::holder(view, self.state, who);
                 let tagged = |(_, held): &(u32, &inventory::Item)| {
                     self.state
                         .item_facts(catalog, &held.template)
@@ -6642,7 +6676,7 @@ impl Engine<'_> {
                 if let Some(slot) = slot
                     && let Some(item) = self.state.one_of(item)
                 {
-                    let back = items::holder(view, &self.state.party, caller);
+                    let back = items::holder(view, self.state, caller);
                     self.state
                         .equip(catalog, self.out, item, caller.0, slot, back);
                     super::forfeit_equip(self.library, view, self.state, caller, (item.0, slot));
@@ -6672,14 +6706,14 @@ impl Engine<'_> {
                     .and_then(|held| held.slot)
                     .is_some_and(in_hand);
                 if !(worn_in_hand && super::grappled(view, caller)) {
-                    let to = items::holder(view, &self.state.party, caller);
+                    let to = items::holder(view, self.state, caller);
                     self.state.stow(catalog, self.out, item, to);
                 }
                 Value::Int(0)
             }
             // Taken from a player's character: items lost.
             ActionTakeItem => {
-                let to = items::holder(view, &self.state.party, caller);
+                let to = items::holder(view, self.state, caller);
                 let from = self.state.items.get(&item.0).map(|held| held.holder);
                 let lost = self.pc_holds(item) && !self.is_pc(caller);
                 self.state.carry(self.out, item, to);
@@ -6697,7 +6731,7 @@ impl Engine<'_> {
             ActionGiveItem | GiveItem => {
                 let receiver = object(args, 1);
                 let had = self.pc_holds(item);
-                let to = items::holder(view, &self.state.party, receiver);
+                let to = items::holder(view, self.state, receiver);
                 self.state.carry(self.out, item, to);
                 if self.is_creature(receiver) {
                     self.pool(to);
@@ -6820,7 +6854,9 @@ impl Engine<'_> {
 
     /// Whether `id` is an object of the world, those made this step counted.
     fn exists(&self, id: ObjectId) -> bool {
-        (self.view.thing(id).is_some() || self.out.made.iter().any(|made| made.id == id))
+        (self.view.thing(id).is_some()
+            || self.out.made.iter().any(|made| made.id == id)
+            || self.view.is_vehicle(id))
             && !self.out.deleted.contains(&id)
             && !self.out.destroyed.contains(&id)
     }
@@ -7014,10 +7050,10 @@ impl Engine<'_> {
     }
 
     /// Whether item `item` is a player's character's: the party's (its
-    /// shared inventory) or worn by one.
+    /// shared inventory), a group's or worn by one.
     fn pc_holds(&self, item: ObjectId) -> bool {
         self.state.items.get(&item.0).is_some_and(|held| {
-            held.holder == inventory::PARTY || self.is_pc(ObjectId(held.holder))
+            self.state.is_shared_pack(held.holder) || self.is_pc(ObjectId(held.holder))
         })
     }
 
@@ -7190,9 +7226,9 @@ impl Engine<'_> {
             .filter(|(_, held)| held.slot.is_none())
             .map(|(item, _)| item)
             .collect();
+        let pack = self.state.leaves_items_to(who.0);
         for item in carried {
-            self.state
-                .carry(self.out, ObjectId(item), crate::inventory::PARTY);
+            self.state.carry(self.out, ObjectId(item), pack);
         }
     }
 
@@ -7789,8 +7825,12 @@ impl Host for Engine<'_> {
             .starts_with("SWMG_")
             .then(|| super::minigame::call(self, routine, caller, &args))
             .flatten();
+        // So do kjk's own, whose numbers are above those of the games.
+        let own = (script_ncs::kjk::place(routine.id).is_some())
+            .then(|| super::vehicles::call(self, routine, caller, &args))
+            .flatten();
         let value = match bound {
-            _ if let Some(value) = minigame => {
+            _ if let Some(value) = minigame.or(own) => {
                 counted(&mut self.report.calls, &routine.name);
                 value
             }

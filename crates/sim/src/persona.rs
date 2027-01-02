@@ -18,6 +18,9 @@ pub const FEMALE: u8 = 1;
 /// The last `gender.2da` row (`GENDER_NONE`).
 const GENDERS: u8 = 4;
 
+/// The longest name that a guest can give its character, in letters.
+const NAME_LETTERS: usize = 32;
+
 /// One seat's player.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Persona {
@@ -38,12 +41,44 @@ impl Persona {
         self.gender == FEMALE
     }
 
-    fn encode(&self, out: &mut Writer) {
+    /// These looks for the character of a guest in `seat`. The name has at most 32 letters
+    /// and none that controls a terminal.
+    pub fn guest(&self, seat: Seat) -> Persona {
+        let letters = (self.name.chars()).filter(|letter| !letter.is_control());
+        Persona {
+            seat,
+            name: letters.take(NAME_LETTERS).collect(),
+            ..*self
+        }
+    }
+
+    pub(crate) fn encode(&self, out: &mut Writer) {
         out.u8(self.seat.0);
         out.u16(self.appearance);
         out.u8(self.gender);
         out.u16(self.portrait);
         out.string(&self.name);
+    }
+
+    pub(crate) fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        let seat = Seat(input.u8()?);
+        if seat.0 >= crate::MAX_SEATS {
+            return Err(input.invalid("persona seat", at));
+        }
+        let appearance = input.u16()?;
+        let at = input.at();
+        let gender = input.u8()?;
+        if gender > GENDERS {
+            return Err(input.invalid("persona gender", at));
+        }
+        Ok(Self {
+            seat,
+            appearance,
+            gender,
+            portrait: input.u16()?,
+            name: input.string()?,
+        })
     }
 }
 
@@ -60,23 +95,11 @@ pub(crate) fn decode(input: &mut Reader) -> Result<Vec<Persona>, DecodeError> {
     let mut personas: Vec<Persona> = Vec::new();
     for _ in 0..input.u8()? {
         let at = input.at();
-        let seat = Seat(input.u8()?);
-        if seat.0 >= crate::MAX_SEATS || personas.last().is_some_and(|last| last.seat >= seat) {
+        let persona = Persona::decode(input)?;
+        if (personas.last()).is_some_and(|last| last.seat >= persona.seat) {
             return Err(input.invalid("persona seat", at));
         }
-        let appearance = input.u16()?;
-        let at = input.at();
-        let gender = input.u8()?;
-        if gender > GENDERS {
-            return Err(input.invalid("persona gender", at));
-        }
-        personas.push(Persona {
-            seat,
-            appearance,
-            gender,
-            portrait: input.u16()?,
-            name: input.string()?,
-        });
+        personas.push(persona);
     }
     Ok(personas)
 }

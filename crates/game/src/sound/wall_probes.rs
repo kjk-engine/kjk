@@ -3,13 +3,19 @@
 //! (`walls`), and what the mixer does with that (`audio::through`).
 //! Everything is made here, with no install.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use audio::{CAPTURE_RATE, Channel, Emitter, Falloff, Holder, Listener, Mixer, Output, Sound, Way};
-use bevy::math::Vec3;
+use bevy::math::{Affine3A, Vec2, Vec3};
+use collision::{BoxWorld, Solid};
 use sim::determinism::{ground_point, proving_ground};
 use sim::probe::{Checks, check};
 
 use super::echo_probes::{HANGAR, clip, holder, level, noise, run, sound};
-use super::walls::{Before, Hearing, Held, MOST_CHECKS, Place, Playing, Reach, Walls};
+use super::walls::{Before, Doorways, Hearing, Held, MOST_CHECKS, Place, Playing, Reach, Walls};
+use crate::doorway_walls::WallsBehind;
+use crate::doorways::{SeenDoorway, Step};
 
 pub fn probes() -> Checks {
     vec![
@@ -19,6 +25,7 @@ pub fn probes() -> Checks {
         ("a corner hides a sound bit by bit", corner()),
         ("a loop that moves fades behind a wall", moving_loop()),
         ("a door that shuts muffles a sound that plays", door_shuts()),
+        ("engines that pass stay the same sounds", engines_pass()),
         ("forty sounds take turns", turns()),
         ("near and in the clear a sound stays the same", untouched()),
         ("a wall takes more of the high sounds", tone()),
@@ -26,6 +33,9 @@ pub fn probes() -> Checks {
         ("a loop's holders share their walls", shared_loop()),
         ("a voice left behind is not heard from its corner", {
             left_behind()
+        }),
+        ("a sound in another cell comes through the doorway", {
+            through_a_doorway()
         }),
         ("far off a sound is duller and echoes more", far_off()),
         ("heard everywhere is in both ears alike", everywhere()),
@@ -43,6 +53,7 @@ pub(super) fn walls_and_doors() -> Result<String, String> {
     let hides = |doors: &[u8], at: [f32; 3]| {
         let hearing = Hearing {
             level: Before::Playing(&level),
+            behind: Doorways::default(),
             doors: Some(doors),
             rounds: None,
             ear: left,
@@ -80,6 +91,7 @@ fn corner() -> Result<String, String> {
         .map(|step| {
             let hearing = Hearing {
                 level: Before::Playing(&level),
+                behind: Doorways::default(),
                 doors: Some(&open),
                 rounds: None,
                 ear: ground_point(-3.0, 1.0 + step as f32 * 0.02, 1.0),
@@ -103,12 +115,16 @@ fn corner() -> Result<String, String> {
 
 pub(super) const FRAME_MS: f64 = 1000.0 / 60.0;
 
+/// How far a character runs in one frame, in metres.
+const FRAME_M: f32 = 0.08;
+
 /// A sound at `at` (metres) that falls off as most do.
 pub(super) fn near(at: [f32; 3]) -> Place {
     Place {
         at,
         core: at,
         falloff: Falloff::Normal,
+        behind: None,
     }
 }
 
@@ -132,6 +148,7 @@ fn moving_loop() -> Result<String, String> {
         };
         let hearing = Hearing {
             level: Before::Playing(&level),
+            behind: Doorways::default(),
             doors: Some(&open),
             rounds: None,
             ear: ground_point(-3.0, 0.0, 1.0),
@@ -166,6 +183,7 @@ fn door_shuts() -> Result<String, String> {
     for frame in 0..60u32 {
         let hearing = Hearing {
             level: Before::Playing(&level),
+            behind: Doorways::default(),
             doors: Some(if frame < 10 { &open } else { &shut }),
             rounds: None,
             ear: ground_point(-3.0, 0.0, 1.0),
@@ -192,6 +210,203 @@ fn door_shuts() -> Result<String, String> {
     check(
         (250.0..400.0).contains(&taken),
         format!("hidden {taken:.0} ms after the door shut"),
+    )
+}
+
+/// How far the origin of the other cell is from that of the shown one, in metres.
+const APART_M: i64 = 100;
+
+/// The number of the portal between them.
+const PORTAL: u32 = 7;
+
+/// Two cells with a doorway of 2 m between them, and the way from the second one to the first one.
+/// The wall of the first one is at the origin. Behind it is the solid hull of the second one, in
+/// which nobody has made a hole. The rooms of the second one are only in its own cell.
+fn two_cells() -> ([sim::Level; 2], SeenDoorway) {
+    let wall = |x: f32| {
+        let part = |low: f32, high: f32| Solid::level([x, low, -1.0], [x + 0.2, high, 4.0]);
+        BoxWorld::new().with(part(-9.0, -1.0)).with(part(1.0, 9.0))
+    };
+    let hull = Solid::level([0.4, -9.0, -1.0], [20.0, 9.0, 4.0]);
+    let far = APART_M as f32;
+    let level = |name: &str, solids: BoxWorld| {
+        let anims = sim::motion::AnimTable::stand_in();
+        sim::Level::new(name, Arc::new(solids), Arc::new(anims))
+    };
+    let doorway = SeenDoorway {
+        portal: PORTAL,
+        cell: sim::CellId(2),
+        way: sim::RigidXform::by_mm([-1_000 * APART_M, 0, 0]),
+        at: Affine3A::from_translation(Vec3::new(0.1, 0.0, 1.0)),
+        half: Vec2::new(1.0, 1.25),
+    };
+    (
+        [
+            level("ship", wall(0.0).with(hull)),
+            level("station", wall(far)),
+        ],
+        doorway,
+    )
+}
+
+/// Somebody makes a sound in the cell behind a doorway. In front of the open doorway nothing hides
+/// it. From the side it comes round the edge of the doorway and is duller. With the door shut it is
+/// hidden like behind a wall, and it comes from the door. A step into that cell does not move a sound
+/// that plays.
+fn through_a_doorway() -> Result<String, String> {
+    let ([ship, station], doorway) = two_cells();
+    let world = sim::SimWorld::new(sim::WorldConfig::one_seat(), station.clone());
+    let snapshot = Arc::new(world.map_err(|error| error.to_string())?.snapshot());
+    let mut open = WallsBehind::default();
+    open.show([(doorway, &station, Arc::clone(&snapshot))]);
+    let (front, side) = ([-3.0, 0.0, 1.0], [-1.0, 4.0, 1.0]);
+    let place = |at: [f32; 3]| Place {
+        behind: Some(PORTAL),
+        ..near(at)
+    };
+    let sound = place([6.0, 0.0, 1.0]);
+    let hearing = |ear: [f32; 3], is_open: bool| Hearing {
+        level: Before::Playing(&ship),
+        behind: Doorways {
+            open: is_open.then_some(&open),
+            shut: if is_open {
+                &[]
+            } else {
+                std::slice::from_ref(&doorway)
+            },
+        },
+        doors: None,
+        rounds: None,
+        ear,
+        eye: ear,
+    };
+    // The angle between the direction in which it is heard and the middle of the doorway.
+    let off_door = |ear: [f32; 3], reach: Reach| {
+        let (ear, middle) = (Vec3::from_array(ear), Vec3::from(doorway.at.translation));
+        let heard_at = reach.heard_at.unwrap_or(Vec3::from_array(sound.at));
+        (heard_at - ear).angle_between(middle - ear).to_degrees()
+    };
+    let ahead = hearing(front, true).begins(sound);
+    let beside = hearing(side, true).begins(sound);
+    let shut = hearing(front, false).begins(sound);
+    let own = hearing(front, true).hides(sound.at);
+    let turned = off_door(side, beside);
+    // The listener comes through the doorway while the sound plays.
+    let step = Step {
+        before: 1,
+        portal: PORTAL,
+        from: sim::CellId(1),
+        way: doorway.way.inverse(),
+    };
+    let mut walls = Walls::default();
+    let playing = |place: Place, reach: Reach| Playing {
+        id: 3,
+        place,
+        reach,
+    };
+    let over = |at: Vec3| step.place(at).to_array();
+    let [start, corner, end] = [[-2.0, 4.0], [-0.6, 0.4], [3.0, 0.1]];
+    let [start, corner, end] = [start, corner, end].map(|[x, y]: [f32; 2]| Vec3::new(x, y, 1.0));
+    let ears = [(start, corner), (corner, end)]
+        .into_iter()
+        .flat_map(|(from, to)| {
+            let frames = (from.distance(to) / FRAME_M).ceil() as u32;
+            (0..frames).map(move |frame| from.lerp(to, frame as f32 / frames as f32))
+        });
+    // How far the sound moves and how much of it is hidden or comes free from one frame to the next,
+    // at the step and in all the other frames.
+    let (mut moves, mut hides) = ([0.0f32; 2], [0.0f32; 2]);
+    let (mut reach, mut was_inside) = (Reach::default(), false);
+    for (frame, ear) in std::iter::repeat_n(start, 60).chain(ears).enumerate() {
+        let is_inside = ear.x > 0.15;
+        let is_step = is_inside && !was_inside;
+        was_inside = is_inside;
+        if is_step {
+            walls.move_along(&step);
+            reach.heard_at = reach.heard_at.map(|at| step.place(at));
+        }
+        let hears = if is_inside {
+            Hearing {
+                level: Before::Playing(&station),
+                behind: Doorways::default(),
+                ear: over(ear),
+                eye: over(ear),
+                ..hearing(ear.to_array(), true)
+            }
+        } else {
+            hearing(ear.to_array(), true)
+        };
+        let from = if is_inside {
+            near(over(Vec3::from_array(sound.at)))
+        } else {
+            sound
+        };
+        let now = frame as f64 * FRAME_MS;
+        let next = walls
+            .step(Some(&hears), (now, false), &[playing(from, reach)], &[])
+            .0[0];
+        let heard_at = |reach: Reach, at: [f32; 3]| reach.heard_at.unwrap_or(Vec3::from_array(at));
+        let was = heard_at(reach, from.at);
+        // The first second is for the sound to come to its place.
+        if frame >= 60 {
+            let side = usize::from(!is_step);
+            moves[side] = moves[side].max(was.distance(heard_at(next, from.at)));
+            hides[side] = hides[side].max((next.wall - reach.wall).abs());
+        }
+        reach = next;
+    }
+    check(
+        ahead.wall == 0.0
+            && (0.01..1.0).contains(&beside.wall)
+            && turned < 20.0
+            && shut.wall > beside.wall
+            && off_door(front, shut) < 1.0
+            && own == 1.0
+            && was_inside
+            && moves[0] <= moves[1] + 0.01
+            && hides[0] <= hides[1] + 0.01,
+        format!(
+            "in front of the doorway {:.2} of the sound is hidden, from the side {:.2} and it comes from {turned:.0} degrees beside the middle of the doorway, and behind the shut door {:.2}. Without the doorway the hull would hide {own:.2}. The listener walks through the doorway. In the frame of the step the sound moves by {:.2} m, and in another frame by at most {:.2} m. What is hidden changes by {:.3}, and in another frame by at most {:.3}",
+            ahead.wall, beside.wall, shut.wall, moves[0], moves[1], hides[0], hides[1]
+        ),
+    )
+}
+
+/// Two ships with the same engine fly past each other and past the listener at 300 m
+/// a second, 5 m in a frame. Each is one sound all the way, as its number says.
+fn engines_pass() -> Result<String, String> {
+    let level = proving_ground();
+    let (shut, _) = doors()?;
+    let mut walls = Walls::default();
+    let mut numbers = [BTreeSet::new(), BTreeSet::new()];
+    for frame in 0..120u32 {
+        let along = (frame as f32 - 60.0) * 5.0;
+        let ear = ground_point(-1.5, 0.0, 1.0);
+        let hearing = Hearing {
+            level: Before::Playing(&level),
+            behind: Doorways::default(),
+            doors: Some(&shut),
+            rounds: None,
+            ear,
+            eye: ear,
+        };
+        let held = [(7, along), (9, -along)].map(|(craft, along)| Held {
+            name: "engine",
+            who: Some(craft),
+            own: false,
+            place: near(ground_point(along, 20.0, 30.0)),
+            heard: true,
+        });
+        let now = f64::from(frame) * FRAME_MS;
+        let (_, reached) = walls.step(Some(&hearing), (now, false), &[], &held);
+        for (numbers, (id, _)) in numbers.iter_mut().zip(reached) {
+            numbers.insert(id);
+        }
+    }
+    let [one, other] = &numbers;
+    check(
+        one.len() == 1 && other.len() == 1 && one != other,
+        format!("the ships have the numbers {one:?} and {other:?} on their way"),
     )
 }
 
@@ -224,6 +439,7 @@ fn turns() -> Result<String, String> {
     for frame in 0..240u32 {
         let hearing = Hearing {
             level: Before::Playing(&level),
+            behind: Doorways::default(),
             doors: Some(&shut),
             rounds: None,
             // Running to and fro at 9 m a second: due again every frame.

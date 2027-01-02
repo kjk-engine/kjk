@@ -4,7 +4,8 @@
 
 use audio::room::{self, DRY, KINDS};
 use audio::{
-    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Holder, Mixer, Output, Sound, Way,
+    Bed, Bus, CAPTURE_RATE, Channel, Clip, Emitter, Falloff, Holder, HullWay, Mixer, Output, Sound,
+    Way,
 };
 use bevy::math::Vec3;
 use bevy::prelude::*;
@@ -104,6 +105,7 @@ pub(super) fn sound(clip: Clip) -> Result<Sound, String> {
         wall: 0.0,
         heard_at: None,
         core: Vec3::ZERO,
+        hull: HullWay::Direct,
     })
 }
 
@@ -117,6 +119,7 @@ pub(super) fn holder(gain: f32) -> Holder {
         rate: 1.0,
         wall: 0.0,
         heard_at: None,
+        hull: HullWay::Direct,
     }
 }
 

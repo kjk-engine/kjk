@@ -845,7 +845,7 @@ fn requests(
 
 /// The conversations asking the host in, in order, when `seat` is the
 /// host's.
-fn asking(snapshot: &Snapshot, seat: sim::Seat) -> Vec<&Conversation> {
+pub(crate) fn asking(snapshot: &Snapshot, seat: sim::Seat) -> Vec<&Conversation> {
     if seat != sim::Seat(0) {
         return Vec::new();
     }
@@ -990,6 +990,12 @@ fn show(
         return;
     };
     let snapshot = authority_or_presented(authority.as_deref(), &presented);
+    if logged_pick
+        .generation
+        .is_some_and(|shown| swap.step_since(shown).is_some())
+    {
+        logged_pick.generation = Some(swap.generation);
+    }
     if logged_pick.generation != Some(swap.generation) {
         logged_pick.generation = Some(swap.generation);
         logged_pick.seq = snapshot.talk.picked.as_ref().map_or(0, |picked| picked.seq);

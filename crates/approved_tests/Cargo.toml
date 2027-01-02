@@ -42,6 +42,8 @@ combat_rtwp_types.workspace = true
 console = { workspace = true, optional = true }
 commands = { workspace = true, features = ["probes"] }
 collision_odyssey = { workspace = true, features = ["probes"] }
+faction_api.workspace = true
+faction_builtin.workspace = true
 fmt_ja.workspace = true
 fmt_odyssey.workspace = true
 odyssey_mdl.workspace = true
@@ -72,6 +74,7 @@ patcher.workspace = true
 # `perf_job_areas`: the perf server's area files.
 perf_job.workspace = true
 ragdoll = { workspace = true, features = ["probes"] }
+kjk_anim.workspace = true
 record.workspace = true
 # `replay_corpus_*`: the replay corpus's tool, without kjk or game data.
 replay_corpus.workspace = true
@@ -89,11 +92,15 @@ store.workspace = true
 sim = { workspace = true, features = ["probes"] }
 sim_probes.workspace = true
 sim_core.workspace = true
+space_api.workspace = true
 studio_core.workspace = true
 tracing.workspace = true
 ui.workspace = true
 ui_probes.workspace = true
 universe_host = { workspace = true, features = ["probes"] }
+kjk_server = { workspace = true, features = ["probes"] }
+# The crate of a project that a server runs (`m4_regressions`).
+vehicle_fixtures.workspace = true
 vfs = { workspace = true, features = ["probes"] }
 xtask = { path = "../../xtask", default-features = false }
 # The WASM mod host and the adversarial modules its test builds
@@ -138,7 +145,7 @@ rig = [
 ]
 editor = ["dep:edit", "dep:save_editor"]
 wasm = ["dep:wasm_host", "dep:wasm-encoder", "session/wasm-mods"]
-script-mods = ["dep:script_host"]
+script-mods = ["dep:script_host", "session/script-mods"]
 
 # Each folder in `tests/` with a `main.rs` is one test binary that holds the
 # files of that folder. The WASM mod host's tests (`tests/wasm`): only with

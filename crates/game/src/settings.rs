@@ -23,6 +23,7 @@ use ui::vm::KeyRow;
 use crate::camera_tune;
 use crate::display::{Display, DisplayMode};
 use crate::profile_mode::ProfileMode;
+use crate::ship_sounds::SpaceSound;
 use crate::sound::{Headphones, RoomEcho, Volumes};
 use crate::ui_view::{Ui, UiIntents};
 use audio::Bus;
@@ -1286,6 +1287,7 @@ pub fn check_cross_modifier_precedence() -> Result<(), String> {
                     default_key: None,
                     default_gamepad: None,
                     kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 16 },
+                    channel: None,
                 },
                 Some(shift_x),
             ),
@@ -1300,6 +1302,7 @@ pub fn check_cross_modifier_precedence() -> Result<(), String> {
                     default_key: None,
                     default_gamepad: None,
                     kind: session::mod_hooks::ResolvedModInputKind::Held { bit: 17 },
+                    channel: None,
                 },
                 Some(bare_y),
             ),
@@ -1396,7 +1399,7 @@ const V0_24_0_EFFECTS: [(&str, &str); 5] = [
     ("display.rt_reflections", "true"),
 ];
 
-const DEFAULTS: [(&str, &str); 96] = [
+const DEFAULTS: [(&str, &str); 97] = [
     ("mouse.sensitivity", "0.50"),
     ("pad.sensitivity", "0.50"),
     (ui::screens::options::ADS_SENSITIVITY, "1"),
@@ -1414,6 +1417,7 @@ const DEFAULTS: [(&str, &str); 96] = [
     ("sound.movie", "1.00"),
     (ui::screens::options::ROOM_ECHO, "low"),
     (ui::screens::options::HEADPHONES, "off"),
+    (SpaceSound::KEY, "cinematic"),
     ("display.gamma", "0.50"),
     ("display.grass", "true"),
     ("display.mode", "window"),
@@ -1883,6 +1887,7 @@ fn page_keys(page: &str) -> &'static [&'static str] {
         "options_sound_advanced" => &[
             ui::screens::options::ROOM_ECHO,
             ui::screens::options::HEADPHONES,
+            SpaceSound::KEY,
         ],
         // The graphics menu's tabs (`ui::screens::graphics`). The window's
         // mode and size are kept, as the Display tab only applies them.
@@ -2930,6 +2935,11 @@ impl Settings {
         }
     }
 
+    /// What is heard of ships in space.
+    pub fn space_sound(&self) -> SpaceSound {
+        SpaceSound::named(self.values.get(SpaceSound::KEY).map_or("", String::as_str))
+    }
+
     /// How the window is shown.
     pub fn display(&self) -> Display {
         let get = |key: &str| self.values.get(key).map_or("", String::as_str);
@@ -3830,6 +3840,7 @@ impl Plugin for SettingsPlugin {
             .insert_resource(settings.volumes())
             .insert_resource(settings.room_echo())
             .insert_resource(settings.headphones())
+            .insert_resource(settings.space_sound())
             .insert_resource(settings.display())
             .insert_resource(settings.shadows())
             .insert_resource(settings.duel())
@@ -3912,6 +3923,7 @@ impl Settings {
 }
 
 /// The screens' setting changes, applied, saved and shown back.
+#[allow(clippy::type_complexity)]
 pub(crate) fn apply(
     (mut intents, primary): (ResMut<UiIntents>, crate::scene::PrimaryScene),
     (mut settings, mut camera, mut visual, area_visual): (
@@ -3944,11 +3956,12 @@ pub(crate) fn apply(
         ResMut<crate::visual_settings::EffectsQuality>,
         ResMut<DuelOptions>,
     ),
-    (mut occlusion, mut cloth, ui, mut devices): (
+    (mut occlusion, mut cloth, ui, mut devices, mut space_sound): (
         ResMut<crate::ambient_occlusion::AmbientOcclusion>,
         ResMut<crate::loose_parts::ClothPhysics>,
         Option<ResMut<Ui>>,
         ResMut<crate::input_devices::InputDevices>,
+        ResMut<SpaceSound>,
     ),
 ) {
     let mut changed = false;
@@ -3974,6 +3987,7 @@ pub(crate) fn apply(
         volumes.set_if_neq(settings.volumes());
         echo.set_if_neq(settings.room_echo());
         headphones.set_if_neq(settings.headphones());
+        space_sound.set_if_neq(settings.space_sound());
         display.set_if_neq(settings.display());
         shadows.set_if_neq(settings.shadows());
         duel.set_if_neq(settings.duel());

@@ -48,6 +48,7 @@
 //! later warm-up and pre-warm draws them, so the next creature made with
 //! them shows at once with its own materials.
 
+use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
 use bevy::asset::RenderAssetUsages;
@@ -102,12 +103,17 @@ impl Plugin for WarmupPlugin {
             .init_resource::<PrewarmInstallSeen>()
             .init_resource::<HeldStandIns>()
             .init_resource::<Substitutes>()
+            .init_resource::<DoorwayPairs>()
             .add_systems(
                 PostUpdate,
                 // After the made creatures are spawned (`made::track`), and
                 // before visibility is worked out, so that a creature whose
                 // pipelines are compiled shows in the frame it is spawned.
-                (show_when_compiled, warm_dormant)
+                (
+                    show_when_compiled,
+                    warm_dormant,
+                    warm_doorways.in_set(kjk_game::crafts_around::CraftViews),
+                )
                     .chain()
                     .after(kjk_game::play_view::Drawn)
                     .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
@@ -287,9 +293,9 @@ fn canonical_surface(surface: Surface) -> Surface {
 
 /// How many flags an `odyssey` pair line has between its surface and its
 /// shape. Each flag is written as 0 or 1. Lines written by older builds,
-/// with 21 or 28 flags, are still read, with the flags they lack off.
-const OLDER_ODYSSEY_FLAGS: [usize; 2] = [21, 28];
-const ODYSSEY_FLAGS: usize = 30;
+/// with 21, 28, 30 or 31 flags, are still read, with the flags they lack off.
+const OLDER_ODYSSEY_FLAGS: [usize; 4] = [21, 28, 30, 31];
+const ODYSSEY_FLAGS: usize = 33;
 
 /// A `WarmupSpec`'s flags, in the order an `odyssey` pair line writes them.
 fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
@@ -324,6 +330,9 @@ fn odyssey_flags(spec: WarmupSpec) -> [bool; ODYSSEY_FLAGS] {
         spec.paint_coat,
         spec.room,
         spec.unlit,
+        spec.windowed,
+        spec.doorway,
+        spec.doorway_own,
     ]
 }
 
@@ -360,6 +369,9 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         paint_coat,
         room,
         unlit,
+        windowed,
+        doorway,
+        doorway_own,
     ] = flags;
     WarmupSpec {
         surface,
@@ -393,6 +405,9 @@ fn odyssey_spec(surface: Surface, flags: [bool; ODYSSEY_FLAGS]) -> WarmupSpec {
         slot_tint,
         room,
         unlit,
+        windowed,
+        doorway,
+        doorway_own,
     }
 }
 
@@ -1428,7 +1443,8 @@ fn remember_shown(module: &str, shown: &HashSet<String>, anew: bool) {
     if !SHOWN_PAIRS_FIRST {
         return;
     }
-    let mut shown: Vec<String> = shown.iter().cloned().collect();
+    let shown = shown.iter().filter(|line| !is_cut_at_doorway(line));
+    let mut shown: Vec<String> = shown.cloned().collect();
     let key = shown_key(module);
     if !anew {
         remember(&key, &shown);
@@ -1474,23 +1490,23 @@ fn part_shown(
 /// does (`material::surface_tests_alpha`), and its motion proxy stands for
 /// it in the prepass.
 const DISMEMBER_PAIRS: [&str; 10] = [
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,colour",
 ];
 
 /// Skinned cloth pipelines (`CLOTH_SLOT=8`) warmed on every scene for robed
 /// creatures that spawn after the loading screen.
 const CLOTH_PAIRS: [&str; 2] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
 ];
 
 /// Small core set used on a completely cold store before any area pairs have
@@ -1499,29 +1515,29 @@ const CLOTH_PAIRS: [&str; 2] = [
 /// surface's own line has no cut, because only a prepass reads the cut and
 /// its own pipelines have none. Its motion proxy's line has the cut.
 const CORE_PAIRS: [&str; 23] = [
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 0 0 0 0 0 0 0 0 0 0 1 1 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
-    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
-    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
-    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey opaque_alpha 0 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
-    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
-    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 triangles rigid position,normal,uv0,colour",
-    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
-    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 1 0 1 0 1 0 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
+    "odyssey opaque 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints,dangly",
+    "odyssey opaque 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour,dangly",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,colour,weights,joints",
+    "odyssey opaque 0 0 0 0 0 1 0 0 0 0 0 0 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 1 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey opaque_alpha 0 0 0 1 1 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints",
+    "odyssey cutout 1 0 0 1 0 0 0 0 0 0 0 1 1 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 1 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey blend 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey additive 0 0 0 0 0 0 0 1 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 1 0 0 0 triangles rigid position,normal,uv0,colour",
+    "odyssey add_one 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
+    "odyssey modulate 0 1 1 0 0 0 0 0 0 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles rigid position,normal,uv0,uv1,colour",
 ];
 
 /// A triangle with the screens' vertex layout (`ui_view::run_mesh`).
@@ -1540,7 +1556,7 @@ fn screens_mesh() -> Mesh {
 /// back), and whether the mesh is drawn skinned. The mesh is skinned when it
 /// has joint data, as Bevy tells it (`mesh_shapes`), whatever skin its
 /// entity has.
-fn shape_line(
+pub(crate) fn shape_line(
     (meshes, shapes): (&Assets<Mesh>, &Shapes),
     mesh: &Handle<Mesh>,
 ) -> Option<(String, bool)> {
@@ -1608,7 +1624,15 @@ fn remember_pairs(module: &str, new: &[String]) {
     remember(&pairs_key(module), new);
 }
 
-/// Adds `new` to the exact pairs remembered under `key` in the store.
+/// Whether the pair `line` is that of a mesh cut at a doorway into another
+/// cell (`doorway_view`).
+fn is_cut_at_doorway(line: &str) -> bool {
+    parse_odyssey_pair(line).is_some_and(|(spec, _)| spec.doorway)
+}
+
+/// Adds `new` to the exact pairs remembered under `key` in the store. The
+/// pairs of a doorway into another cell are not remembered. The loading
+/// screen would compile them on each visit, also when no ship is there.
 fn remember(key: &store::Key, new: &[String]) {
     let Some(store) = store::Store::open() else {
         return;
@@ -1616,7 +1640,7 @@ fn remember(key: &store::Key, new: &[String]) {
     let mut lines = remembered(&store, key);
     let before = lines.len();
     for line in new {
-        if !lines.contains(line) {
+        if !lines.contains(line) && !is_cut_at_doorway(line) {
             lines.push(line.clone());
         }
     }
@@ -1916,6 +1940,9 @@ pub(crate) struct HeldStandIns {
     /// They are not drawn again for the same camera key, and a material
     /// that waits for one keeps its substitute.
     failed: HashSet<String>,
+    /// The pairs that `warm_doorways` asked for. A pair without stand-ins,
+    /// because its line names no mesh, is asked for once.
+    asked: HashSet<String>,
 }
 
 /// A pair drawn by stand-ins (`HeldStandIns`), and whether its pipelines
@@ -1948,7 +1975,8 @@ impl HeldStandIns {
         self.camera_key = Some(key);
     }
 
-    /// Despawns every stand-in and forgets every pair, the failed ones too.
+    /// Despawns every stand-in and forgets every pair, also those that failed
+    /// and those that were asked for.
     fn despawn(&mut self, commands: &mut Commands, watch: &PipelineWatch) {
         for drawn in self.drawn.drain(..) {
             watch.forget(&drawn.stand_ins);
@@ -1957,6 +1985,7 @@ impl HeldStandIns {
             }
         }
         self.failed.clear();
+        self.asked.clear();
         self.camera_key = None;
     }
 
@@ -2530,7 +2559,7 @@ const FORECASTS_IN_PLAY: bool = !cfg!(target_os = "macos");
 /// What World Streaming's own staging of a hidden cell checks before it
 /// works during play (`cell_streamer::tick_cell_upload_queue`).
 #[derive(SystemParam)]
-struct PlayGates<'w, 's> {
+pub(crate) struct PlayGates<'w, 's> {
     windows: Query<'w, 's, &'static Window, With<bevy::window::PrimaryWindow>>,
     presented: Option<Res<'w, kjk_game::sim_host::PresentedSnapshot>>,
     loading: Option<Res<'w, kjk_game::sim_host::Loading>>,
@@ -2672,6 +2701,128 @@ fn warm_dormant(
             &mut materials,
         )
     });
+}
+
+/// The pairs that the two cells at a doorway draw with, cut at the opening
+/// (`doorway_view`). `doorway_view::ready` writes them.
+#[derive(Resource, Default)]
+pub(crate) struct DoorwayPairs {
+    /// Those for the picture that the player sees now.
+    pub now: BTreeSet<String>,
+    /// Those for the picture once the player went through the doorway.
+    pub later: BTreeSet<String>,
+    /// Those of somebody who came later, such as a creature that was just
+    /// made. They are not among the pairs that the door waits for.
+    more: BTreeSet<String>,
+    /// All pairs in `now` are compiled, or failed to compile.
+    pub are_compiled: bool,
+    /// What the pipelines are compiled for.
+    camera_key: Option<CameraPipelineKey>,
+}
+
+/// Says whether a mesh that is cut at a doorway can be drawn already.
+#[derive(SystemParam)]
+pub(crate) struct DoorwayPipelines<'w> {
+    meshes: Res<'w, Assets<Mesh>>,
+    shapes: Option<Res<'w, Shapes>>,
+    warmed: Option<Res<'w, WarmedSet>>,
+    pairs: Option<ResMut<'w, DoorwayPairs>>,
+}
+
+impl DoorwayPipelines<'_> {
+    /// Whether all pipelines of `mesh` with `material` are compiled. Those
+    /// that are not are compiled from now on.
+    pub fn are_compiled(&mut self, mesh: &Handle<Mesh>, material: &OdysseyMaterial) -> bool {
+        let (Some(shapes), Some(warmed), Some(pairs)) =
+            (&self.shapes, &self.warmed, &mut self.pairs)
+        else {
+            return true;
+        };
+        let (Some(key), Some((shape, _))) =
+            (pairs.camera_key, shape_line((&self.meshes, shapes), mesh))
+        else {
+            return true;
+        };
+        let known = warmed.of(key);
+        let mut missing = own_lines(material, &shape);
+        missing.retain(|pair| known.is_none_or(|known| !known.lines.contains(pair)));
+        if missing.is_empty() {
+            return true;
+        }
+        pairs.more.extend(missing);
+        false
+    }
+}
+
+/// Draws the pairs of `DoorwayPairs` whose pipelines are not compiled yet.
+/// The door in front of the other cell stays shut until those in `now` are,
+/// so they are urgent. The others go in the background lane, when the pairs
+/// of a hidden cell may go there too (`warm_dormant`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn warm_doorways(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut bindposes: ResMut<Assets<SkinnedMeshInverseBindposes>>,
+    mut materials: WarmMaterials,
+    (warmup, watch, warmed, mut drawing): (
+        Option<Res<Warmup>>,
+        Res<PipelineWatch>,
+        Res<WarmedSet>,
+        ResMut<HeldStandIns>,
+    ),
+    features: kjk_game::scene_camera::SceneCameraFeatures,
+    gates: PlayGates,
+    mut pairs: ResMut<DoorwayPairs>,
+) {
+    if pairs.now.is_empty() && pairs.later.is_empty() {
+        return;
+    }
+    let camera_key = features.pipeline_key();
+    let known = warmed.of(camera_key);
+    let is_missing = |pair: &&String| {
+        known.is_none_or(|known| !known.lines.contains(*pair)) && !drawing.failed.contains(*pair)
+    };
+    let missing = |pairs: &BTreeSet<String>| -> Vec<String> {
+        pairs.iter().filter(is_missing).cloned().collect()
+    };
+    let mut urgent = missing(&pairs.now);
+    let are_compiled = urgent.is_empty();
+    add_missing(&mut urgent, missing(&pairs.more));
+    let (missing, background) = match urgent.is_empty() {
+        true => (missing(&pairs.later), true),
+        false => (urgent, false),
+    };
+    pairs.are_compiled = are_compiled;
+    pairs.camera_key = Some(camera_key);
+    let is_warming = warmup.is_some_and(|warmup| warmup.scene);
+    if missing.is_empty() || is_warming || (background && !gates.open()) {
+        return;
+    }
+    drawing.for_camera(&mut commands, &watch, camera_key);
+    if !background {
+        drawing.hurry(&mut commands, |pair| {
+            pairs.now.contains(pair) || pairs.more.contains(pair)
+        });
+    }
+    let new: Vec<String> = (missing.into_iter())
+        .filter(|pair| drawing.asked.insert(pair.clone()))
+        .collect();
+    drawing.draw(
+        &mut commands,
+        &new,
+        background,
+        &watch,
+        |commands, pairs| {
+            spawn_pair_stand_ins(
+                commands,
+                pairs,
+                false,
+                &mut meshes,
+                &mut bindposes,
+                &mut materials,
+            )
+        },
+    );
 }
 
 /// Three vertices' values of zero in `format`, for a stand-in's triangle.
@@ -3376,6 +3527,56 @@ pub(crate) fn take_probe() -> Result<String, String> {
     }
     Ok(
         "the body's stand-in was handed over as urgent, and the fade's stays in the background"
+            .into(),
+    )
+}
+
+/// The next session asks again for a pair behind a doorway whose pipeline was
+/// still compiling when the last session ended (`warm_doorways`, `abort`).
+/// Within a session, a pair is asked for once.
+#[cfg(feature = "probes")]
+pub(crate) fn doorway_again_probe() -> Result<String, String> {
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    world.init_resource::<Assets<SkinnedMeshInverseBindposes>>();
+    world.init_resource::<Assets<OdysseyMaterial>>();
+    world.init_resource::<Assets<crate::saber_capsule::CapsuleMaterial>>();
+    world.init_resource::<PipelineWatch>();
+    world.init_resource::<WarmedSet>();
+    world.init_resource::<HeldStandIns>();
+    kjk_game::scene_camera::insert_features_for_probe(&mut world);
+    let pair = CORE_PAIRS[0].to_string();
+    let mut drawn = Vec::new();
+    for ends in [false, true, false] {
+        if ends {
+            abort(&mut world);
+        }
+        // `doorway_view` names the pairs anew in every session.
+        world.insert_resource(DoorwayPairs {
+            now: [pair.clone()].into(),
+            ..DoorwayPairs::default()
+        });
+        world
+            .run_system_cached(warm_doorways)
+            .map_err(|error| error.to_string())?;
+        let drawing = world.resource::<HeldStandIns>();
+        drawn.push(
+            drawing
+                .drawn
+                .iter()
+                .map(|drawn| drawn.stand_ins.len())
+                .sum(),
+        );
+    }
+    let pairs: [usize; 3] = [drawn[0], drawn[1], drawn[2]];
+    if pairs != [1; 3] {
+        return Err(format!(
+            "the pair behind the doorway has {} stand-ins in the first session, {} in the next one and {} a frame later, not one each",
+            pairs[0], pairs[1], pairs[2]
+        ));
+    }
+    Ok(
+        "the pair behind the doorway has a stand-in in the first session and one in the next"
             .into(),
     )
 }

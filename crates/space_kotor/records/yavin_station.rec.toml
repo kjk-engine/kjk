@@ -1,0 +1,109 @@
+schema = 1
+
+# Yavin Station, the trading post of Suvam Tan. KOTOR shows it only from the inside and has no
+# model of it, so it is drawn from shapes. A long passage leads from the dock to the round hall, as
+# in the area of the game.
+[[records]]
+record = "kjk.space:vehicle/yavin_station"
+[records.fields]
+name = { strref = 42501 }
+mass_kg = 30000000
+hull = [
+    { at = [0.0, 0.0, 0.0], half = [44.0, 18.0, 13.0] },
+    { at = [0.0, 0.0, 0.0], half = [40.0, 25.5, 13.0] },
+    { at = [0.0, 0.0, 0.0], half = [33.5, 33.5, 13.0] },
+    { at = [0.0, 0.0, 0.0], half = [25.5, 40.0, 13.0] },
+    { at = [0.0, 0.0, 0.0], half = [18.0, 44.0, 13.0] },
+    { at = [0.0, 0.0, 22.0], half = [17.0, 17.0, 9.0] },
+    { at = [0.0, 0.0, -35.0], half = [11.0, 11.0, 22.0] },
+    { at = [74.0, 0.0, 0.0], half = [32.0, 3.5, 3.5] },
+    { at = [113.0, 0.0, 0.0], half = [7.0, 2.0, 2.0] },
+    { at = [0.0, 74.0, 0.0], half = [13.0, 31.0, 1.5] },
+    { at = [0.0, -74.0, 0.0], half = [13.0, 31.0, 1.5] },
+]
+outside = [
+    # The round hall, with the shop above it and the reactor below.
+    { at = [0.0, 0.0, 0.0], half = [45.0, 45.0, 8.0], kind = "cylinder", along = "z", color = [0.47, 0.44, 0.39] },
+    { at = [0.0, 0.0, 0.0], half = [38.0, 38.0, 13.0], kind = "cylinder", along = "z", color = [0.36, 0.34, 0.31] },
+    { at = [0.0, 0.0, 0.0], half = [46.0, 46.0, 1.8], kind = "ring", along = "z", color = [0.55, 0.36, 0.2] },
+    { at = [0.0, 0.0, 4.6], half = [45.2, 45.2, 0.5], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.84, 0.55] },
+    { at = [0.0, 0.0, 19.0], half = [18.0, 18.0, 6.0], kind = "cylinder", along = "z", color = [0.47, 0.44, 0.39] },
+    { at = [0.0, 0.0, 28.0], half = [3.0, 10.0, 10.0], kind = "cylinder", turn_deg = [0.0, 90.0, 0.0], front = [0.4, 0.4], color = [0.36, 0.34, 0.31] },
+    { at = [0.0, 0.0, 21.0], half = [18.2, 18.2, 0.6], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.84, 0.55] },
+    { at = [0.0, 0.0, -30.0], half = [17.0, 12.0, 12.0], kind = "cylinder", turn_deg = [0.0, -90.0, 0.0], front = [0.6, 0.6], color = [0.36, 0.34, 0.31] },
+    { at = [0.0, 0.0, -51.0], half = [4.6, 4.6, 5.0], kind = "cylinder", along = "z", glows = true, color = [0.5, 0.72, 1.0] },
+    # The holds around the hall.
+    { at = [30.0, 30.0, 0.0], half = [7.0, 7.0, 11.0], turn_deg = [45.0, 0.0, 0.0], color = [0.55, 0.36, 0.2], both_sides = true },
+    { at = [-30.0, 30.0, 0.0], half = [7.0, 7.0, 11.0], turn_deg = [45.0, 0.0, 0.0], color = [0.47, 0.44, 0.39], both_sides = true },
+    # The two wings that take in the light of the sun.
+    { at = [0.0, 52.0, 0.0], half = [2.0, 10.0, 1.4], color = [0.36, 0.34, 0.31], both_sides = true },
+    { at = [0.0, 80.0, 0.0], half = [13.0, 25.0, 0.5], color = [0.12, 0.16, 0.27], both_sides = true },
+    { at = [0.0, 80.0, 0.0], half = [13.4, 0.8, 1.0], color = [0.36, 0.34, 0.31], both_sides = true },
+    # The passage to the dock.
+    { at = [74.0, 0.0, 0.0], half = [32.0, 3.5, 3.5], color = [0.47, 0.44, 0.39] },
+    { at = [112.0, 0.0, 0.0], half = [8.0, 2.0, 2.0], color = [0.36, 0.34, 0.31] },
+    { at = [76.0, 3.55, 0.8], half = [26.0, 0.1, 0.4], glows = true, color = [1.0, 0.84, 0.55], both_sides = true },
+    { at = [119.6, 0.0, 0.0], half = [0.45, 2.06, 2.06], color = [0.55, 0.36, 0.2] },
+    # The shield generators and the reactor.
+    { at = [0.0, 0.0, 31.7], half = [4.0, 4.0, 3.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, 0.0, 32.9], half = [4.3, 4.3, 0.36], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+]
+# Nobody can damage a station of the story.
+# The story needs the station, so its hull never has less than a quarter of its points.
+hull_points = 60000
+least_hull_points = 15000
+armour = "heavy"
+shield_sides = "quadrants"
+spared = true
+sensors_m = 8000.0
+# The workshop of the traders repairs every ship that is docked.
+repairs_docked = true
+signature = 3.5
+
+[records.fields.hardpoints.dock]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [120.0, 0.0, 0.25]
+half = [0.5, 0.8, 1.25]
+
+# The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
+
+[records.fields.hardpoints.shield]
+name = "Shield generator"
+order = 1
+kinds = ["shield"]
+size = 4
+at = [0.0, 0.0, 33.0]
+half = [4.0, 4.0, 3.0]
+
+[records.fields.hardpoints.reactor]
+name = "Reactor"
+order = 2
+kinds = ["reactor"]
+size = 2
+at = [0.0, 0.0, -53.0]
+half = [5.0, 5.0, 5.0]
+
+[records.fields.loadout]
+shield = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/small_reactor"
+
+# A crew member without a body repairs the parts.
+[records.fields.seats.engineer]
+order = 0
+kind = "engineer"
+at = [0.0, 0.0, 0.0]
+channels = ["repair"]
+crew_skill = 8
+locked = true
+exits = [[0.0, 0.0, 0.0]]
+
+[[records]]
+record = "kjk.space:port/yavin_station_dock"
+[records.fields]
+station = "kjk.space:station/yavin_station"
+hardpoint = "dock"
+site = "kjk.space:site/yavin_station"
+at = [6.0, 4.9, 8.6]
+facing_deg = 0.0

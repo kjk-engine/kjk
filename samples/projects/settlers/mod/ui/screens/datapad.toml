@@ -1,0 +1,100 @@
+# The datapad of a settler. The script `scripts/settlers.rhai` fills it
+# (docs/modding-sdk/screens.md).
+frame = [800, 600]
+
+[screen]
+title = "Datapad"
+pause_policy = "none"
+# The key of `[inputs.datapad]` in `mod.toml` opens the screen.
+open_input = "datapad"
+
+[root]
+like = "optionsmain"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optionsmain:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optionsmain:LBL_BAR2"
+
+[[control]]
+tag = "LBL_CREDITS"
+part = "optsound:LBL_MUSIC"
+left = 90
+top = 134
+width = 110
+align = "left middle"
+text = "Credits"
+
+[[control]]
+tag = "LBL_PURSE"
+part = "optsound:LBL_MUSIC"
+left = 200
+top = 134
+width = 138
+align = "right middle"
+bind_text = "mod:settlers:credits"
+
+[[control]]
+tag = "LBL_SAID"
+part = "optsound:LBL_MUSIC"
+left = 78
+top = 420
+width = 640
+bind_text = "mod:settlers:said"
+
+[[control]]
+tag = "BTN_CALL"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 170
+width = 260
+text = "Call my speeder"
+on_press = "@screen:press"
+move_to = { down = "BTN_STORE" }
+
+[[control]]
+tag = "BTN_STORE"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 214
+width = 260
+text = "Send it away"
+on_press = "@screen:press"
+move_to = { up = "BTN_CALL", down = "BTN_ENGINE" }
+
+[[control]]
+tag = "BTN_ENGINE"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 258
+width = 260
+text = "Buy an engine"
+on_press = "@screen:press"
+move_to = { up = "BTN_STORE", down = "BTN_TAX" }
+
+[[control]]
+tag = "BTN_TAX"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 302
+width = 260
+text = "Pay the tax"
+on_press = "@screen:press"
+move_to = { up = "BTN_ENGINE", down = "BTN_BACK" }
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 500
+width = 260
+text = "Close"
+on_press = "@screen:close"
+move_to = { up = "BTN_TAX" }

@@ -515,7 +515,7 @@ impl Substitutes {
 /// opaque surface that tests its alpha, with a roughness and metalness map,
 /// lit by the area's lights and shadowed.
 #[cfg(feature = "probes")]
-const HEAD: &str = "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints";
+const HEAD: &str = "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints";
 
 /// A head like Mira's is drawn as the nearest substitute whose pairs are
 /// all compiled. A blended opaque substitute counts only when its motion
@@ -734,7 +734,7 @@ pub(crate) fn made_anew_probe() -> Result<String, String> {
 /// substitute can be one of them.
 #[cfg(feature = "probes")]
 pub(crate) fn wet_plain_probe() -> Result<String, String> {
-    const WET_HEAD: &str = "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints";
+    const WET_HEAD: &str = "odyssey opaque_alpha 1 0 0 0 0 0 0 0 0 0 0 1 1 0 0 0 1 1 1 1 0 0 0 0 0 0 0 0 0 0 0 0 0 triangles skinned position,normal,uv0,uv1,colour,weights,joints";
     let (head, cutout) = probe_head(WET_HEAD)?;
     if !head.warmup_spec().wet {
         return Err("the wet head's stand-in is not wet".into());

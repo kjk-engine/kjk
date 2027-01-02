@@ -1,0 +1,275 @@
+# Four sectors. Each one is a small star system with a planet, a factory and one gate for each
+# neighbour. A ship jumps only through a gate, and it has to fly to the gate first.
+schema = 1
+
+[[records]]
+record = "gatelanes:galaxy/ring"
+[records.fields]
+name = "The Ring"
+# The planets of KOTOR 2 and the star systems of kjk are not in this game.
+replaces_others = true
+travel = "gatelanes:travel/gates"
+
+[[records]]
+record = "gatelanes:travel/gates"
+[records.fields]
+model = "hyperdrive"
+lanes_only = 1
+# A ship that has flown to a gate comes out 15 km away from it.
+gate_km = 20
+charge_s = 3
+least_s = 8
+most_s = 8
+
+# Ore Belt
+[[records]]
+record = "gatelanes:system/ore_belt"
+[records.fields]
+name = "Ore Belt"
+galaxy = "gatelanes:galaxy/ring"
+galaxy_km = [0, 0, 0]
+stars = ["gatelanes:body/ore_belt_sun"]
+
+[[records]]
+record = "gatelanes:body/ore_belt_sun"
+[records.fields]
+name = "Ore Belt's Sun"
+kind = "star"
+radius_km = 300_000
+space_radius_km = 3_000_000
+
+[[records]]
+record = "gatelanes:body/ore_belt_world"
+[records.fields]
+name = "Ore Belt World"
+kind = "planet"
+parent = "gatelanes:body/ore_belt_sun"
+radius_km = 3_000
+space_radius_km = 30_000
+orbit = { radius_km = 40_000_000, period_days = 400, phase_deg = 71 }
+
+[[records]]
+record = "gatelanes:station/ore_belt_factory"
+[records.fields]
+name = "Mine"
+parent = "gatelanes:body/ore_belt_world"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 9_000, period_days = 2, phase_deg = 0 }
+
+[[records]]
+record = "gatelanes:station/ore_belt_to_foundry"
+[records.fields]
+name = "Gate to Foundry"
+parent = "gatelanes:body/ore_belt_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 40 }
+
+# Foundry
+[[records]]
+record = "gatelanes:system/foundry"
+[records.fields]
+name = "Foundry"
+galaxy = "gatelanes:galaxy/ring"
+galaxy_km = [170_293_148_506_458, 0, 0]
+stars = ["gatelanes:body/foundry_sun"]
+
+[[records]]
+record = "gatelanes:body/foundry_sun"
+[records.fields]
+name = "Foundry's Sun"
+kind = "star"
+radius_km = 300_000
+space_radius_km = 3_000_000
+
+[[records]]
+record = "gatelanes:body/foundry_world"
+[records.fields]
+name = "Foundry World"
+kind = "planet"
+parent = "gatelanes:body/foundry_sun"
+radius_km = 3_000
+space_radius_km = 30_000
+orbit = { radius_km = 40_000_000, period_days = 400, phase_deg = 133 }
+
+[[records]]
+record = "gatelanes:station/foundry_factory"
+[records.fields]
+name = "Smelter"
+parent = "gatelanes:body/foundry_world"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 9_000, period_days = 2, phase_deg = 0 }
+
+[[records]]
+record = "gatelanes:station/foundry_to_ore_belt"
+[records.fields]
+name = "Gate to Ore Belt"
+parent = "gatelanes:body/foundry_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 40 }
+
+[[records]]
+record = "gatelanes:station/foundry_to_sunfield"
+[records.fields]
+name = "Gate to Sunfield"
+parent = "gatelanes:body/foundry_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 130 }
+
+[[records]]
+record = "gatelanes:station/foundry_to_harbour"
+[records.fields]
+name = "Gate to Harbour"
+parent = "gatelanes:body/foundry_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 220 }
+
+# Sunfield
+[[records]]
+record = "gatelanes:system/sunfield"
+[records.fields]
+name = "Sunfield"
+galaxy = "gatelanes:galaxy/ring"
+galaxy_km = [170_293_148_506_458, 151_371_687_561_296, 0]
+stars = ["gatelanes:body/sunfield_sun"]
+
+[[records]]
+record = "gatelanes:body/sunfield_sun"
+[records.fields]
+name = "Sunfield's Sun"
+kind = "star"
+radius_km = 300_000
+space_radius_km = 3_000_000
+
+[[records]]
+record = "gatelanes:body/sunfield_world"
+[records.fields]
+name = "Sunfield World"
+kind = "planet"
+parent = "gatelanes:body/sunfield_sun"
+radius_km = 3_000
+space_radius_km = 30_000
+orbit = { radius_km = 40_000_000, period_days = 400, phase_deg = 204 }
+
+[[records]]
+record = "gatelanes:station/sunfield_factory"
+[records.fields]
+name = "Solar Works"
+parent = "gatelanes:body/sunfield_world"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 9_000, period_days = 2, phase_deg = 0 }
+
+[[records]]
+record = "gatelanes:station/sunfield_to_foundry"
+[records.fields]
+name = "Gate to Foundry"
+parent = "gatelanes:body/sunfield_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 40 }
+
+[[records]]
+record = "gatelanes:station/sunfield_to_harbour"
+[records.fields]
+name = "Gate to Harbour"
+parent = "gatelanes:body/sunfield_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 130 }
+
+# Harbour
+[[records]]
+record = "gatelanes:system/harbour"
+[records.fields]
+name = "Harbour"
+galaxy = "gatelanes:galaxy/ring"
+galaxy_km = [340_586_297_012_916, 56_764_382_835_486, 0]
+stars = ["gatelanes:body/harbour_sun"]
+
+[[records]]
+record = "gatelanes:body/harbour_sun"
+[records.fields]
+name = "Harbour's Sun"
+kind = "star"
+radius_km = 300_000
+space_radius_km = 3_000_000
+
+[[records]]
+record = "gatelanes:body/harbour_world"
+[records.fields]
+name = "Harbour World"
+kind = "planet"
+parent = "gatelanes:body/harbour_sun"
+radius_km = 3_000
+space_radius_km = 30_000
+orbit = { radius_km = 40_000_000, period_days = 400, phase_deg = 295 }
+
+[[records]]
+record = "gatelanes:station/harbour_factory"
+[records.fields]
+name = "Free Port"
+parent = "gatelanes:body/harbour_world"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 9_000, period_days = 2, phase_deg = 0 }
+
+[[records]]
+record = "gatelanes:station/harbour_to_foundry"
+[records.fields]
+name = "Gate to Foundry"
+parent = "gatelanes:body/harbour_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 40 }
+
+[[records]]
+record = "gatelanes:station/harbour_to_sunfield"
+[records.fields]
+name = "Gate to Sunfield"
+parent = "gatelanes:body/harbour_world"
+vehicle = "gatelanes:vehicle/gate"
+space_radius_km = 100
+orbit = { radius_km = 12_000, period_days = 2, phase_deg = 130 }
+
+# The lanes. Each one joins two gates, and ships use it in both directions.
+[[records]]
+record = "gatelanes:lane/ore_belt_foundry"
+[records.fields]
+name = "Ore Belt to Foundry"
+kind = "gate"
+from = "gatelanes:station/ore_belt_to_foundry"
+to = "gatelanes:station/foundry_to_ore_belt"
+time_s = 8
+
+[[records]]
+record = "gatelanes:lane/foundry_sunfield"
+[records.fields]
+name = "Foundry to Sunfield"
+kind = "gate"
+from = "gatelanes:station/foundry_to_sunfield"
+to = "gatelanes:station/sunfield_to_foundry"
+time_s = 8
+
+[[records]]
+record = "gatelanes:lane/foundry_harbour"
+[records.fields]
+name = "Foundry to Harbour"
+kind = "gate"
+from = "gatelanes:station/foundry_to_harbour"
+to = "gatelanes:station/harbour_to_foundry"
+time_s = 8
+
+[[records]]
+record = "gatelanes:lane/sunfield_harbour"
+[records.fields]
+name = "Sunfield to Harbour"
+kind = "gate"
+from = "gatelanes:station/sunfield_to_harbour"
+to = "gatelanes:station/harbour_to_sunfield"
+time_s = 8

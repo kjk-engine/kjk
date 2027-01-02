@@ -3,6 +3,9 @@
 
 use std::collections::BTreeMap;
 
+use sim_core::{CellFrame, CellId, CellKind, GravityField, InternId, Medium};
+use sim_world::object::{Adjustments, Repute, Standing};
+
 use super::*;
 
 /// What the sim reads but never changes: the level's collision, the
@@ -47,13 +50,41 @@ pub struct Level {
     /// in its digest: a recording or a save compares the profile's digest
     /// on its own (`Recording::profile`).
     pub(super) mods: Option<Arc<dyn crate::hooks::ModHooks>>,
+    /// The rules of the sessions in a level without mods (`with_session_rules`). They are not in
+    /// the digest of the level, for the same reason as `mods`.
+    pub(super) session: crate::SessionRules,
     /// Built-in and profile combat modes available to worlds built in this level
     /// (`with_combat_modes`).
     pub(super) combat_modes: combat_api::CombatModeRegistry,
     /// Explicit stage plugins for worlds built in this level
     /// (`with_stage_plugins`). When `None`, the world uses the process default
     /// set by `set_default_stage_plugins`.
-    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+    pub(super) stage_plugins: Option<Arc<[Arc<dyn sim_world::SimPlugin>]>>,
+    /// The vehicles, their parts and the ways that they move
+    /// (`with_vehicles`). It is not in the digest of the level, for the same
+    /// reason as `mods`.
+    pub(super) vehicles: Arc<vehicle_api::VehicleCatalog>,
+    /// The records of the factions (`with_faction_records`). They are not in the digest of the
+    /// level, for the same reason as `mods`.
+    pub(super) faction_records: Arc<faction_api::FactionCatalog>,
+    /// The animations of mods (`with_animations`). They are not in the digest of the level, for
+    /// the same reason as `mods`.
+    pub(super) animations: Arc<kjk_anim::AnimCatalog>,
+    /// The star systems (`with_universe`). They are not in the digest of the
+    /// level, for the same reason as `mods`.
+    pub(super) universe: Arc<space_api::UniverseCatalog>,
+    /// The crafts that a new world in this level starts with (`with_crafts`).
+    pub(super) crafts: Arc<[LevelCraft]>,
+    /// What kind of cell the level makes: an area to walk in, or a piece of
+    /// space (`with_kind`). It says how things fall and whether there is air.
+    pub(super) kind: CellKind,
+    /// Which factions attack each other in a level without a module
+    /// (`with_factions`). A level with a module takes the module's table.
+    pub(super) factions: Option<Arc<Repute>>,
+    /// What the scripts of open space read instead of a module
+    /// (`script_module`). It has the tables of the area that the ship left,
+    /// and none of its things. `None` when no game's module was there.
+    pub(super) space: Option<Arc<ModuleData>>,
     /// Whether module installs skip creature placements while preserving every
     /// placement's original index (`without_creatures`).
     pub(super) skip_creatures: bool,
@@ -161,6 +192,25 @@ pub struct Digests {
     pub scripts: Option<Box<crate::script::LibraryDigests>>,
 }
 
+/// The name of every level that is the room inside of a ship begins with this.
+const INSIDE: &str = "inside";
+/// The record of the ship has so many digits in the name, because the name of a module
+/// has at most 16 letters.
+const INSIDE_DIGITS: usize = 10;
+
+fn inside_name(ship: InternId) -> String {
+    let digits = ship.0 & ((1 << (4 * INSIDE_DIGITS)) - 1);
+    format!("{INSIDE}{digits:0INSIDE_DIGITS$x}")
+}
+
+/// Whether `level` is the name of the room inside of a ship ([`Level::inside_of`]).
+pub fn is_inside(level: &str) -> bool {
+    let digits = level.strip_prefix(INSIDE);
+    digits.is_some_and(|digits| {
+        digits.len() == INSIDE_DIGITS && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+    })
+}
+
 impl Level {
     pub fn new(
         name: &str,
@@ -182,11 +232,156 @@ impl Level {
             styles: Arc::new([]),
             style_unlocks: Arc::new(crate::combat::saber::styles::StyleUnlocks::new()),
             mods: None,
+            session: crate::SessionRules::default(),
             combat_modes: combat_api::CombatModeRegistry::new(),
             stage_plugins: None,
+            vehicles: Arc::default(),
+            faction_records: Arc::default(),
+            animations: Arc::default(),
+            universe: Arc::default(),
+            crafts: Arc::new([]),
+            kind: CellKind::Module,
+            factions: None,
+            space: None,
             skip_creatures: false,
             odyssey_only: false,
             digests: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// This level with the vehicles in `vehicles`. A level has none otherwise.
+    pub fn with_vehicles(self, vehicles: Arc<vehicle_api::VehicleCatalog>) -> Level {
+        Level { vehicles, ..self }
+    }
+
+    /// This level with the records of the factions in `faction_records`. A level has none
+    /// otherwise, and mods can then change nothing about factions.
+    pub fn with_faction_records(self, faction_records: Arc<faction_api::FactionCatalog>) -> Level {
+        Level {
+            faction_records,
+            ..self
+        }
+    }
+
+    /// The records of the factions that worlds built in this level know.
+    pub fn faction_records(&self) -> &Arc<faction_api::FactionCatalog> {
+        &self.faction_records
+    }
+
+    /// This level with the animations that mods add to characters. A level has none otherwise.
+    pub fn with_animations(self, animations: Arc<kjk_anim::AnimCatalog>) -> Level {
+        Level { animations, ..self }
+    }
+
+    /// The animations of mods that characters in this level can play.
+    pub fn animations(&self) -> &Arc<kjk_anim::AnimCatalog> {
+        &self.animations
+    }
+
+    /// This level with the star systems in `universe`. A level has none
+    /// otherwise.
+    pub fn with_universe(self, universe: Arc<space_api::UniverseCatalog>) -> Level {
+        Level { universe, ..self }
+    }
+
+    /// The star systems that worlds built in this level know.
+    pub fn universe(&self) -> &Arc<space_api::UniverseCatalog> {
+        &self.universe
+    }
+
+    /// This level with `crafts` in it when a new world begins there. A level has
+    /// none otherwise.
+    pub fn with_crafts(self, crafts: Vec<LevelCraft>) -> Level {
+        let crafts = crafts.into();
+        Level { crafts, ..self }
+    }
+
+    /// The crafts that a new world in this level starts with.
+    pub fn crafts(&self) -> &[LevelCraft] {
+        &self.crafts
+    }
+
+    /// This level as a cell of the kind `kind`. A level is the area of a module
+    /// otherwise.
+    pub fn with_kind(self, kind: CellKind) -> Level {
+        Level { kind, ..self }
+    }
+
+    /// What kind of cell the level makes. An area where ships fight is a piece of space.
+    pub fn kind(&self) -> CellKind {
+        match self.ship_fight() {
+            Some(_) => CellKind::Space,
+            None => self.kind,
+        }
+    }
+
+    /// The fight between ships that a mod has put in the place of the area's turret
+    /// fight.
+    pub fn ship_fight(&self) -> Option<&vehicle_api::EncounterDef> {
+        (self.minigame.as_ref()).filter(|rules| rules.kind == crate::minigame::Kind::Turret)?;
+        self.vehicles.encounter_in(&self.module.as_ref()?.name)
+    }
+
+    /// The frame of the cell `id` that has this level, at the origin of the
+    /// universe.
+    pub fn frame(&self, id: CellId) -> CellFrame {
+        self.fill(CellFrame::root(id).of_kind(self.kind))
+    }
+
+    /// How things fall in the level, and what it is filled with. The record of the site says
+    /// it where the area is on a planet ([`space_api::records::SiteRecord`]).
+    pub fn physics(&self) -> (GravityField, Medium) {
+        let kind = self.kind();
+        let site = match kind {
+            CellKind::Module => self.universe.physics_in(&self.name),
+            _ => None,
+        };
+        site.unwrap_or((kind.gravity(), kind.medium()))
+    }
+
+    /// `frame` as the frame of a cell with this level. The frame of an area gets the gravity
+    /// and the medium of the level when they are not those of the KOTOR games.
+    pub fn fill(&self, frame: CellFrame) -> CellFrame {
+        let (gravity, medium) = self.physics();
+        let usual = (CellKind::Module.gravity(), CellKind::Module.medium());
+        if frame.kind != CellKind::Module || (gravity, medium) == usual {
+            return frame;
+        }
+        CellFrame {
+            gravity,
+            medium,
+            ..frame
+        }
+    }
+
+    /// The vehicles that worlds built in this level know.
+    pub fn vehicles(&self) -> &Arc<vehicle_api::VehicleCatalog> {
+        &self.vehicles
+    }
+
+    /// Whether the character `who` steers a vehicle in `snapshot`. A passenger
+    /// does not, and neither does a copilot beside a pilot.
+    pub fn steers(&self, snapshot: &crate::Snapshot, who: SimId) -> bool {
+        let craft = |id: SimId| {
+            let at = snapshot.crafts.binary_search_by_key(&id, |(id, _)| *id);
+            at.ok().map(|at| &snapshot.crafts[at].1)
+        };
+        let steered = craft(who)
+            .and_then(|rider| craft(rider.attached?.parent))
+            .and_then(|vehicle| {
+                let def = self.vehicles.vehicle(vehicle.body?.class)?;
+                let seats = vehicle.seats.as_ref()?;
+                seats.0.get(def.steering(seats)?)?.occupant
+            });
+        steered == Some(who)
+    }
+
+    /// This level with `rules` for its sessions as long as it has no mods. Otherwise it has the
+    /// rules of KOTOR then.
+    pub fn with_session_rules(self, rules: crate::SessionRules) -> Level {
+        Level {
+            session: rules,
+            ..self
         }
     }
 
@@ -243,11 +438,28 @@ impl Level {
         self.odyssey_only
     }
 
+    /// The same area under another name. A copy of an area has it
+    /// ([`sim_core::campaign::copy_of_area`]).
+    #[must_use]
+    pub fn renamed(self, name: &str) -> Level {
+        let module = self.module.map(|module| {
+            let mut module = Arc::unwrap_or_clone(module);
+            module.name = name.to_string();
+            Arc::new(module)
+        });
+        Level {
+            name: name.to_string(),
+            module,
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// Attaches explicit stage plugins to this level, overriding the process
     /// default plugins. Passing an empty slice disables all stage plugins.
     pub fn with_stage_plugins(
         self,
-        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::StagePlugin>]>>,
+        stage_plugins: impl Into<Arc<[Arc<dyn sim_world::SimPlugin>]>>,
     ) -> Level {
         Level {
             stage_plugins: Some(stage_plugins.into()),
@@ -256,13 +468,13 @@ impl Level {
     }
 
     /// Explicit stage plugins attached to this level, if any.
-    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::StagePlugin>]>> {
+    pub fn explicit_stage_plugins(&self) -> Option<&Arc<[Arc<dyn sim_world::SimPlugin>]>> {
         self.stage_plugins.as_ref()
     }
 
     /// Effective stage plugins for worlds built in this level: the explicit
     /// list when set, otherwise the process default plugins.
-    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::StagePlugin>]> {
+    pub fn stage_plugins(&self) -> Arc<[Arc<dyn sim_world::SimPlugin>]> {
         match &self.stage_plugins {
             Some(plugins) => Arc::clone(plugins),
             None => default_stage_plugins(),
@@ -288,6 +500,53 @@ impl Level {
     /// The mods of the profile the level was built with (`with_mods`).
     pub fn mods(&self) -> Option<&Arc<dyn crate::hooks::ModHooks>> {
         self.mods.as_ref()
+    }
+
+    /// New hooks for a world in this level. They are those of the mods, those of the crates in
+    /// native code (`SimPlugin::hooks`) and the combat modes.
+    pub(crate) fn make_hooks(&self) -> crate::hooks::Hooks {
+        let without_mods = || crate::hooks::Hooks {
+            session: self.session,
+            ..Default::default()
+        };
+        let mut hooks = self.mods().map_or_else(without_mods, |mods| mods.hooks());
+        for (nth, of) in (0..).zip(self.native_hooks()) {
+            hooks.add_native(nth, of);
+        }
+        hooks.merge_combat_modes(self.combat_modes());
+        hooks
+    }
+
+    /// New hooks of each crate in native code that has any.
+    pub(crate) fn native_hooks(&self) -> Vec<sim_world::NativeHooks> {
+        let plugins = self.stage_plugins();
+        plugins.iter().filter_map(|plugin| plugin.hooks()).collect()
+    }
+
+    /// The mods whose versions a save of this level keeps, and the crates in native code that have
+    /// a version of their own (`NativeHooks::schema_version`).
+    pub(crate) fn saved_records(&self) -> Vec<sim_core::cold_cx::SavedModRecord> {
+        let mut records = self
+            .mods()
+            .map_or_else(Vec::new, |mods| mods.mod_records().to_vec());
+        let native = self.native_hooks().into_iter();
+        let native = native.filter(|native| native.schema_version > 0);
+        records.extend(
+            native.map(|native| crate::hooks::native_record(&native.id, native.schema_version)),
+        );
+        records
+    }
+
+    /// Whether the mods of the level work with `most` active areas at once. The error names those
+    /// that do not say so in their `mod.toml` (`[streaming].multi_cell`).
+    pub fn check_areas(&self, most: u16) -> Result<(), InstallError> {
+        let bound = self.mods().map_or(&[][..], |mods| mods.one_area());
+        match most > 1 && !bound.is_empty() {
+            true => Err(InstallError::OneArea {
+                mods: bound.to_vec(),
+            }),
+            false => Ok(()),
+        }
     }
 
     /// Returns every `[sim]` mode specification on this level from both profile
@@ -319,6 +578,13 @@ impl Level {
             specs.sort_by_key(|spec| spec.mod_index);
         }
         specs
+    }
+
+    /// What the project of this level decides about its sessions. A level without mods has the
+    /// rules of KOTOR, or those of `with_session_rules`.
+    pub fn session_rules(&self) -> crate::SessionRules {
+        let mods = self.mods.as_ref();
+        mods.map_or(self.session, |mods| mods.session())
     }
 
     /// Returns every `(mod_index, tag)` action pair allowed to pass a tactical
@@ -595,6 +861,139 @@ impl Level {
             && self.arena.is_none()
     }
 
+    /// Open space with the vehicles, the star systems and the mods of this level. A ship
+    /// that leaves the area of this level flies there. It keeps the script library, because
+    /// the items, the powers, the feats and the classes of the characters aboard are in it.
+    /// A level of open space is its own answer.
+    pub fn as_open_space(&self) -> Level {
+        if self.is_open_space() {
+            return self.clone();
+        }
+        let of_area = (self.module.as_deref()).map(|module| Arc::new(module.of_space()));
+        Level {
+            // A room of a ship has no module, but it already has these tables.
+            space: of_area.or_else(|| self.space.clone()),
+            name: "space".to_string(),
+            collision: Arc::new(collision::BoxWorld::new()),
+            module: None,
+            placed: Arc::new([]),
+            nav: None,
+            minigame: None,
+            arena: None,
+            crafts: Arc::new([]),
+            kind: CellKind::Space,
+            factions: self.repute().cloned().map(Arc::new),
+            digests: Arc::new(OnceLock::new()),
+            ..self.clone()
+        }
+    }
+
+    /// This level with the items, the powers, the feats, the classes and the factions of the game
+    /// that `area` is from. Nothing else of the area comes along, so none of its objects and
+    /// scripts are here.
+    #[must_use]
+    pub fn with_tables_of(self, area: &Level) -> Level {
+        let area = area.as_open_space();
+        Level {
+            space: area.space,
+            scripts: area.scripts,
+            companions: area.companions,
+            factions: area.factions.or(self.factions),
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
+    /// The room inside of the ship with the record `ship`, with the vehicles, the star
+    /// systems and the mods of this level. The middle of the room is the middle of the ship.
+    /// There is none when the record describes no room, or when the inside is an area of the
+    /// game.
+    pub fn inside_of(&self, ship: InternId) -> Option<Level> {
+        use collision::player::{HALF_WIDTH, SOLE_Z, STAND_HEIGHT, STEP_HEIGHT};
+        let inside = self.vehicles.vehicle(ship)?.inside.as_ref()?;
+        let solids = inside
+            .solids()
+            .map(|(from, to)| collision::Solid::level(from, to));
+        let boxes = collision::BoxWorld {
+            solids: solids.collect(),
+        };
+        let body = collision::Walks {
+            half_width: HALF_WIDTH * collision::UNIT,
+            height: (STAND_HEIGHT - SOLE_Z) * collision::UNIT,
+            step: STEP_HEIGHT * collision::UNIT,
+        };
+        // Nobody walks on the furniture, which comes last.
+        let floors = boxes.floors(inside.walls.len() + inside.windows.len(), body);
+        // The floors already end where the side of a body meets a wall.
+        let off = (crate::walk::CLEARANCE - HALF_WIDTH) * collision::UNIT;
+        let nav = NavMesh::build_with_walk_radius(&floors, off, off);
+        Some(Level {
+            name: inside_name(ship),
+            collision: Arc::new(boxes),
+            nav: Some(Arc::new(nav)),
+            kind: CellKind::Interior,
+            crafts: Arc::new([]),
+            digests: Arc::new(OnceLock::new()),
+            ..self.as_open_space()
+        })
+    }
+
+    /// The record of the ship around this level, when it is a room ([`Level::inside_of`]).
+    pub fn ship_around(&self) -> Option<InternId> {
+        self.ship_with_room(&self.name)
+    }
+
+    /// The record of the ship whose room has the name `name`.
+    pub(crate) fn ship_with_room(&self, name: &str) -> Option<InternId> {
+        if !is_inside(name) {
+            return None;
+        }
+        let mut ships = self.vehicles.vehicles().map(|vehicle| vehicle.id);
+        ships.find(|ship| inside_name(*ship) == name)
+    }
+
+    /// What the scripts and the rules read of the module: that of the level, or the
+    /// tables that open space and the room of a ship have instead.
+    pub fn script_module(&self) -> Option<&Arc<ModuleData>> {
+        self.module.as_ref().or(self.space.as_ref())
+    }
+
+    /// The same where people walk, which is in an area and in the room of a ship. Nobody walks in
+    /// open space.
+    pub(crate) fn walked_module(&self) -> Option<&Arc<ModuleData>> {
+        let is_walked = self.module.is_some() || self.nav.is_some();
+        self.script_module().filter(|_| is_walked)
+    }
+
+    /// Which factions attack each other here, if the level knows.
+    pub fn repute(&self) -> Option<&Repute> {
+        let own = self.module.as_ref().map(|module| &module.repute);
+        own.or(self.factions.as_deref())
+    }
+
+    /// The same after what the scripts `changed`. The rules of combat ask this and not the
+    /// module, because open space and the room of a ship have no module.
+    pub fn standing<'a>(&'a self, changed: &'a Adjustments) -> Option<Standing<'a>> {
+        self.repute().map(|repute| repute.with(changed))
+    }
+
+    /// This level with the table that says which factions attack each other. Open space
+    /// needs it, because it has no module.
+    pub fn with_factions(self, repute: Repute) -> Level {
+        let space = (self.space.as_deref()).map(|space| {
+            Arc::new(ModuleData {
+                repute: repute.clone(),
+                ..space.clone()
+            })
+        });
+        Level {
+            factions: Some(Arc::new(repute)),
+            space,
+            digests: Arc::new(OnceLock::new()),
+            ..self
+        }
+    }
+
     /// The level's name and digest.
     pub fn id(&self) -> LevelId {
         LevelId {
@@ -663,7 +1062,7 @@ impl Level {
             ObjectKind::Creature => (self.companions.get(template).cloned())
                 .or_else(|| self.scripts()?.creature(template).cloned()),
             ObjectKind::Placeable if remains::bag_row(template).is_some() => {
-                remains::bag_facts(self.module()?, template).map(Arc::new)
+                remains::bag_facts(self.script_module()?, template).map(Arc::new)
             }
             ObjectKind::Placeable => (self.scripts()?.placeable(template).cloned()).or_else(|| {
                 let terminal = self.arena.as_ref()?.terminal.as_ref()?;
@@ -671,7 +1070,9 @@ impl Level {
             }),
             ObjectKind::Waypoint => self.scripts()?.waypoint(template).cloned(),
             ObjectKind::Store => self.scripts()?.store(template).cloned(),
-            ObjectKind::Trigger => crate::traps::laid_facts(self.module()?, template).map(Arc::new),
+            ObjectKind::Trigger => {
+                crate::traps::laid_facts(self.script_module()?, template).map(Arc::new)
+            }
             _ => None,
         }
     }
@@ -683,7 +1084,7 @@ impl Level {
         TemplateSources {
             placed: Arc::downgrade(&self.placed),
             scripts: self.scripts.as_ref().map(Arc::downgrade),
-            module: self.module.as_ref().map(Arc::downgrade),
+            module: self.script_module().map(Arc::downgrade),
             companions: Arc::downgrade(&self.companions),
         }
     }
@@ -797,13 +1198,29 @@ impl Level {
         if self.skip_creatures {
             hasher.update(b"no creatures");
         }
+        if self.kind != CellKind::Module {
+            hasher.update(b"kind");
+            hasher.update(&[self.kind as u8]);
+        }
+        if let Some(repute) = self.factions.as_ref().filter(|_| self.module.is_none()) {
+            hasher.update(b"factions");
+            for row in &repute.rows {
+                hasher.update(&(row.len() as u32).to_le_bytes());
+                hasher.update(row);
+            }
+        }
+        if !self.crafts.is_empty() {
+            hasher.update(b"crafts");
+            for craft in &*self.crafts {
+                craft.digest(&mut hasher);
+            }
+        }
         *hasher.finalize().as_bytes()
     }
 
     /// The game whose rules its feats follow (`combat::passive`).
     pub fn game(&self) -> crate::combat::passive::Game {
-        self.module
-            .as_ref()
+        self.script_module()
             .map_or_else(Default::default, |module| {
                 crate::combat::passive::Game::named(&module.game)
             })
@@ -901,6 +1318,20 @@ impl Level {
         match (self.collision.level(), states) {
             (Some(level), Some(states)) => run(&level.with_states(states)),
             _ => run(self.collision.as_ref()),
+        }
+    }
+
+    /// Traces like `with` through what stops a craft and its shots. A fight between ships is in
+    /// open space ([`Level::ship_fight`]). The area of the turret fight in whose place it is has a
+    /// dome of stars around it and a wide floor that nobody sees. Neither of them stops a ship.
+    pub(crate) fn with_for_crafts<R>(
+        &self,
+        states: Option<&[u8]>,
+        run: impl FnOnce(&dyn CollisionWorld) -> R,
+    ) -> R {
+        match self.ship_fight() {
+            Some(_) => run(&collision::BoxWorld::new()),
+            None => self.with(states, run),
         }
     }
 

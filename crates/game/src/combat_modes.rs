@@ -41,6 +41,7 @@ use sim::hooks::{ModeCaps, SimModeSpec};
 use crate::loot::Outgoing;
 use crate::sim_host::{OwnSeat, PresentedSnapshot};
 use crate::ui_view::Ui;
+use crate::vehicle_use::{self, VehicleUse};
 
 /// Each switchable `[sim]` mode of the session's profile: its mod id, by
 /// its sim mod index.
@@ -152,6 +153,8 @@ pub struct ActiveModeCapabilities {
     caps: ModeCaps,
     /// The id and the capabilities of each switchable mode that is on.
     providers: Vec<(String, ModeCaps)>,
+    /// The capabilities that a vehicle has taken from the modes ([`Self::seated`]).
+    taken: ModeCaps,
 }
 
 impl ActiveModeCapabilities {
@@ -173,9 +176,30 @@ impl ActiveModeCapabilities {
         active
     }
 
+    /// The same capabilities for a player whose character sits in a vehicle. The keys, the
+    /// mouse and the camera belong to the vehicle there, so the game's own controls and its
+    /// own screen take the place of those of the mode.
+    fn seated(mut self) -> Self {
+        let own = ModeCaps::KOTOR_HUD
+            | ModeCaps::KOTOR_CONTROLS
+            | ModeCaps::KOTOR_RIG
+            | ModeCaps::FREE_CURSOR;
+        self.taken = self.caps.common(own);
+        self.caps = self.caps.without(own);
+        for (_, caps) in &mut self.providers {
+            *caps = caps.without(own);
+        }
+        self
+    }
+
     /// Whether an active mod replaces or provides `caps`.
     pub fn has(&self, caps: ModeCaps) -> bool {
         self.caps.contains(caps)
+    }
+
+    /// Whether a mode would provide `caps` if the player did not sit in a vehicle.
+    fn has_on_foot(&self, caps: ModeCaps) -> bool {
+        self.caps.union(self.taken).contains(caps)
     }
 
     /// The id of the active mode (switchable or built-in) that provides `caps`.
@@ -231,7 +255,16 @@ pub struct HostCameraRig {
     /// during tactical pause, when the snapshot's `at.view` is frozen.
     paused_first_person_view: Option<[f32; 3]>,
     last_feet: Option<[f32; 3]>,
+    /// The character came through a doorway in this frame.
+    goes_on: bool,
+    /// After such a step the style of the area before goes over into that of the new area. This is
+    /// the style before and the time since the step, in seconds.
+    blend: Option<(session::view_rig::CameraStyle, f32)>,
 }
+
+/// How long the camera style of an area takes to go over into that of the area behind a doorway,
+/// in seconds.
+const STYLE_BLEND_S: f32 = 1.0;
 
 /// Maximum steady keyboard (`A`/`D`) orbit speed in Classic KOTOR mode
 /// (degrees/sec), matching KOTOR's damped `90 deg/s` camera stick rather than
@@ -299,6 +332,22 @@ impl HostCameraRig {
             .flatten()
     }
 
+    /// The character went through a doorway into another cell, and `way` leads from the places of
+    /// the cell before to those of the new one. The camera keeps its place in the world, its angle
+    /// and its distance.
+    pub fn go_on(&mut self, way: sim::RigidXform) {
+        let yaw = crate::cast::yaw_of(way);
+        if let Some(rig) = &mut self.rig {
+            rig.sync_yaw(rig.yaw_deg + yaw);
+            rig.focus_m = rig.focus_m.map(|at| way.apply_metres(at));
+        }
+        self.last_feet = self.last_feet.map(|at| way.apply_metres(at));
+        if let Some(view) = &mut self.paused_first_person_view {
+            view[1] += yaw;
+        }
+        self.goes_on = true;
+    }
+
     /// Resets the camera rig on a mode or scene change so the next frame
     /// rebuilds the rig cleanly for `active` (`ModeCaps::KOTOR_RIG`).
     pub fn reset(&mut self, active: bool) {
@@ -309,18 +358,23 @@ impl HostCameraRig {
         self.first_person = false;
         self.paused_first_person_view = None;
         self.last_feet = None;
+        self.goes_on = false;
+        self.blend = None;
         self.active = active;
     }
 
     /// Updates the area's `camerastyle.2da` exploration/combat styles and
     /// combat state. Snaps immediately when entering a new area, and smoothly
     /// transitions between exploration and combat styles within the same area.
+    /// After a step through a doorway the style of the new area comes smoothly too, and the camera
+    /// keeps the distance that the player chose.
     pub fn sync_area(
         &mut self,
         area_name: Option<&str>,
         styles: session::view_rig::AreaCameraStyles,
         in_combat: bool,
     ) {
+        let goes_on = std::mem::take(&mut self.goes_on);
         let area_changed = area_name != self.area_name.as_deref() || styles != self.styles;
         let combat_changed = in_combat != self.in_combat;
         self.styles = styles;
@@ -328,14 +382,27 @@ impl HostCameraRig {
         if area_changed {
             self.area_name = area_name.map(str::to_owned);
         }
-        if area_changed || combat_changed {
-            let wanted = if in_combat {
-                styles.combat
-            } else {
-                styles.exploration
-            };
-            if let Some(rig) = &mut self.rig {
-                rig.set_style(wanted, area_changed);
+        let wanted = if in_combat {
+            styles.combat
+        } else {
+            styles.exploration
+        };
+        let Some(rig) = &mut self.rig else {
+            self.blend = None;
+            return;
+        };
+        if combat_changed || (area_changed && !goes_on) {
+            self.blend = None;
+            rig.set_style(wanted, area_changed && !goes_on);
+        } else if area_changed {
+            self.blend = Some((rig.style, 0.0));
+        }
+        if let Some((from, since_s)) = &mut self.blend {
+            *since_s += self.real_dt;
+            let part = (*since_s / STYLE_BLEND_S).min(1.0);
+            rig.blend_style(from.toward(wanted, crate::aim_pose::eased(part)));
+            if part >= 1.0 {
+                self.blend = None;
             }
         }
     }
@@ -607,7 +674,7 @@ pub struct ModesPublished;
 /// tuple from `SceneSwap` and `PresentedSnapshot`. `scene_changed`,
 /// `session_changed`, and `mode_changed` stay set for the single frame on which
 /// their respective value changes.
-#[derive(Resource, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Resource, Debug, Clone, Copy, Default, PartialEq)]
 pub struct ModeGeneration {
     pub scene_generation: u32,
     pub session_generation: u32,
@@ -615,6 +682,9 @@ pub struct ModeGeneration {
     pub scene_changed: bool,
     pub session_changed: bool,
     pub mode_changed: bool,
+    /// The step through a doorway that led to the scene in this frame. The scene did not change
+    /// then (`scene_changed`).
+    pub step: Option<crate::doorways::Step>,
     initialized: bool,
 }
 
@@ -666,6 +736,7 @@ pub struct CombatModesPlugin;
 
 impl Plugin for CombatModesPlugin {
     fn build(&self, app: &mut App) {
+        add_classic_controls(app);
         app.init_resource::<CombatModeIds>()
             .init_resource::<ActiveCombatModes>()
             .init_resource::<ActiveModeCapabilities>()
@@ -689,9 +760,6 @@ impl Plugin for CombatModesPlugin {
             .add_systems(
                 PreUpdate,
                 (
-                    classic_controls
-                        .in_set(crate::pad::Sampled)
-                        .after(crate::photo_mode::take_keys),
                     dispatch_mod_actions.in_set(crate::hud_api::ModActionsDispatched),
                     remote_droid_stim
                         .in_set(crate::hud_api::BarUsed)
@@ -737,6 +805,7 @@ fn dispatch_mod_actions(
     ),
     presented: Option<Res<PresentedSnapshot>>,
     mut outgoing: Option<ResMut<Outgoing>>,
+    mut mod_screens: Option<ResMut<crate::mod_screens::ModScreens>>,
 ) {
     if actions.is_none() {
         return;
@@ -761,6 +830,11 @@ fn dispatch_mod_actions(
             && let session::mod_hooks::ResolvedModInputKind::Action { tag, pause_policy } =
                 entry.kind
         {
+            // The input opens a screen of the mod (`open_input`), and the host hears of that.
+            let screens = mod_screens.as_deref_mut();
+            if screens.is_some_and(|all| all.open_with(&entry.mod_id, &entry.input_id)) {
+                continue;
+            }
             outgoing.0.extend(session::mod_hooks::mod_input_actions(
                 (entry.mod_index, tag, pause_policy),
                 Vec::new(),
@@ -848,7 +922,10 @@ pub fn track_mode_generation(
         mode_gen.initialized = true;
         return;
     }
-    mode_gen.scene_changed = scene_gen != mode_gen.scene_generation;
+    // The same people stand around the character after a step through a doorway, so nothing of the
+    // mode starts over.
+    mode_gen.step = (swap.as_deref()).and_then(|swap| swap.step_since(mode_gen.scene_generation));
+    mode_gen.scene_changed = scene_gen != mode_gen.scene_generation && mode_gen.step.is_none();
     mode_gen.session_changed = session_gen != mode_gen.session_generation;
     mode_gen.mode_changed = mode_epoch != mode_gen.mode_epoch;
     mode_gen.scene_generation = scene_gen;
@@ -857,7 +934,8 @@ pub fn track_mode_generation(
 }
 
 /// Resets mode-scoped client resources whenever [`ModeGeneration`] reports a
-/// scene change or mode switch. Runs right after `publish_modes` and before
+/// scene change or mode switch, and when the player sits down in a vehicle or
+/// leaves it while a mode has its own camera. Runs right after `publish_modes` and before
 /// HUD, UI, input, view-mod and camera systems.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn reset_mode_client_state(
@@ -879,7 +957,12 @@ pub fn reset_mode_client_state(
         Option<ResMut<crate::view_mods::ViewModRuntime>>,
     ),
 ) {
-    if !mode_gen.scene_changed && !mode_gen.session_changed && !mode_gen.mode_changed {
+    if let Some(step) = mode_gen.step {
+        rig.go_on(step.way);
+    }
+    let camera_changed = rig.active != caps.has(ModeCaps::KOTOR_RIG);
+    let changed = mode_gen.scene_changed || mode_gen.session_changed || mode_gen.mode_changed;
+    if !changed && !camera_changed {
         return;
     }
     if let Some(sel) = classic_selection.as_deref_mut() {
@@ -922,6 +1005,7 @@ fn publish_modes(
     presented: Option<Res<PresentedSnapshot>>,
     inputs: Option<Res<crate::settings::ActiveModInputs>>,
     ids: Res<CombatModeIds>,
+    vehicle: Option<Res<VehicleUse>>,
     (mut active, mut caps): (ResMut<ActiveCombatModes>, ResMut<ActiveModeCapabilities>),
     ui: Option<ResMut<Ui>>,
     mut base_fixed: Local<Option<bool>>,
@@ -940,7 +1024,12 @@ fn publish_modes(
                 })
                 .map(|(_, id)| id.clone())
                 .collect();
-            (now, ActiveModeCapabilities::of(specs, on, &ids))
+            let caps = ActiveModeCapabilities::of(specs, on, &ids);
+            let caps = match vehicle_use::sits(vehicle.as_deref()) {
+                true => caps.seated(),
+                false => caps,
+            };
+            (now, caps)
         }
         _ => (Vec::new(), ActiveModeCapabilities::default()),
     };
@@ -1095,7 +1184,7 @@ pub fn switch_writes_probes() -> sim::probe::Checks {
 
 /// The feedback line shown when a mode switch is delayed by a blocking state.
 fn pending_switch_feedback(snapshot: &sim::Snapshot) -> &'static str {
-    if !snapshot.talk.conversations.is_empty() {
+    if snapshot.talk.here().next().is_some() {
         "The combat mode will change when the conversation ends."
     } else if snapshot.minigame.is_some() {
         "The combat mode will change when the minigame ends."
@@ -1295,6 +1384,100 @@ fn send_hud_actions(
     }
 }
 
+/// KOTOR's controls come after the keys of the vehicle, which finds out there whether the player
+/// sits. So the press of E that got the player into the seat stays held for the vehicle, and does
+/// not get the player out again.
+fn add_classic_controls(app: &mut App) {
+    app.add_systems(
+        PreUpdate,
+        (
+            resume_in_vehicle
+                .in_set(crate::crafts_around::CraftViews)
+                .before(vehicle_use::take_keys),
+            classic_controls.after(vehicle_use::take_keys),
+        )
+            .in_set(crate::pad::Sampled)
+            .after(crate::photo_mode::take_keys),
+    );
+}
+
+/// In the seat of a vehicle, Space and RB end a pause while a mode has KOTOR's controls. Such a
+/// mode pauses the game by itself, for example when an enemy comes into sight. The two start no
+/// pause there, because Space lets the vehicle jump or rise, and RB orders a ship to fly on.
+///
+/// This runs before the vehicle reads its keys. So the press that ends the pause does nothing
+/// else until the key is released.
+#[allow(clippy::type_complexity)]
+fn resume_in_vehicle(
+    caps: Res<ActiveModeCapabilities>,
+    (taken, photo): (
+        crate::leader_view::Busy,
+        Option<Res<crate::photo_mode::PhotoMode>>,
+    ),
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    (presses, pads, pad_map): (
+        Option<Res<crate::pad::PadPresses>>,
+        Query<&Gamepad>,
+        Option<Res<crate::pad::PadMap>>,
+    ),
+    (presented, outgoing): (Option<Res<PresentedSnapshot>>, Option<ResMut<Outgoing>>),
+    actions: Option<ResMut<crate::pad::Actions>>,
+    (mut space_resumed, mut rb_resumed): (Local<bool>, Local<bool>),
+) {
+    use crate::settings::Action;
+    let sits = !caps.has(ModeCaps::KOTOR_CONTROLS) && caps.has_on_foot(ModeCaps::KOTOR_CONTROLS);
+    let space_held = keys.as_ref().is_some_and(|k| k.pressed(KeyCode::Space));
+    *space_resumed &= sits && space_held;
+    *rb_resumed &= sits && pads.iter().any(|pad| pad.pressed(crate::pad::RB));
+    let (Some(presented), Some(mut outgoing), Some(mut actions)) = (presented, outgoing, actions)
+    else {
+        return;
+    };
+    let snapshot = presented.0.current();
+    if !sits || snapshot.minigame.is_some() {
+        return;
+    }
+    let is_blocked = crate::leader_view::busy(taken) || photo.is_some_and(|p| p.is_on());
+    if snapshot.paused_by.is_some() && !is_blocked {
+        let space = keys.is_some_and(|k| k.just_pressed(KeyCode::Space));
+        let rb = presses.is_some_and(|p| p.any(&[crate::pad::RB]));
+        if space || rb {
+            outgoing.0.push(crate::party_calls::break_call(snapshot));
+            actions.clear_pressed(Action::Break);
+        }
+        *space_resumed |= space;
+        *rb_resumed |= rb;
+    }
+    let mut let_go = |action| {
+        actions.set_held(action, false);
+        actions.clear_pressed(action);
+    };
+    if *space_resumed {
+        let_go(Action::Jump);
+    }
+    if *rb_resumed {
+        let pad_map = (pad_map.as_deref()).unwrap_or_else(|| crate::pad::PadMap::defaults());
+        (pad_map.bindings.iter())
+            .filter(|(_, chord)| chord.modifier.is_none() && chord.button == crate::pad::RB)
+            .for_each(|(action, _)| let_go(*action));
+    }
+}
+
+/// Whether the use key steps to the next target and does nothing with the selected one. This is so
+/// for a player at the keyboard with the Classic KOTOR controls preset, where E steps through the
+/// targets and a click uses one. A controller has a button for each of the two.
+pub(crate) fn use_key_steps(
+    vm: &ui::vm::ViewModel,
+    keymap: Option<&crate::settings::KeyMap>,
+    device: crate::pad::Device,
+) -> bool {
+    use session::view_rig::ControlsPreset;
+    let keymap = keymap.unwrap_or_else(|| crate::settings::KeyMap::defaults());
+    device == crate::pad::Device::Keys
+        && ControlsPreset::parse(controls_preset(vm)) == ControlsPreset::Classic
+        && keymap.key(crate::settings::Action::Use) == Some(KeyCode::KeyE)
+}
+
 /// Applies the Classic KOTOR controls preset while a combat mode is on and no
 /// screen or dialogue is open (`session::view_rig::resolve_controls`):
 /// - `W`/`S`: move forward / backward
@@ -1305,6 +1488,9 @@ fn send_hud_actions(
 ///
 /// The Modern `WASD + RMB` preset leaves `W`/`A`/`S`/`D` untouched, and
 /// switching back to Jedi Academy / Advanced restores stock JA controls cleanly.
+///
+/// In a vehicle none of these controls is left. Space and RB still end a pause there
+/// ([`resume_in_vehicle`]).
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn classic_controls(
     caps: Res<ActiveModeCapabilities>,
@@ -1335,6 +1521,7 @@ fn classic_controls(
         Option<Res<crate::photo_mode::PhotoMode>>,
     ),
     (presented, mut outgoing): (Option<Res<PresentedSnapshot>>, Option<ResMut<Outgoing>>),
+    vehicle: Option<Res<VehicleUse>>,
     mut actions: Option<ResMut<crate::pad::Actions>>,
     mut rig: ResMut<HostCameraRig>,
     mut classic_target: ResMut<ClassicTarget>,
@@ -1425,6 +1612,13 @@ fn classic_controls(
             session::view_rig::ControlsPreset::parse(controls_preset(&ui.vm))
         });
     let hud_captured = hud_events.is_some_and(|h| h.captured);
+    let keymap = keymap
+        .as_deref()
+        .unwrap_or_else(|| crate::settings::KeyMap::defaults());
+    // E boards the vehicle that the screen offers. It picks no target then. The key still belongs
+    // to the vehicle while the player sits in it, because this mode ends one frame later.
+    let boards = keymap.key(crate::settings::Action::Use) == Some(KeyCode::KeyE)
+        && (vehicle_use::sits(vehicle.as_deref()) || vehicle.is_some_and(|vehicle| vehicle.offers));
 
     let out = session::view_rig::resolve_controls(session::view_rig::ClassicControlsInput {
         mode_active: true,
@@ -1439,7 +1633,7 @@ fn classic_controls(
         key_z_held: key_held(KeyCode::KeyZ),
         key_c_held: key_held(KeyCode::KeyC),
         key_q_pressed: key_pressed(KeyCode::KeyQ),
-        key_e_pressed: key_pressed(KeyCode::KeyE),
+        key_e_pressed: key_pressed(KeyCode::KeyE) && !boards,
         lmb_held: mouse_held(MouseButton::Left),
         rmb_held: mouse_held(MouseButton::Right),
     });
@@ -1460,15 +1654,15 @@ fn classic_controls(
     // Suppress stock JA actions bound to Z / C / Q / E only when those
     // keyboard keys are actually down or pressed, so gamepad bindings for
     // Use (`X`) and Solo (`LB+LT`) still pass through cleanly.
-    let keymap = keymap
-        .as_deref()
-        .unwrap_or_else(|| crate::settings::KeyMap::defaults());
     for (action, key) in [
         (crate::settings::Action::Break, KeyCode::KeyZ),
         (crate::settings::Action::Crouch, KeyCode::KeyC),
         (crate::settings::Action::Solo, KeyCode::KeyQ),
         (crate::settings::Action::Use, KeyCode::KeyE),
     ] {
+        if boards && action == crate::settings::Action::Use {
+            continue;
+        }
         if keymap.key(action) == Some(key) && (key_held(key) || key_pressed(key)) {
             actions.set_held(action, false);
             actions.clear_pressed(action);
@@ -1502,11 +1696,13 @@ fn notify_modes(
 #[allow(clippy::type_complexity)]
 fn cycle_classic_target(
     (modes, caps): (Res<ActiveCombatModes>, Res<ActiveModeCapabilities>),
-    (presented, own, swap): (
+    (presented, own, swap, own_view): (
         Option<Res<PresentedSnapshot>>,
         Option<Res<OwnSeat>>,
         Option<Res<crate::sim_host::SceneSwap>>,
+        Option<Res<crate::sim_host::OwnView>>,
     ),
+    sights: crate::doorway_walls::Sights,
     mut classic_target: ResMut<ClassicTarget>,
     mut targeted: Option<ResMut<crate::target_view::Targeted>>,
     host_rig: Option<Res<HostCameraRig>>,
@@ -1543,9 +1739,9 @@ fn cycle_classic_target(
         return;
     }
     let level = swap.as_deref().map(|s| &s.level);
-    let tsl = level.is_some_and(|lvl| lvl.module().is_some_and(|m| m.game == "tsl"));
+    let tsl = level.is_some_and(|lvl| lvl.script_module().is_some_and(|m| m.game == "tsl"));
     let instances = level.map(|lvl| sim::Instances::in_snapshot(lvl, snapshot));
-    let standing = level.and_then(|lvl| lvl.module().map(|m| snapshot.standings(m)));
+    let standing = level.and_then(|lvl| snapshot.standings_in(lvl));
     let full_ff = level.is_some_and(|lvl| lvl.friendly_fire() == sim::combat::FriendlyFire::Full);
     let own_side = sim::module::Side {
         id: me.id.0,
@@ -1623,7 +1819,8 @@ fn cycle_classic_target(
 
     let mut near: Vec<session::view_rig::Selectable> = Vec::new();
     if let Some(lvl) = level {
-        let candidates = sim::target::candidates(lvl, snapshot, Some(me.id));
+        let candidates = crate::ship_inside::targets((lvl, snapshot), me.id, own_view.as_deref());
+        let seeing = sights.of(snapshot, (lvl, door_states.as_deref()), eye_m);
         for candidate in &candidates {
             let Some(e) = sim::target::entity(snapshot, candidate.index) else {
                 continue;
@@ -1665,15 +1862,9 @@ fn cycle_classic_target(
             if !session::view_rig::in_selection_range(tsl, marked_hostile, away_m) {
                 continue;
             }
-            let in_sight = [0.5, 1.0].into_iter().any(|share| {
-                sim::target::in_sight_near(
-                    lvl,
-                    door_states.as_deref(),
-                    eye_m,
-                    candidate.up(share),
-                    candidate.index,
-                )
-            });
+            let in_sight = [0.5, 1.0]
+                .into_iter()
+                .any(|share| seeing.sees(eye_m, candidate.up(share), candidate.index));
             if !in_sight {
                 continue;
             }
@@ -1711,8 +1902,13 @@ fn cycle_classic_target(
                 continue;
             }
             let chest_m = [target_feet[0], target_feet[1], target_feet[2] + 1.1];
-            let trace = lvl.line_unremembered(sight_states, eye_m, chest_m);
-            if trace.fraction < 1.0 || trace.start_solid {
+            let elsewhere =
+                sim::target::number(e).and_then(|index| seeing.elsewhere(eye_m, chest_m, index));
+            let is_seen = elsewhere.unwrap_or_else(|| {
+                let trace = lvl.line_unremembered(sight_states, eye_m, chest_m);
+                trace.fraction >= 1.0 && !trace.start_solid
+            });
+            if !is_seen {
                 continue;
             }
             near.push(session::view_rig::Selectable {
@@ -1796,7 +1992,7 @@ fn read_rig_input(
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::pad::PadPresses>>,
     ),
-    (mod_cursor, hud_events, ui, replies, photo, overlay, presented, scene): (
+    (mod_cursor, hud_events, ui, replies, photo, overlay, presented, scene, scripted): (
         Option<Res<crate::view_mods::ModCursor>>,
         Res<crate::view_mods::HudEvents>,
         Option<Res<Ui>>,
@@ -1805,6 +2001,7 @@ fn read_rig_input(
         Option<Res<crate::reshade::Overlay>>,
         Option<Res<PresentedSnapshot>>,
         crate::scene::PrimaryScene,
+        Option<Res<crate::scripted_input::ScriptedPlayInput>>,
     ),
 ) {
     rig.active = caps.has(ModeCaps::KOTOR_RIG);
@@ -1862,7 +2059,7 @@ fn read_rig_input(
         && !context.photo
         && !context.minigame;
     let modifier_held = pad_presses.as_deref().is_some_and(|p| p.modifier_held);
-    let orbit_deg = if pad_camera_ok && let Some(actions) = actions.as_deref() {
+    let mut orbit_deg = if pad_camera_ok && let Some(actions) = actions.as_deref() {
         if modifier_held {
             wheel +=
                 actions.aim.y * PAD_CLASSIC_ZOOM_NOTCHES_PER_SEC * rig.real_dt.clamp(0.0, 0.25);
@@ -1873,6 +2070,11 @@ fn read_rig_input(
     } else {
         [0.0; 2]
     };
+    // The command `ui look` of a run turns this camera too.
+    if let Some(scripted) = scripted.filter(|_| pad_camera_ok) {
+        orbit_deg[0] += scripted.look_this_frame.x;
+        orbit_deg[1] += scripted.look_this_frame.y;
+    }
     let key_forward_only = preset == session::view_rig::ControlsPreset::Classic
         && actions.as_deref().is_some_and(|a| {
             a.held(crate::settings::Action::Forward)
@@ -1918,6 +2120,72 @@ fn read_rig_input(
         auto_follow,
         ..Default::default()
     };
+}
+
+/// The camera of the Classic controls while the character walks through a doorway into a cell that
+/// lies turned by `way`. The player zoomed out before, and the area behind the doorway has a camera
+/// style of its own. In the frame of the step the camera moves as in the frames around it.
+#[cfg(feature = "probes")]
+pub(crate) fn camera_after_a_step(way: sim::RigidXform) -> Result<String, String> {
+    const FRAMES: usize = 90;
+    let mut rig = HostCameraRig::default();
+    rig.reset(true);
+    rig.real_dt = 1.0 / 60.0;
+    let inside = session::view_rig::AreaCameraStyles::default();
+    let mut there = inside;
+    there.exploration.distance_m += 1.0;
+    let back = way.inverse();
+    let turn = crate::cast::yaw_of(way);
+    let mut last: Option<([f32; 3], f32)> = None;
+    // How far the camera moves in a frame, in metres, and how far it turns, in degrees. The first
+    // pair is from the frame of the step, and the second one from the other frames after a second.
+    let mut moves = [[0.0f32; 2]; 2];
+    for frame in 0..FRAMES {
+        let is_there = frame >= FRAMES - 20;
+        let is_step = frame == FRAMES - 20;
+        if is_step {
+            rig.go_on(way);
+        }
+        rig.input.wheel = if frame == 5 { -2.0 } else { 0.0 };
+        let (area, styles) = if is_there {
+            ("there", there)
+        } else {
+            ("here", inside)
+        };
+        rig.sync_area(Some(area), styles, false);
+        let feet = [0.0, frame as f32 * 0.08, 0.0];
+        let feet = if is_there {
+            way.apply_metres(feet)
+        } else {
+            feet
+        };
+        let yaw = if is_there { 90.0 + turn } else { 90.0 };
+        let shot = rig
+            .shot(feet, 1.7, yaw, 60.0, |_, to| to)
+            .ok_or("there is no camera")?;
+        let (at, [_, yaw, _], _) = shot;
+        let (at, yaw) = if is_there {
+            (back.apply_metres(at), yaw - turn)
+        } else {
+            (at, yaw)
+        };
+        if let Some((was, had)) = last.filter(|_| frame >= 60) {
+            let apart: [f32; 3] = std::array::from_fn(|i| at[i] - was[i]);
+            let most = &mut moves[usize::from(!is_step)];
+            most[0] = most[0].max(sim::math::dot(apart, apart).sqrt());
+            most[1] = most[1].max(sim::combat::mind::turn(yaw, had).abs());
+        }
+        last = Some((at, yaw));
+    }
+    let [[far, turned], [far_else, turned_else]] = moves;
+    sim::probe::check(
+        far <= far_else + 0.005 && turned <= turned_else + 0.05,
+        format!(
+            "the other cell is turned by {turn:.0} degrees. In the frame of the step the camera moves by {:.1} mm and turns by {turned:.2} degrees, and in another frame by at most {:.1} mm and {turned_else:.2} degrees",
+            far * 1_000.0,
+            far_else * 1_000.0
+        ),
+    )
 }
 
 /// Phase C headless Bevy `App` probes covering `ModeGeneration`,
@@ -2000,6 +2268,7 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
                 level: sim::Level::arena(),
                 scene: false,
                 resolver: None,
+                step: None,
             })
             .insert_resource(PresentedSnapshot(
                 sim::Presented::shared(Arc::new(snap)),
@@ -2490,3 +2759,10 @@ pub fn client_mode_reset_probes() -> sim::probe::Checks {
 
     checks
 }
+
+#[cfg(feature = "probes")]
+#[path = "classic_seat_probes.rs"]
+mod seat_probes;
+
+#[cfg(feature = "probes")]
+pub use seat_probes::probes as seat_probes;

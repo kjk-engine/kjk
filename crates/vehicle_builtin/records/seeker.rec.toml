@@ -1,0 +1,14 @@
+schema = 1
+record = "kjk.vehicles:guidance/seeker"
+
+# A ship that turns hard at the right moment can still get away.
+[fields]
+pursuit = "proportional"
+gain = 4.0
+turn_deg_s = 60.0
+seeker_deg = 60.0
+straight_ms = 250
+lock_ms = 1500
+lock_deg = 12.0
+lock_m = 3000.0
+decoyed_thousandths = 700

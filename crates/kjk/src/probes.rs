@@ -54,3 +54,8 @@ pub fn particle_limits() -> sim::probe::Checks {
     checks.extend(crate::fx_looks::probes::probes());
     checks
 }
+
+/// A ship leaves the space stage and lands on it again (`net_host_space_probes`).
+pub fn space_stage() -> sim::probe::Checks {
+    crate::net_host_space_probes::probes()
+}

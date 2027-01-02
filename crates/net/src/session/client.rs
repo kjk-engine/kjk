@@ -41,7 +41,9 @@
 //! `ClientConfig::rejoin_us` allows, joins again (`ClientEvent::Rejoining`):
 //! handshakes naming the token, a new one each time one gives up (or,
 //! after a pause, when the host still hears the seat's old connection:
-//! `Refusal::InUse`), until one is accepted or `rejoin_us` has passed.
+//! `Refusal::InUse`), until one is accepted or `rejoin_us` has passed. A
+//! host that sends the player to another server (`Refusal::Moved`) starts
+//! the same with that server (`ClientEvent::Moved`).
 //! The host gives the token's seat back, the token with it (so an attempt
 //! whose accept was lost leaves the next one the same token); from the
 //! welcome it is a join like the first.
@@ -51,18 +53,21 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use sim::{
-    CellId, Command, EntityState, Level, Parts, Presented, RigidXform, Seat, SimId, SimWorld,
-    Snapshot, SnapshotHash, TickInput, TickRate,
+    CellId, Command, EntityState, Level, Opening, Parts, Presented, RigidXform, Seat, SimId,
+    SimWorld, Snapshot, SnapshotHash, TickInput, TickRate,
 };
 
 pub mod cells;
-mod pictures;
+mod openings;
+pub(super) mod pictures;
 
 use self::cells::{CellAudit, CellSet, MAX_TICK};
 pub use self::pictures::CellPicture;
+use super::PRESS_US;
 use super::cells_msg::CellPlace;
 use super::clock::{Clocks, Margins, tick_at, time_us};
 use super::msg::{
@@ -72,6 +77,7 @@ use super::msg::{
 use super::parts::{Assembly, CellPart, Fragments};
 pub use super::rebase::RebaseOn;
 use super::rebase::{self, Beside, Bolts, Done, Job, Live, OwnTick, Rebaser, Steps};
+use super::server::SUBSTITUTE_TICKS;
 use super::spots::{Framed, Spot};
 use crate::codec::{
     Begun, CLIENT_RING, Check, ClientRing, CodecError, Form, FrameHeader, Held, Rebuilt,
@@ -84,6 +90,10 @@ use crate::{NetTime, Peer};
 
 /// The most ticks prediction runs past the newest authority snapshot.
 pub const HORIZON: u64 = 50;
+/// The same for a player who steers a vehicle (`Margins::driver_loss_frames`).
+/// With a round trip of 250 ms and 8% of all packets lost, `HORIZON` leaves no
+/// room for the larger margin.
+pub const DRIVER_HORIZON: u64 = 62;
 /// The most ticks one frame steps.
 pub const MAX_CATCH_UP: u64 = sim::MAX_CATCH_UP as u64;
 /// Packets remembered for their newest command (acks come back within
@@ -112,6 +122,13 @@ const LOGGED: usize = 64;
 /// The most actions a client holds while the host has not heard that it
 /// loaded (`Client::act`). Later ones are dropped.
 const HELD_ACTIONS: usize = 256;
+
+/// How long a client at least tries to join the server that it was sent to.
+const MOVE_US: u64 = 10_000_000;
+
+/// A client that so many servers sent on without a welcome from any of them
+/// gives up.
+const MOST_MOVES: u8 = 4;
 /// The correction's deadzone (below which sub-0.5-unit jitter is ignored),
 /// half-lives for small vs large knockbacks (µs), and the snap threshold
 /// (units).
@@ -217,7 +234,7 @@ pub struct Kept {
 
 /// What happened, for the caller.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ClientEvent {
     /// The host accepted the connection.
     Accepted {
@@ -258,10 +275,18 @@ pub enum ClientEvent {
     Rejoining {
         until: NetTime,
     },
+    /// The player's character is on the server at `to` now: joining there
+    /// with the seat's token, until `until`. A welcome follows, or `Ended`.
+    Moved {
+        to: SocketAddr,
+        until: NetTime,
+    },
     /// The session ended (refused, timed out, left, or the host quit).
     Ended(Refusal),
     /// What became of this player's action, or what a script said to it.
     Notice(String),
+    /// The same from a server without words for it, for the player's game to put into words.
+    Told(sim::notice::Notice),
     /// A screen a script opened for this player.
     Screen(sim::notice::Screen),
     /// A sound a script played, for this player to hear.
@@ -288,6 +313,15 @@ pub enum ClientEvent {
         epoch: u16,
         notices: Vec<sim::notice::ModNotice>,
     },
+    /// What the sensors of the craft in which this player's character sits have
+    /// found. It counts until the next one, or until another epoch begins.
+    Contacts(super::contacts::SeatContacts),
+    /// Where the cell is in the galaxy. It is only told in the cell form. It
+    /// counts for this cell until the next one.
+    Place(sim::InGalaxy),
+    /// The crafts without an inside at the ports that lead into the cell. It is only told in the
+    /// cell form, and it counts for this cell until the next one for any cell.
+    Ports(Vec<sim::CraftAtPort>),
     /// Structured digest and voice breakdown captured right before ending the
     /// session for a level mismatch, written to `coop-mismatch-<module>.txt`.
     LevelMismatch {
@@ -306,7 +340,7 @@ pub enum ClientEvent {
     CellLeft {
         cell: CellId,
     },
-    /// A screen, a sound, an explosion or a mod's notice in a cell that is not
+    /// A screen, a sound, an explosion, a mod's notice or contacts in a cell that is not
     /// the one with this player's body.
     InCell {
         cell: CellId,
@@ -497,6 +531,11 @@ pub struct Frame<'a> {
     /// The other cells at remote time, in a session with several active cells.
     /// `remote` and these together have each entity once.
     pub cells: &'a [CellPicture],
+    /// The open doorways out of `cell` at remote time, by rising number of their portals. The
+    /// player looks through them into the other cells.
+    pub doorways: &'a [Opening],
+    /// The same for the doorways that are shut. The player does not look through them.
+    pub shut_doorways: &'a [Opening],
     /// Added to this seat's avatar and the camera as drawn (units).
     pub correction: [f32; 3],
     /// Ticks this frame made commands for (stepped beside it).
@@ -578,6 +617,11 @@ struct Play {
     /// The clocks started since the last join or resume.
     started: bool,
     own_id: Option<SimId>,
+    /// This seat's avatar steers a vehicle in the newest prediction.
+    drives: bool,
+    /// The tick at which the host last held its world. The host forgot every
+    /// command up to it.
+    held_at: Option<u64>,
     /// This seat's commands by tick, each with its view lag (ms).
     own: VecDeque<(u64, Command, u16)>,
     /// The predicted clock's offset when each command was made, by tick
@@ -617,6 +661,8 @@ impl Play {
             first: u64::MAX,
             started: false,
             own_id: own_id(snapshot, seat),
+            drives: false,
+            held_at: None,
             own: VecDeque::new(),
             offsets: [(u64::MAX, 0); 128],
             history: VecDeque::new(),
@@ -640,11 +686,30 @@ impl Play {
         self.own_entry(tick).map(|(command, _)| command)
     }
 
+    /// This seat's command as the host steps `tick`. A tick that the clock
+    /// jumped over has no command. The host then repeats the last one for
+    /// `SUBSTITUTE_TICKS`, and lets go of the keys after that. It never repeats
+    /// a command from before a hold. Without the repeat, a vehicle at 60 m/s
+    /// stood still here for the ticks of the jump, and was metres behind the
+    /// host's.
+    fn stepped_entry(&self, tick: u64) -> Option<(Command, u16)> {
+        let next = self.own.partition_point(|(at, ..)| *at <= tick);
+        let (made, command, lag) = self.own[next.checked_sub(1)?];
+        let is_forgotten = self.held_at.is_some_and(|held| made <= held && held < tick);
+        Some(
+            if !is_forgotten && tick - made <= u64::from(SUBSTITUTE_TICKS) {
+                (command, lag)
+            } else {
+                (command.idle(), 0)
+            },
+        )
+    }
+
     /// A tick's input as predicted: this seat's command with the view lag
     /// it was made with (the host rewinds its shots by it), and the others'
     /// last.
     fn input(&self, seat: Seat, tick: u64) -> TickInput {
-        rebase::tick_input(&self.others, seat, self.own_entry(tick))
+        rebase::tick_input(&self.others, seat, self.stepped_entry(tick))
     }
 
     /// The host holds its world at `held`: what this player sees until it
@@ -653,6 +718,7 @@ impl Play {
     /// from it at the resume.
     fn hold(&mut self, held: Snapshot) {
         let tick = held.tick;
+        self.held_at = Some(tick);
         self.own.retain(|(at, ..)| *at <= tick);
         self.history.retain(|own| own.tick <= tick);
         self.made = self.made.min(tick);
@@ -729,6 +795,10 @@ struct Session {
     last_commands_made: Option<u64>,
     last_idle_cmd: Option<Command>,
     idle_cmds: u32,
+    /// What the player pressed in frames that made no command, and when they
+    /// pressed the last key of these (`predict`). Only the bits of the buttons
+    /// count. The next command has them.
+    unmade: Option<(NetTime, Command)>,
     /// Every command up to this tick reached the host.
     acked_through: u64,
     /// Ticks the host reported missed.
@@ -795,6 +865,8 @@ pub struct Client {
     token: Option<u64>,
     /// While joining again: until when.
     rejoin: Option<NetTime>,
+    /// How many servers sent this player on since the last welcome.
+    moves: u8,
     state: State,
     events: VecDeque<ClientEvent>,
     audit: Vec<(u16, u64, SnapshotHash)>,
@@ -835,6 +907,7 @@ impl Client {
             credentials,
             nonce,
             rejoin: None,
+            moves: 0,
             events: VecDeque::new(),
             audit: Vec::new(),
             cell_audit: Vec::new(),
@@ -909,6 +982,12 @@ impl Client {
     /// Whether the session ended.
     pub fn ended(&self) -> bool {
         matches!(self.state, State::Ended(_))
+    }
+
+    /// The epoch of the world that this side has. Every install begins a new one,
+    /// and so does a save that the host loads.
+    pub fn epoch(&self) -> Option<u16> {
+        self.session().map(|session| session.epoch)
     }
 
     /// The tick the next command will be for, while playing.
@@ -1102,8 +1181,34 @@ impl Client {
         match refusal {
             Refusal::Timeout if self.rejoin.is_some() => self.rejoin_attempt(now, false),
             Refusal::InUse if self.rejoin.is_some() => self.rejoin_attempt(now, true),
+            Refusal::Moved { to } => self.go_to(now, to),
             refusal => self.end(refusal),
         }
+    }
+
+    /// The host sent this player to the server at `to`: joins there with the
+    /// seat's token. Servers that send a player round in a circle, or a
+    /// client without a token, end the session.
+    fn go_to(&mut self, now: NetTime, to: SocketAddr) {
+        self.land_rebuild(true);
+        if self.token.is_none() || self.in_process || self.moves >= MOST_MOVES {
+            return self.end(Refusal::Moved { to });
+        }
+        self.moves += 1;
+        self.server = Peer::Addr(to);
+        self.heard = false;
+        // What the old server was still to hear means nothing to the new one.
+        self.goodbye.clear();
+        let until = now.plus(self.config.rejoin_us.max(MOVE_US));
+        self.rejoin = Some(until);
+        self.events.push_back(ClientEvent::Moved { to, until });
+        self.rejoin_attempt(now, false);
+    }
+
+    /// The server that this client joins or plays on. It changes when the host
+    /// sends the player to another one (`ClientEvent::Moved`).
+    pub fn server(&self) -> Peer {
+        self.server
     }
 
     // -----------------------------------------------------------------
@@ -1193,6 +1298,7 @@ impl Client {
             last_commands_made: None,
             last_idle_cmd: None,
             idle_cmds: 0,
+            unmade: None,
             acked_through: 0,
             misses: VecDeque::new(),
             confirmed_sent: None,
@@ -1256,7 +1362,10 @@ impl Client {
                     self.events.push_back(ClientEvent::Closed(reason));
                 }
             }
-            self.end(why);
+            match why {
+                Refusal::Moved { to } => self.go_to(now, to),
+                why => self.end(why),
+            }
             return;
         }
         for message in messages {
@@ -1529,10 +1638,14 @@ impl Client {
             Message::Snapshot(_)
                 | Message::CellSnapshot(_)
                 | Message::Notice(_)
+                | Message::Told(_)
                 | Message::Screen(_)
                 | Message::Sound(_)
                 | Message::Explosion(_)
                 | Message::ModNotices { .. }
+                | Message::SeatContacts(_)
+                | Message::SeatPlace(_)
+                | Message::SeatPorts(_)
                 | Message::CellNotice(_)
                 | Message::CellPrepare(_)
                 | Message::CellDeactivate(_)
@@ -1552,6 +1665,7 @@ impl Client {
                 session.seat = welcome.seat;
                 session.host_target = welcome.host_target;
                 self.token = Some(welcome.token);
+                self.moves = 0;
                 session.rate = TickRate::new(welcome.hz).unwrap_or(TickRate::default());
                 session.epoch = welcome.epoch;
                 session.bases.ring = ClientRing::new(welcome.epoch, session.bases.ring.capacity());
@@ -1717,6 +1831,7 @@ impl Client {
             }
 
             Message::Notice(text) => self.events.push_back(ClientEvent::Notice(text)),
+            Message::Told(notice) => self.events.push_back(ClientEvent::Told(notice)),
             Message::Screen(screen) => self.events.push_back(ClientEvent::Screen(screen)),
             Message::Sound(sound) => self.events.push_back(ClientEvent::Sound(sound)),
             Message::Explosion(explosion) => {
@@ -1727,12 +1842,7 @@ impl Client {
                 epoch,
                 notices,
             } => {
-                let current_epoch = session
-                    .install
-                    .as_ref()
-                    .and_then(|install| install.announced.as_ref().map(|(e, _)| *e))
-                    .unwrap_or(session.epoch);
-                if epoch != current_epoch {
+                if epoch != session.told_epoch() {
                     session.stats.other_epoch_notices += notices.len() as u64;
                 } else if !notices.is_empty() {
                     self.events.push_back(ClientEvent::ModNotices {
@@ -1742,6 +1852,13 @@ impl Client {
                     });
                 }
             }
+            Message::SeatContacts(contacts) => {
+                if contacts.epoch == session.told_epoch() {
+                    self.events.push_back(ClientEvent::Contacts(contacts));
+                }
+            }
+            // Only the cell form has places and ports, and there they come in message 32.
+            Message::SeatPlace(_) | Message::SeatPorts(_) => {}
             Message::SaveCopy(part) => {
                 if let Some(copy) = session.copies.take(&part) {
                     self.events.push_back(ClientEvent::SaveCopy(copy));
@@ -2176,8 +2293,9 @@ impl Client {
     /// One frame at `now` with the input sampled for it: the last frame's
     /// steps land, the clocks move on, a rewind lands or starts (`rebase`),
     /// the ticks the predicted clock passed get their commands (each
-    /// `input`), queued, and go to be stepped beside the frame. `None`
-    /// until playing.
+    /// `input`), queued, and go to be stepped beside the frame. When it
+    /// passed no tick, the next frame's commands also have the buttons of
+    /// this `input`. `None` until playing.
     pub fn frame(&mut self, now: NetTime, input: Command) -> Option<Frame<'_>> {
         self.land_rebuild(true);
         self.work_cells(now);
@@ -2215,6 +2333,8 @@ impl Client {
             stepped = predict(session, now, input);
             send_beside(session, now);
             present(session, now, elapsed);
+        } else {
+            session.unmade = None;
         }
         session.shown(stepped)
     }
@@ -2675,14 +2795,26 @@ fn flush_control(link: &mut Link, queue: &mut VecDeque<Vec<u8>>) {
 }
 
 impl Session {
+    /// The epoch that the host's messages are of now. After the announcement of an install it is
+    /// already the next one.
+    fn told_epoch(&self) -> u16 {
+        let announced = |install: &Install| install.announced.as_ref().map(|(epoch, _)| *epoch);
+        (self.install.as_ref())
+            .and_then(announced)
+            .unwrap_or(self.epoch)
+    }
+
     /// What a frame shows that made commands for `stepped` ticks.
     fn shown(&self, stepped: u64) -> Option<Frame<'_>> {
         let play = self.play.as_ref()?;
+        let [doorways, shut_doorways] = self.openings();
         Some(Frame {
             predicted: &play.predicted,
             remote: &play.remote,
             cell: self.view().cell,
             cells: self.other_pictures(),
+            doorways,
+            shut_doorways,
             correction: play.correction,
             stepped,
         })
@@ -3047,6 +3179,8 @@ fn fighter_predict_eq(a: &sim::combat::Fighter, b: &sim::combat::Fighter) -> boo
         && effects_predict_eq(&a.effects, &b.effects)
         && a.acting == b.acting
         && a.fallen == b.fallen
+        && a.faint == b.faint
+        && a.lock == b.lock
         && a.covert == b.covert
         && a.sheath == b.sheath
         && a.mind.driver == b.mind.driver
@@ -3156,11 +3290,11 @@ fn start_rebase(session: &mut Session, now: NetTime) {
         generation: play.generation,
         own_id: own_id(&base.snapshot, session.seat),
         doorways,
-        own: play
-            .own
-            .iter()
-            .filter(|(at, ..)| *at > tick)
-            .copied()
+        own: (tick + 1..=play.made)
+            .filter_map(|tick| {
+                let (command, lag) = play.stepped_entry(tick)?;
+                Some((tick, command, lag))
+            })
             .collect(),
         to: play.made,
         predicted_motion_mods: Arc::clone(&play.predicted_motion_mods),
@@ -3353,7 +3487,9 @@ fn apply(session: &mut Session, done: Done, starting: bool) {
         moved,
     });
     let keep_from = tick.min(session.acked_through);
-    while play.own.front().is_some_and(|(at, ..)| *at <= keep_from) {
+    // The newest of the old commands stays, for ticks that have none
+    // (`Play::stepped_entry`).
+    while play.own.get(1).is_some_and(|(at, ..)| *at <= keep_from) {
         play.own.pop_front();
     }
     let depth = play.made - tick;
@@ -3438,11 +3574,17 @@ fn land_beside(session: &mut Session, now: NetTime) {
         }
         return;
     }
+    if let (Some(last), Some(own)) = (stepped.snapshots.last(), play.own_id) {
+        let level = stepped.live.world.level();
+        play.drives = level.steers(&last.snapshot, own);
+    }
     play.world = Some(stepped.live);
     for made in &stepped.snapshots {
         play.stepped = made.snapshot.tick;
         remember(play, made);
     }
+    // The clock keeps a larger margin for a player who steers a vehicle.
+    session.clocks.set_drives(play.drives);
     finish_rewind(session, stepped.snapshots);
 }
 
@@ -3553,7 +3695,11 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     }
     let rate = session.rate;
     // Never past the horizon: the clock holds there.
-    let limit = time_us(rate, play.authority + HORIZON);
+    let horizon = match play.drives {
+        true => DRIVER_HORIZON,
+        false => HORIZON,
+    };
+    let limit = time_us(rate, play.authority + horizon);
     if session.clocks.predicted_at(now) > limit {
         session.clocks.predicted = limit - now.0 as i64;
         session.stats.held += 1;
@@ -3565,7 +3711,31 @@ fn predict(session: &mut Session, now: NetTime, input: Command) -> u64 {
     let skip_to = target.saturating_sub(MAX_CATCH_UP);
     let offset = session.clocks.predicted;
     let remote = session.clocks.remote_at(now);
+    // A frame can be shorter than a tick, and the clock can stand still for a
+    // moment. A key that was down only in such a frame still counts. On a slow
+    // PC the clock can stand still for longer. Then the press waits, unless the
+    // host says nothing.
+    let is_held_up = session.link.is_silent(now, PRESS_US);
+    let unmade =
+        (session.unmade.take()).filter(|(since, _)| !is_held_up || now.since(*since) <= PRESS_US);
+    let (since, input) = unmade.map_or((now, input), |(since, unmade)| {
+        let is_more = input.buttons & !unmade.buttons != 0
+            || input.holds & !unmade.holds != 0
+            || input.extra & !unmade.extra != 0;
+        let since = if is_more { now } else { since };
+        let input = Command {
+            buttons: input.buttons | unmade.buttons,
+            holds: input.holds | unmade.holds,
+            extra: input.extra | unmade.extra,
+            ..input
+        };
+        (since, input)
+    });
+    let commands = session.stats.commands;
     let made = make(session, target, skip_to, input, offset, Some(remote));
+    if session.stats.commands == commands {
+        session.unmade = Some((since, input));
+    }
     // A frame that made no command (the clock held at the horizon) still
     // confirms a newer snapshot, with the commands not acked yet. The host
     // deltas against the snapshot confirmed last, and one confirmed long

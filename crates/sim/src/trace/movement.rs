@@ -351,8 +351,7 @@ impl Rig {
             Some(fight) => {
                 let is_hostile = |_: u32| true;
                 let stage_plugins = crate::default_stage_plugins();
-                let action_motion = stage_plugins
-                    .iter()
+                let action_motion = sim_world::combat_stages(&stage_plugins)
                     .find_map(|plugin| plugin.action_motion());
                 let mut arms = Arms {
                     fighter: &mut fight.fighter,

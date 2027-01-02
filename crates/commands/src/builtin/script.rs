@@ -39,7 +39,7 @@ pub static SPECS: &[Spec] = &[
     verb(
         "await",
         &[REST],
-        "Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s).",
+        "Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s). With `or ui ...` at the end a timeout runs this ui command and the script goes on.",
         "await /rtwp/round/in_combat == true 10s",
     ),
     verb(

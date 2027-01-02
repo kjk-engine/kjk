@@ -17,6 +17,7 @@ use kira::{
 };
 
 use crate::clip::Clip;
+use crate::hull::{HullWay, Passage};
 use crate::output::{DeviceStream, Devices, Host, Shared, Timing};
 use crate::room::{self, Echo};
 use crate::spatial::{self, Emitter, Falloff, Listener};
@@ -115,7 +116,7 @@ impl Channel {
 /// it a wall hides as it begins (`Way::wall`; `Mixer::set_wall` later). One
 /// that comes round a corner is heard from another place than its own
 /// (`heard_at`, units; `Mixer::set_heard_at` later), as far off as its way is
-/// long.
+/// long. One of a ship can go through the hull that the listener is in (`hull`).
 #[derive(Clone)]
 pub struct Sound {
     pub clip: Clip,
@@ -129,6 +130,7 @@ pub struct Sound {
     /// Where walls are looked for: what of the sound can be behind one, such
     /// as its character's chest (units).
     pub core: Vec3,
+    pub hull: HullWay,
 }
 
 /// How a bed (`Mixer::bed`) plays: its part of the mix, its gain, whether
@@ -150,7 +152,8 @@ pub struct Bed {
 /// A loop's holder: who it is (the same number from frame to frame, and no
 /// other holder's of that loop), where it has it, how it falls off there, at
 /// what gain and speed, how much of it a wall hides, and where it is heard
-/// from if not from there (`Sound::heard_at`).
+/// from if not from there (`Sound::heard_at`), and how it comes through the hull
+/// that the listener is in.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Holder {
     pub id: u64,
@@ -160,6 +163,7 @@ pub struct Holder {
     pub rate: f64,
     pub wall: f32,
     pub heard_at: Option<Vec3>,
+    pub hull: HullWay,
 }
 
 /// A sound playing that a wall can come before (`Mixer::hideable`).
@@ -196,6 +200,11 @@ struct Loop {
 /// The sounds that play one loop: each holder's own, by its number, and one
 /// for all those that have none of their own (`Mixer::own_loops`).
 type Loops = BTreeMap<Option<u64>, Loop>;
+
+/// Which loop it is: its name, and how it comes through the hull that the
+/// listener is in. The sounds of one loop that are added up so have one hull
+/// before them.
+type LoopKey = (String, HullWay);
 
 /// The most holders that have a sound of their own, of the loops that several
 /// hold. The others are added up in one sound for each loop. A loop with one
@@ -244,6 +253,7 @@ struct Voice {
     wall: f32,
     heard_at: Option<Vec3>,
     core: Vec3,
+    hull: HullWay,
     /// What it is told on its way; nothing for an interface sound, which
     /// comes from nowhere.
     told: Option<Arc<Told>>,
@@ -358,11 +368,10 @@ pub struct Mixer {
     started: u64,
     /// Sounds that began out of earshot, never heard.
     unheard: u64,
-    /// The loops held since the last `advance`, by name: the clip, and
-    /// each holder's.
-    held: BTreeMap<String, (Clip, Vec<Holder>)>,
-    /// The loops playing, by name.
-    loops: BTreeMap<String, Loops>,
+    /// The loops held since the last `advance`: the clip, and each holder's.
+    held: BTreeMap<LoopKey, (Clip, Vec<Holder>)>,
+    /// The loops playing.
+    loops: BTreeMap<LoopKey, Loops>,
     /// The beds held since the last `advance`, and those playing, by name.
     held_beds: BTreeMap<String, (Stream, Bed)>,
     beds: BTreeMap<String, Playing>,
@@ -377,6 +386,9 @@ pub struct Mixer {
     echo: f32,
     room: Arc<room::Told>,
     feed: Arc<Feed>,
+    /// What the hull that the listener is in leaves of the sounds of their own
+    /// ship and of those from outside of it.
+    passages: [Passage; 2],
 }
 
 impl Mixer {
@@ -449,6 +461,7 @@ impl Mixer {
             echo: 0.0,
             room,
             feed,
+            passages: [Passage::OPEN; 2],
         })
     }
 
@@ -504,6 +517,31 @@ impl Mixer {
         (self.device.as_ref()).is_some_and(|device| device.headphones())
     }
 
+    /// What is left of the sounds that come `way` from now on. The sounds that play already change
+    /// with it. Nothing changes the sounds that come directly.
+    pub fn set_passage(&mut self, way: HullWay, passage: Passage) {
+        match way {
+            HullWay::Direct => {}
+            HullWay::Own => self.passages[0] = passage,
+            HullWay::Outside => self.passages[1] = passage,
+        }
+    }
+
+    fn passage(&self, way: HullWay) -> Passage {
+        match way {
+            HullWay::Direct => Passage::OPEN,
+            HullWay::Own => self.passages[0],
+            HullWay::Outside => self.passages[1],
+        }
+    }
+
+    /// Whether the walls of the area can come before a sound that comes `way`. The hull alone says
+    /// what is left of a sound that goes through it, and no wall is between the listener and their
+    /// own ship.
+    pub fn meets_walls(&self, way: HullWay) -> bool {
+        way != HullWay::Own && self.passage(way).is_open()
+    }
+
     fn track(&mut self, bus: Bus) -> &mut TrackHandle {
         &mut self.buses.get_mut(&bus).expect("every bus has a track").0
     }
@@ -524,6 +562,7 @@ impl Mixer {
             .iter()
             .filter(|voice| {
                 !voice.interface
+                    && self.meets_walls(voice.hull)
                     && spatial::placed(&self.listener, &voice.emitter)
                     && spatial::volume(&self.listener, &voice.emitter) > 0.0
             })
@@ -637,7 +676,7 @@ impl Mixer {
     /// holder's own, so never unplaced.
     pub fn hold(&mut self, name: &str, clip: &Clip, at: Holder) {
         self.held
-            .entry(name.to_string())
+            .entry((name.to_string(), at.hull))
             .or_insert_with(|| (clip.clone(), Vec::new()))
             .1
             .push(at);
@@ -712,6 +751,25 @@ impl Mixer {
             }
             !stop
         });
+    }
+
+    /// Measures everything from another origin from now on, the listener too. `place` moves a point
+    /// (units) there, and `turn` turns a direction. Nothing is heard differently, because
+    /// everything keeps its place around the listener.
+    pub fn move_along(&mut self, place: &dyn Fn(Vec3) -> Vec3, turn: &dyn Fn(Vec3) -> Vec3) {
+        let voices = (self.voices.iter_mut())
+            .map(|voice| (&mut voice.emitter, &mut voice.core, &mut voice.heard_at));
+        let queue = (self.queue.iter_mut())
+            .map(|(_, sound)| (&mut sound.emitter, &mut sound.core, &mut sound.heard_at));
+        for (emitter, core, heard_at) in voices.chain(queue) {
+            emitter.at = place(emitter.at);
+            *core = place(*core);
+            *heard_at = heard_at.map(place);
+        }
+        let listener = &mut self.listener;
+        listener.origin = place(listener.origin);
+        listener.right = turn(listener.right);
+        listener.up = turn(listener.up);
     }
 
     /// Who hears from now on.
@@ -799,7 +857,7 @@ impl Mixer {
 
     /// The loops held since the last advance play, placed; the others stop.
     fn keep_loops(&mut self) {
-        let mut held: Vec<(String, Clip, Vec<Heard>)> = (std::mem::take(&mut self.held))
+        let mut held: Vec<(LoopKey, Clip, Vec<Heard>)> = (std::mem::take(&mut self.held))
             .into_iter()
             .map(|(name, (clip, holders))| {
                 let heard = holders.iter().map(|holder| self.heard(holder)).collect();
@@ -814,6 +872,7 @@ impl Mixer {
             }
         }
         for (name, clip, mut heard) in held {
+            let hull = self.passage(name.1);
             let playing = loops.entry(name).or_default();
             // A loop with one holder goes on, whoever that is now.
             if let [only] = &heard[..]
@@ -845,7 +904,7 @@ impl Mixer {
                 kept
             });
             for heard in heard {
-                self.keep_loop(&clip, playing, heard);
+                self.keep_loop((&clip, hull), playing, heard);
             }
         }
         loops.retain(|_, playing| !playing.is_empty());
@@ -880,8 +939,8 @@ impl Mixer {
     /// several hold, the loudest, and adds the others of each loop up.
     fn own_loops(
         &self,
-        held: &mut [(String, Clip, Vec<Heard>)],
-        playing: &BTreeMap<String, Loops>,
+        held: &mut [(LoopKey, Clip, Vec<Heard>)],
+        playing: &BTreeMap<LoopKey, Loops>,
     ) {
         let mut loudest: Vec<(f32, usize, Option<u64>)> = Vec::new();
         for (at, (name, _, heard)) in held.iter_mut().enumerate() {
@@ -927,12 +986,14 @@ impl Mixer {
         }
     }
 
-    /// Starts or places one of the sounds that play the loop `clip`.
-    fn keep_loop(&mut self, clip: &Clip, playing: &mut Loops, heard: Heard) {
+    /// Starts or places one of the sounds that play the loop `clip`, of which
+    /// a hull leaves `hull`.
+    fn keep_loop(&mut self, (clip, hull): (&Clip, Passage), playing: &mut Loops, heard: Heard) {
         let echoed = self.echoed(Bus::Effects);
         let (volume, panning) = stereo(heard.ears.0, heard.ears.1);
         let rate = PlaybackRate(heard.rate);
         if let Some(Loop { handle, told, .. }) = playing.get_mut(&heard.id) {
+            told.pass(hull);
             told.set_mean(heard.ways.into_iter(), echoed);
             told.face(heard.from);
             handle.set_volume(volume, Tween::default());
@@ -955,7 +1016,7 @@ impl Mixer {
         if !playing.is_empty() {
             data = data.fade_in_tween(fade(CHANGE));
         }
-        let told = Told::new(Way::OPEN, echoed, heard.from);
+        let told = Told::new(Way::OPEN, hull, echoed, heard.from);
         told.set_mean(heard.ways.into_iter(), echoed);
         let sent = Sent {
             data,
@@ -1011,7 +1072,7 @@ impl Mixer {
                 looping: bed.looping,
                 inline: self.output == Output::Capture,
             };
-            let told = bed.way.map(|way| Told::new(way, echoed, from));
+            let told = (bed.way).map(|way| Told::new(way, Passage::OPEN, echoed, from));
             let played = match &told {
                 Some(told) => {
                     let sent = Sent {
@@ -1125,7 +1186,8 @@ impl Mixer {
             volume: spatial::volume(&self.listener, &emitter),
             wall: sound.wall,
         };
-        let told = (!interface).then(|| Told::new(way, self.echoed(bus), from));
+        let hull = self.passage(sound.hull);
+        let told = (!interface).then(|| Told::new(way, hull, self.echoed(bus), from));
         let gain = sound.gain * if interface { 1.0 } else { way.through() };
         let (volume, panning) = stereo(left * gain, right * gain);
         let data = sound
@@ -1161,6 +1223,7 @@ impl Mixer {
             wall: sound.wall,
             heard_at: sound.heard_at,
             core: sound.core,
+            hull: sound.hull,
             told,
         });
     }
@@ -1194,7 +1257,7 @@ impl Mixer {
             }
             // Nobody says how these are heard any more (`hideable`), so what was
             // said last does not count.
-            if !spatial::placed(&listener, &voice.emitter) {
+            if !spatial::placed(&listener, &voice.emitter) || !self.meets_walls(voice.hull) {
                 (voice.wall, voice.heard_at) = (0.0, None);
             } else if spatial::volume(&listener, &voice.emitter) == 0.0 {
                 voice.heard_at = None;
@@ -1212,6 +1275,7 @@ impl Mixer {
                     wall: voice.wall,
                 };
                 gain *= way.through();
+                told.pass(self.passage(voice.hull));
                 told.set(
                     way,
                     if voice.channel.is_voice() {

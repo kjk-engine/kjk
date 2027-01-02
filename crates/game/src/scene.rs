@@ -40,9 +40,10 @@ pub use crate::active_scenes::{
     DDGI_FAR_CELLS_PER_BLOCK, DDGI_NEAR_CELLS_PER_BLOCK, DeferredPrimaryRev, DormantCell,
     FlatFrames, FrameResolver, ORIGIN_SNAP_XZ_MM, ORIGIN_SNAP_Y_MM, PendingTeardown,
     PrimaryCellChanged, PrimaryScene, PrimarySceneRev, RenderCell, RenderOrigin, TeardownPolicy,
-    cell_root_transform, cell_root_xform, has_primary_scene, primary_scene_changed,
-    set_primary_scene_commands, set_primary_scene_world, set_primary_scene_world_with_meta,
-    sync_primary_rev, to_bevy_world, to_game_world,
+    cell_root_transform, cell_root_xform, has_primary_scene, origin_distances,
+    primary_scene_changed, set_primary_scene_commands, set_primary_scene_world,
+    set_primary_scene_world_with_meta, sync_primary_rev, to_bevy_exact, to_bevy_world,
+    to_game_world,
 };
 /// The frame size of a headless run unless `--size` says otherwise.
 pub const HEADLESS_SIZE: (u32, u32) = (1280, 720);
@@ -187,6 +188,15 @@ impl Culling {
             .reduce(|(low, high), (lower, higher)| (low.min(lower), high.max(higher)))
     }
 
+    /// Whether `at` (game space) is in the box of one of `rooms`. A room that
+    /// is only seen (a sky) does not count.
+    pub fn holds(&self, rooms: &[RoomView], at: Vec3) -> bool {
+        rooms.iter().zip(&self.bounds).any(|(room, bounds)| {
+            !crate::fight_rooms::seen_only(room)
+                && bounds.is_some_and(|(low, high)| at.cmpge(low).all() && at.cmple(high).all())
+        })
+    }
+
     /// Whether room `room` shows now; every room before the first check.
     pub fn shows(&self, room: usize) -> bool {
         self.shown.get(room).copied().unwrap_or(true)
@@ -315,6 +325,13 @@ impl Culling {
         }
     }
 
+    /// Which of `rooms` somebody at `at` (game space) may see, one flag per
+    /// room. The doorways ask it for the place right behind an opening.
+    pub fn seen_from(&self, rooms: &[RoomView], at: Vec3, fog_far: f32) -> Vec<bool> {
+        let here = self.eye_rooms(rooms, at);
+        self.pick(rooms, here.as_deref(), at, fog_far)
+    }
+
     /// Which of `rooms` show to an eye at `eye` (game space), one flag per
     /// room, before the occlusion queries. `here` holds the rooms whose
     /// lists decide what shows (`shown_from`). The fog ends `fog_far`
@@ -427,7 +444,8 @@ pub struct ControlledRoom(pub Option<usize>);
 
 /// Where the controlled character stands (game space, metres): its feet
 /// as the sim presents them, else (the viewers, no sim) on the floor
-/// under the camera (the eye height under it off every floor).
+/// under the camera (the eye height under it off every floor). In a cell
+/// with a doorway its feet are where they are drawn.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Debug)]
 pub struct ControlledAt(pub Option<Vec3>);
 
@@ -903,7 +921,8 @@ fn frame_image(texture: &TextureIr, mips: &[Vec<u8>]) -> Image {
     })
 }
 
-pub(crate) fn upload(texture: &TextureIr) -> Image {
+/// `texture` as a picture for the graphics card. A texture with six sides becomes a cube.
+pub fn upload(texture: &TextureIr) -> Image {
     upload_named(None, texture)
 }
 
@@ -1964,9 +1983,23 @@ pub fn animate(
     held: Res<AnimationTime>,
     slow: Option<Res<crate::loose_view::Slow>>,
     mut animators: Query<(&Animator, Option<&mut Unposed>), Without<DormantCell>>,
+    hidden: Query<(&Animator, &CellMember), With<DormantCell>>,
+    (behind, scenes): (
+        Option<Res<crate::doorway_walls::WallsBehind>>,
+        Option<Res<ActiveScenes>>,
+    ),
     mut transforms: Query<&mut Transform>,
 ) {
     let seconds = clip_seconds(&time, &held, slow.as_deref());
+    // The models of a hidden scene that is seen through a doorway.
+    if let Some((behind, scenes)) = behind.filter(|behind| !behind.is_empty()).zip(scenes) {
+        let seen: Vec<RenderCell> = (behind.scenes(&scenes))
+            .map(|(entry, ..)| entry.cell)
+            .collect();
+        for (animator, _) in (hidden.iter()).filter(|(_, member)| seen.contains(&member.0)) {
+            animator.pose(animator.looped(seconds), &mut transforms);
+        }
+    }
     for (animator, unposed) in &mut animators {
         animator.pose(animator.looped(seconds), &mut transforms);
         if let Some(mut unposed) = unposed {
@@ -2009,6 +2042,15 @@ impl Animator {
             .filter_map(|&(index, rest_t, rest_r, track)| {
                 Some((*self.nodes.get(index)?, rest_t, rest_r, track))
             })
+    }
+
+    /// The same clip on `nodes`, the node entities of another spawn of the
+    /// same model.
+    pub(crate) fn on(&self, nodes: &std::sync::Arc<[Entity]>) -> Animator {
+        Animator {
+            nodes: std::sync::Arc::clone(nodes),
+            ..self.clone()
+        }
     }
 
     /// This animator with its position keys times `scale` instead of the
@@ -2426,11 +2468,20 @@ fn floor_at_band(
 /// Where the controlled character stands and the room it stands in: its
 /// body's feet in the presented snapshot (the own seat's, seat 0's
 /// without one), else the floor under the camera.
+///
+/// The presented snapshot is a moment old. For a third of a second after a
+/// step through a doorway the character is still in the other cell there,
+/// up to a few metres away from the doorway. So the place where the body is
+/// drawn counts while there is a doorway.
 pub fn find_controlled(
     scene: PrimaryScene,
     origin: Option<Res<RenderOrigin>>,
     presented: Option<Res<crate::sim_host::PresentedSnapshot>>,
     seat: Option<Res<crate::sim_host::OwnSeat>>,
+    (own, doorways): (
+        Option<Res<crate::sim_host::OwnView>>,
+        Option<Res<crate::doorways::SeenDoorways>>,
+    ),
     cameras: Query<&Transform, crate::lifecycle_view::SceneCamera>,
     (mut at, mut room): (ResMut<ControlledAt>, ResMut<ControlledRoom>),
 ) {
@@ -2444,7 +2495,10 @@ pub fn find_controlled(
         .and_then(|presented| {
             let current = presented.0.current();
             let seat = seat.as_ref().map_or(sim::Seat(0), |seat| seat.0);
-            crate::script_fx::feet(current, current.body(seat)?.id)
+            let feet = crate::script_fx::feet(current, current.body(seat)?.id)?;
+            let is_at_doorway = doorways.is_some_and(|doorways| !doorways.0.is_empty());
+            let drawn = own.filter(|_| is_at_doorway);
+            Some(drawn.and_then(|own| own.drawn_feet(seat)).unwrap_or(feet))
         });
     let under_eye = || {
         let eye = to_game_world(cameras.iter().next()?.translation, origin.as_deref());
@@ -2607,7 +2661,7 @@ pub fn cull_rooms(
 
 /// How far from the eye, in metres, the fog of `scene` hides everything.
 /// In an area without fog it is infinite.
-fn fog_far(scene: &LoadedScene) -> f32 {
+pub fn fog_far(scene: &LoadedScene) -> f32 {
     scene.fog.as_ref().map_or(f32::INFINITY, |fog| fog.far)
 }
 

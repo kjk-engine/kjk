@@ -2,7 +2,10 @@
 //! test `commands`).
 
 use sim::SimId;
-use sim::action::{Action, ArenaOrder, CheatOrder, Mark, ScriptParams};
+use sim::action::{
+    Action, ArenaOrder, Call, CheatOrder, Goal, HelmOrder, HelmSide, Mark, ScriptParams,
+    TravelOrder, WingOrder,
+};
 use sim::cheats::Rule;
 
 use crate::{Effect, Facts, Place, complete, help, run, table, words};
@@ -41,6 +44,22 @@ fn story() -> Facts {
         arena: false,
         module: Some("tar_m02aa".into()),
         items: Some(vec!["g_w_lghtsbr01".into(), "g_i_medeqpmnt01".into()]),
+        vehicles: Some(vec![
+            "kjk.vehicles:vehicle/courier".into(),
+            "kjk.vehicles:vehicle/speeder_bike".into(),
+            "modder.swoops:vehicle/speeder_bike".into(),
+        ]),
+        pilots: Some(vec!["kjk.vehicles:pilot/regular".into()]),
+        places: Some(vec![
+            "kjk.space:body/dantooine".into(),
+            "kjk.space:body/tatooine".into(),
+            "kjk.space:site/dantooine_courtyard".into(),
+        ]),
+        systems: Some(vec![
+            "kjk.space:system/tatoo".into(),
+            // This one has the name of its planet.
+            "modder.stars:system/dantooine".into(),
+        ]),
         scripts: Some(vec!["k_test".into(), "k_mod_heal".into()]),
         target: Some(SimId(12)),
         xp: Some(1000),
@@ -566,6 +585,23 @@ fn arena_words() -> Result<String, String> {
 fn cheat_orders() -> Result<String, String> {
     let facts = story();
     let cheat = |order: CheatOrder| Ok(vec![Effect::Order(Action::Cheat(order))]);
+    let vehicle = |id: &str| {
+        cheat(CheatOrder::Vehicle(Call {
+            vehicle: sim::InternId::of(id),
+            pilot: None,
+            count: 1,
+            is_ally: false,
+        }))
+    };
+    let travel = |order| Ok(vec![Effect::Order(Action::OrderTravel(order))]);
+    let courier = |count, is_ally| {
+        cheat(CheatOrder::Vehicle(Call {
+            vehicle: sim::InternId::of("kjk.vehicles:vehicle/courier"),
+            pilot: Some(sim::InternId::of("kjk.vehicles:pilot/regular")),
+            count,
+            is_ally,
+        }))
+    };
     let item = |template: &str, count| {
         cheat(CheatOrder::Item {
             template: template.into(),
@@ -640,6 +676,111 @@ fn cheat_orders() -> Result<String, String> {
                     "g_sithtroop01".into(),
                 )))]),
             ),
+            ("vehicle Courier", vehicle("kjk.vehicles:vehicle/courier")),
+            (
+                "vehicle modder.swoops:vehicle/speeder_bike",
+                vehicle("modder.swoops:vehicle/speeder_bike"),
+            ),
+            (
+                "vehicle speeder_bike",
+                Err("More than one vehicle is called \"speeder_bike\". Use the full name, such as kjk.vehicles:vehicle/speeder_bike or modder.swoops:vehicle/speeder_bike.".into()),
+            ),
+            (
+                "refit courier",
+                cheat(CheatOrder::Refit(sim::InternId::of(
+                    "kjk.vehicles:vehicle/courier",
+                ))),
+            ),
+            ("vehicle x_wing", Err("Unknown vehicle \"x_wing\".".into())),
+            ("vehicle courier regular", courier(1, false)),
+            ("vehicle courier regular 3", courier(3, false)),
+            ("wingman courier regular 2", courier(2, true)),
+            (
+                "wing attack",
+                Ok(vec![Effect::Order(Action::OrderWing(WingOrder::Attack))]),
+            ),
+            (
+                "helm left 100 3000",
+                Ok(vec![Effect::Order(Action::OrderHelm(HelmOrder::Keep {
+                    to: None,
+                    side: HelmSide::Left,
+                    far_m: 3_000,
+                    speed: 255,
+                }))]),
+            ),
+            (
+                "helm course",
+                Ok(vec![Effect::Order(Action::OrderHelm(HelmOrder::Course {
+                    speed: 127,
+                }))]),
+            ),
+            (
+                "skiptime 480",
+                Ok(vec![Effect::Order(Action::SkipTime { seconds: 28_800 })]),
+            ),
+            (
+                "challenge accept",
+                Ok(vec![Effect::Order(Action::AnswerAgreement {
+                    number: None,
+                    accept: true,
+                })]),
+            ),
+            (
+                "challenge giveup",
+                Ok(vec![Effect::Order(Action::GiveUp)]),
+            ),
+            ("voyage stop", travel(TravelOrder::Stop)),
+            ("voyage cruise", travel(TravelOrder::Go(Goal::Cruise(None)))),
+            (
+                "voyage cruise Dantooine",
+                travel(TravelOrder::Go(Goal::Cruise(Some(sim::InternId::of(
+                    "kjk.space:body/dantooine",
+                ))))),
+            ),
+            (
+                "voyage jump tatooine",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "kjk.space:body/tatooine",
+                )))),
+            ),
+            (
+                "voyage jump Tatoo",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "kjk.space:system/tatoo",
+                )))),
+            ),
+            (
+                "voyage jump dantooine",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "kjk.space:body/dantooine",
+                )))),
+            ),
+            (
+                "voyage jump modder.stars:system/dantooine",
+                travel(TravelOrder::Go(Goal::Jump(sim::InternId::of(
+                    "modder.stars:system/dantooine",
+                )))),
+            ),
+            (
+                "voyage jump",
+                Err("Say where the ship jumps to, such as voyage jump tatooine.".into()),
+            ),
+            (
+                "voyage land dantooine_courtyard",
+                travel(TravelOrder::Go(Goal::Land(sim::InternId::of(
+                    "kjk.space:site/dantooine_courtyard",
+                )))),
+            ),
+            (
+                "voyage land",
+                Err("Say where the ship lands, such as voyage land dantooine_courtyard.".into()),
+            ),
+            ("voyage launch", travel(TravelOrder::Go(Goal::Launch))),
+            ("voyage jump hoth", Err("Unknown place \"hoth\".".into())),
+            (
+                "vehicle courier ace",
+                Err("Unknown pilot \"ace\".".into()),
+            ),
         ],
         |text| orders(text, &facts),
     )
@@ -707,7 +848,7 @@ fn completion() -> Result<String, String> {
         |list: &[&str]| -> Vec<String> { list.iter().map(|name| name.to_string()).collect() };
     cases(
         &[
-            ("spa", names(&["spawn"])),
+            ("spa", names(&["spawn", "space"])),
             ("spawn g_s", names(&["g_sithtroop01", "g_sithtroop05"])),
             ("spawn jedi", names(&["g_darkjedi01"])),
             ("attribute w", names(&["wisdom"])),
@@ -715,8 +856,11 @@ fn completion() -> Result<String, String> {
             ("level jedi", names(&["JediGuardian", "JediWeaponMaster"])),
             ("arena sp", names(&["spawn"])),
             ("ARENA sp", names(&["spawn"])),
-            ("heal; spa", names(&["spawn"])),
-            ("help cl", names(&["clear", "clearfoes", "clip"])),
+            ("heal; spa", names(&["spawn", "space"])),
+            (
+                "help cl",
+                names(&["clear", "clearfoes", "clip", "vehicle", "reloadvehicles"]),
+            ),
             ("god ", Vec::new()),
         ],
         |text| complete::candidates(text, &facts),
@@ -841,6 +985,12 @@ fn session() -> Result<String, String> {
                 refused("Only available from the main menu."),
             ),
             (("sandbox", &lobby), leave.clone()),
+            (("space", &menu), started(Start::Space { is_hosted: false })),
+            (
+                ("space host", &menu),
+                started(Start::Space { is_hosted: true }),
+            ),
+            (("space", &lobby), leave.clone()),
             (("load 0003", &menu), started(Start::Load("0003".into()))),
             (("load 0003", &story()), started(Start::Load("0003".into()))),
             (("load 0003", &guest), host_only),
@@ -863,6 +1013,12 @@ fn session() -> Result<String, String> {
             ),
             (("saves", &lobby), Ok(vec![Effect::Saves])),
             (("mods", &guest), Ok(vec![Effect::Mods])),
+            (("mods costs", &menu), refused("Load a game first.")),
+            (
+                ("mods costs", &guest),
+                refused("Only the host can use this command."),
+            ),
+            (("reloadvehicles", &menu), refused("Load a game first.")),
         ],
         |(text, facts)| orders(text, facts),
     )

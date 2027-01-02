@@ -1,0 +1,13 @@
+# KOTOR 2 with the sample mod `cloak`, for its trial without a window (README.md).
+schema_version = 1
+name = "Trial of cloak"
+game = "tsl"
+
+[[layers]]
+name = "game"
+kind = "install"
+
+[[layers]]
+name = "cloak"
+kind = "mod_folder"
+path = "../mods/cloak"

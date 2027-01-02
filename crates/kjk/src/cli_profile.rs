@@ -56,6 +56,17 @@ pub(crate) fn load_flag(path: Option<&Path>) -> Result<Option<Arc<LoadedProfile>
 pub(crate) fn load_flag_with_file(
     path: Option<&Path>,
 ) -> Result<Option<(PathBuf, Arc<LoadedProfile>)>, ExitCode> {
+    load_file(path).map_err(|error| {
+        eprintln!("{error}");
+        ExitCode::from(2)
+    })
+}
+
+/// Like [`load_flag_with_file`], with the reason when kjk cannot load the
+/// profile.
+pub(crate) fn load_file(
+    path: Option<&Path>,
+) -> Result<Option<(PathBuf, Arc<LoadedProfile>)>, String> {
     let Some(path) = path else {
         return Ok(None);
     };
@@ -68,10 +79,7 @@ pub(crate) fn load_flag_with_file(
             kjk_game::installs::keep_beside(beside);
             Ok(Some((file, loaded)))
         }
-        Err(error) => {
-            eprintln!("--profile: {error}");
-            Err(ExitCode::from(2))
-        }
+        Err(error) => Err(format!("--profile: {error}")),
     }
 }
 

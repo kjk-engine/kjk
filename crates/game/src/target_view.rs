@@ -25,7 +25,7 @@
 //! The block shows the revive's progress in its bar, "Reviving" beneath;
 //! the downed player's own block shows its reviver and the same bar.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
@@ -42,7 +42,8 @@ use asset_odyssey::hooks;
 
 use crate::play_view::Aim;
 use crate::scene::{DormantCell, PrimaryScene, RenderCell, SceneModel};
-use crate::sim_host::{OwnSeat, PresentedSnapshot, SceneSwap};
+use crate::ship_inside;
+use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 use crate::ui_view::Ui;
 
 /// The command a walk to a target or a revive's hold steers the player by,
@@ -73,6 +74,12 @@ pub struct Targeted {
     pub object: Option<u32>,
     pub choices: Vec<Choice>,
     pub selected: usize,
+    /// Whether the use key does the selected choice at once, because the character stands close
+    /// enough to the target. With KOTOR's controls such a target goes before a vehicle. It is
+    /// false when the use key only steps to the next target (`combat_modes::use_key_steps`), and
+    /// for a talk with a companion who follows the player. Companions nearly always stand close
+    /// enough, and would keep the player out of every vehicle. A click still talks to them.
+    pub takes_use_key: bool,
     /// The object an Open was asked of while it offered Security (a lock
     /// the body could pick): once it is the target again, the choice moves
     /// to Security, so the use key's next press picks the lock. The games'
@@ -316,6 +323,7 @@ fn icon(choice: Choice, kind: ObjectKind) -> &'static str {
         (Choice::Open | Choice::Close, _) => "i_openplace",
         (Choice::Use, _) => "i_useplace",
         (Choice::Talk, _) => "i_dialog",
+        (Choice::Ride { .. }, _) => "i_useplace",
         (Choice::Unlock { .. }, _) => "isk_security",
         (Choice::Revive | Choice::Item { .. }, _) => "isk_treatinj",
         (Choice::Disarm, _) => "i_disablemine",
@@ -373,26 +381,28 @@ fn sheet_of(
 /// red, and the interaction reticle round it is the combat reticle. A party member is never hostile,
 /// whatever its faction says, as lock-on and aim assist take it
 /// (`lock_on::enemy`): a companion under a script's hostile faction is not
-/// stepped to as an enemy.
+/// stepped to as an enemy. The factions of mods, groups of players and duels can also make a
+/// character an enemy of the player's own character `me`, or no enemy.
 fn hostile_to_player(
-    snapshot: &sim::Snapshot,
-    level: &sim::Level,
+    (snapshot, level): (&sim::Snapshot, &sim::Level),
     entity: &sim::EntityState,
     facts: &sim::module::ObjectData,
+    me: sim::SimId,
 ) -> bool {
+    let standing = snapshot.standings_in(level);
     let against = |faction: u8| {
-        level.module().is_some_and(|module| {
-            snapshot
-                .standings(module)
-                .hostile(faction, sim::combat::sheet::factions::PLAYER)
-        })
+        standing
+            .is_some_and(|standing| standing.hostile(faction, sim::combat::sheet::factions::PLAYER))
     };
     let sheet = entity.sheet.or(facts.sheet);
     let fighter = entity.fighter.as_ref();
-    let creature = !sim::party_member(entity)
-        && fighter
-            .zip(sheet)
-            .is_some_and(|(fighter, sheet)| against(fighter.faction.unwrap_or(sheet.faction)));
+    let creature = fighter.zip(sheet).is_some_and(|(fighter, sheet)| {
+        let faction = fighter.faction.unwrap_or(sheet.faction);
+        let is_enemy = !sim::party_member(entity) && against(faction);
+        standing.map_or(is_enemy, |standing| {
+            sim::target::is_enemy_of(standing, (entity, faction), Some(me), is_enemy)
+        })
+    });
     let trap = facts.trap.as_ref().is_some_and(|trap| {
         level
             .module()
@@ -490,7 +500,7 @@ fn emptied(
 }
 
 /// A body's name: a creature's, else "Player N" for a seat's avatar.
-fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
+pub(crate) fn name_of(entity: &sim::EntityState, instances: &sim::Instances) -> String {
     instances
         .of_entity(entity)
         .map(|facts| facts.name.clone())
@@ -792,6 +802,9 @@ pub struct DrawnTargets {
     /// A creature's pick radius from its appearance's `hitradius`, and the
     /// height of its drawn model over its soles (metres).
     pub sizes: BTreeMap<u32, (f32, f32)>,
+    /// Those who are drawn here and are in another cell, such as the people in the seats of the
+    /// ship around a room. Nobody can choose them as a target.
+    pub guests: BTreeSet<u32>,
 }
 
 /// The node of a creature's drawn model where the original games centre
@@ -854,7 +867,7 @@ pub fn reticle_node_probes() -> sim::probe::Checks {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn drawn_targets(
     presented: Option<Res<PresentedSnapshot>>,
-    swap: Option<Res<SceneSwap>>,
+    (swap, own): (Option<Res<SceneSwap>>, Option<Res<OwnView>>),
     (roots, heights): (
         Option<Res<crate::cast::BodyRoots>>,
         Option<Res<crate::cast::BodyHeights>>,
@@ -935,7 +948,12 @@ fn drawn_targets(
             offsets.insert(id, (to_game * (point - base)).to_array());
         }
     }
-    let next = DrawnTargets { offsets, sizes };
+    let guests = own.map_or_else(Vec::new, |own| ship_inside::guests(&own, level));
+    let next = DrawnTargets {
+        offsets,
+        sizes,
+        guests: guests.into_iter().map(|who| who.0).collect(),
+    };
     if *drawn != next {
         *drawn = next;
     }
@@ -1768,7 +1786,8 @@ pub(crate) fn steer(
 /// then. A trigger lists all of its choices.
 fn classic_menu(kind: ObjectKind, choice: Choice) -> bool {
     match kind {
-        ObjectKind::Creature => false,
+        // KOTOR has no creature that carries a character.
+        ObjectKind::Creature => matches!(choice, Choice::Ride { .. }),
         ObjectKind::Door | ObjectKind::Placeable => {
             matches!(
                 choice,
@@ -1829,7 +1848,7 @@ pub fn drawn_targets_probes() -> sim::probe::Checks {
     add_drawn_targets(&mut app);
     let kept = DrawnTargets {
         offsets: [(1, [0.0, 0.0, 1.0])].into(),
-        sizes: BTreeMap::new(),
+        ..DrawnTargets::default()
     };
     app.insert_resource(kept.clone());
     app.world_mut().run_schedule(PostUpdate);
@@ -1917,39 +1936,70 @@ pub struct TargetViewPlugin;
 
 impl Plugin for TargetViewPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<Targeted>()
-            .init_resource::<Autopilot>()
-            .init_resource::<Acted>()
-            .init_resource::<Pinned>()
-            .init_resource::<LookTurn>()
-            .init_resource::<ClassicSelection>()
-            .init_resource::<ClassicTargetContext>();
+        add_target(app);
         add_drawn_targets(app);
-        app
-            // Photo mode takes the wheel that cycles the targets.
-            .add_systems(
-                PostUpdate,
-                target
-                    .in_set(TargetViewUpdated)
-                    .run_if(crate::photo_mode::off)
-                    .after(crate::play_view::Drawn),
-            )
-            .add_systems(
-                PostUpdate,
-                project
-                    .in_set(TargetViewProjected)
-                    .after(TargetViewUpdated)
-                    .after(bevy::transform::TransformSystems::Propagate)
-                    .before(crate::ui_view::Floated),
-            )
-            .add_systems(
-                Last,
-                float_check.run_if(|headless: Option<Res<crate::scene::Headless>>| {
-                    headless.is_some_and(|headless| headless.0)
-                }),
-            )
-            .add_systems(PostUpdate, transition.after(crate::play_view::Drawn));
+        app.add_systems(
+            PostUpdate,
+            project
+                .in_set(TargetViewProjected)
+                .after(TargetViewUpdated)
+                .after(bevy::transform::TransformSystems::Propagate)
+                .before(crate::ui_view::Floated),
+        )
+        .add_systems(
+            Last,
+            float_check.run_if(|headless: Option<Res<crate::scene::Headless>>| {
+                headless.is_some_and(|headless| headless.0)
+            }),
+        )
+        .add_systems(PostUpdate, transition.after(crate::play_view::Drawn));
     }
+}
+
+/// Adds the system that finds the target and does what the player chose to do with it.
+fn add_target(app: &mut App) {
+    app.init_resource::<Targeted>()
+        .init_resource::<Autopilot>()
+        .init_resource::<Acted>()
+        .init_resource::<Pinned>()
+        .init_resource::<LookTurn>()
+        .init_resource::<ClassicSelection>()
+        .init_resource::<ClassicTargetContext>()
+        // Photo mode takes the wheel that cycles the targets.
+        .add_systems(
+            PostUpdate,
+            target
+                .in_set(TargetViewUpdated)
+                .run_if(crate::photo_mode::off)
+                .after(crate::play_view::Drawn),
+        );
+}
+
+/// The same for a check without a scene. The mouse pointer is free, as in KOTOR's combat mode, so
+/// the game selects a target by itself.
+#[cfg(feature = "probes")]
+pub fn add_target_alone(app: &mut App) {
+    add_target(app);
+    let look = sim::target::Look {
+        from: [0.0, 0.0, 1.7],
+        forward: [1.0, 0.0, 0.0],
+    };
+    let screens = ui::screen::Stack::new(ui::screens::open);
+    let view = ui::vm::ViewModel::default();
+    app.insert_resource(Aim(Some(look), crate::play_view::Hands::default()))
+        .insert_resource(Ui::new(screens, None, view, true))
+        .insert_resource(crate::view_mods::ModCursor {
+            mode: Some(mod_abi::view::cursor_mode::FREE),
+            ..Default::default()
+        })
+        .insert_resource(DumpDue(false))
+        .init_resource::<DumpFacts>()
+        .init_resource::<Told>()
+        .init_resource::<Outgoing>()
+        .init_resource::<crate::sim_host::PresentedDoors>()
+        .init_resource::<Time<Real>>()
+        .add_message::<MouseWheel>()
+        .add_message::<crate::pad::Rumble>();
 }
 
 /// What the target block shows of a target: its kind, name, vitality and
@@ -1959,19 +2009,22 @@ type Shown = (ObjectKind, String, Option<(i32, i32)>, Vec<Choice>, bool);
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn target(
     presented: Option<Res<PresentedSnapshot>>,
-    (own, swap, aim, fire): (
+    (own, swap, aim, fire, own_view): (
         Option<Res<OwnSeat>>,
         Option<Res<SceneSwap>>,
         Res<Aim>,
         Option<Res<crate::shots::OwnFire>>,
+        Option<Res<crate::sim_host::OwnView>>,
     ),
+    sights: crate::doorway_walls::Sights,
     mut ui: ResMut<Ui>,
-    (mut wheel, actions, picking, power_wheel, pad_map): (
+    (mut wheel, actions, picking, power_wheel, pad_map, keymap): (
         MessageReader<MouseWheel>,
         Option<Res<crate::pad::Actions>>,
         Option<Res<crate::hud_api::ActionPickState>>,
         Option<Res<crate::hud_api::ActionWheelState>>,
         Option<Res<crate::pad::PadMap>>,
+        Option<Res<crate::settings::KeyMap>>,
     ),
     (mut autopilot, mut acted, mut outgoing, mut told): (
         ResMut<Autopilot>,
@@ -2003,6 +2056,7 @@ fn target(
         native_kotor_hud,
         mut heard,
         mut selection,
+        vehicle,
     ): (
         Option<Res<crate::view_mods::ModCursor>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
@@ -2012,6 +2066,7 @@ fn target(
         Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
         Option<ResMut<crate::ui_sounds::Heard>>,
         ResMut<ClassicSelection>,
+        Option<Res<crate::vehicle_use::VehicleUse>>,
     ),
 ) {
     // A view mod's free cursor, or an active mode that provides a free
@@ -2064,17 +2119,24 @@ fn target(
     } else {
         turned
     };
+    // With KOTOR's controls the use key gets the character into the vehicle that the screen offers,
+    // and leaves the target alone. The screen offers none while the target takes the use key.
+    let boards = kotor_controls && vehicle.as_deref().is_some_and(|vehicle| vehicle.offers);
     let pressed = std::mem::take(&mut acted.0)
         || actions
             .as_ref()
-            .is_some_and(|actions| actions.pressed(crate::settings::Action::Use));
+            .is_some_and(|actions| !boards && actions.pressed(crate::settings::Action::Use));
+    targeted.takes_use_key = false;
     if std::mem::take(&mut autopilot.cancelled) {
         targeted.stop();
     }
     autopilot.command = None;
     // A status summary waiting for its OK covers the view as a screen does.
     let summary = ui.vm.summaries.iter().any(|view| view.ok.is_some());
-    let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary);
+    // A character in a vehicle uses nothing outside of it. The use key leaves
+    // the seat (`vehicle_use`).
+    let rides = vehicle.is_some_and(|vehicle| vehicle.seated.is_some());
+    let looking = aim.0.filter(|_| !ui.stack.is_open() && !summary && !rides);
     // The Reticle page says whether the crosshair shows for what the
     // character uses (`play_view::Hands`): with the weapons away, a melee
     // weapon, a blaster, a Force power under way or a grenade.
@@ -2158,13 +2220,21 @@ fn target(
         ],
         collision::UNIT,
     );
-    let candidates = sim::target::candidates(level, snapshot, Some(me.id));
+    let candidates = ship_inside::targets((level, snapshot), me.id, own_view.as_deref());
     let yaw = ps.view[1].to_radians();
     let looker = Looker {
         feet,
         facing: [yaw.cos(), yaw.sin()],
     };
     let states = doors.of(&presented.0, swap);
+    let head = [feet[0], feet[1], feet[2] + sim::target::EYES];
+    let seeing = sights.of(snapshot, (level, states.as_deref()), head);
+    let elsewhere = |from, to, index| seeing.elsewhere(from, to, index);
+    let sight = sim::target::Sight {
+        level,
+        states: states.as_deref(),
+        elsewhere: &elsewhere,
+    };
     // A click on the selected object in the Classic mode.
     let mut default_action = false;
     let picked = match pinned.0.as_deref() {
@@ -2202,21 +2272,15 @@ fn target(
             // visible to hover/click while enemies behind closed doors or walls
             // remain blocked.
             let cand_visible = |candidate: &sim::target::Candidate| {
-                [0.5, 1.0].into_iter().any(|share| {
-                    sim::target::in_sight_near(
-                        level,
-                        states.as_deref(),
-                        eye,
-                        candidate.up(share),
-                        candidate.index,
-                    )
-                })
+                [0.5, 1.0]
+                    .into_iter()
+                    .any(|share| seeing.sees(eye, candidate.up(share), candidate.index))
             };
             let dist_of = |candidate: &sim::target::Candidate| {
                 sim::math::length(sim::math::sub(candidate.feet, feet))
             };
             let instances = sim::Instances::in_snapshot(level, snapshot);
-            let standing = level.module().map(|module| snapshot.standings(module));
+            let standing = snapshot.standings_in(level);
             // A creature is hostile by its faction's standing with the
             // player. A placeable is hostile by `sim::target::hostile_placeable`.
             let is_hostile_object = |index: u32| -> bool {
@@ -2228,8 +2292,10 @@ fn target(
                 };
                 let sheet = entity.sheet.or(facts.sheet);
                 let hostile_faction = |faction: u8| {
-                    standing
-                        .is_some_and(|st| st.hostile(faction, sim::combat::sheet::factions::PLAYER))
+                    standing.is_some_and(|st| {
+                        let is_enemy = st.hostile(faction, sim::combat::sheet::factions::PLAYER);
+                        sim::target::is_enemy_of(st, (entity, faction), Some(me.id), is_enemy)
+                    })
                 };
                 match entity.fighter.as_ref() {
                     Some(fighter) => sheet.is_some_and(|sheet| {
@@ -2268,7 +2334,7 @@ fn target(
                         .is_none_or(|facts| facts.exit().is_none())
             };
 
-            let tsl = level.module().is_some_and(|module| module.game == "tsl");
+            let tsl = (level.script_module()).is_some_and(|module| module.game == "tsl");
             let hovered_object = cursor_pick.and_then(|pick| {
                 use mod_abi::view::pick_kind;
                 let interactive = matches!(
@@ -2365,15 +2431,8 @@ fn target(
             let visible = |id: u32| match candidate_by_sim_id(id) {
                 Some((_, candidate)) => cand_visible(candidate),
                 None => snapshot.get(sim::SimId(id)).is_some_and(|entity| {
-                    sim::target::number(entity).is_some_and(|index| {
-                        sim::target::in_sight_near(
-                            level,
-                            states.as_deref(),
-                            eye,
-                            entity.position,
-                            index,
-                        )
-                    })
+                    sim::target::number(entity)
+                        .is_some_and(|index| seeing.sees(eye, entity.position, index))
                 }),
             };
             let chosen = session::view_rig::classic_select(
@@ -2397,7 +2456,7 @@ fn target(
         }
         None => {
             let weighed = sim::target::weighed(&candidates, &looker);
-            sim::target::pick(level, states.as_deref(), &look, &looker, &weighed)
+            sim::target::pick_in_sight(&sight, &look, &looker, &weighed)
         }
     };
     let now = time.elapsed().as_millis() as u64;
@@ -2461,7 +2520,7 @@ fn target(
     // to right (`steppable`: only enemies while a hostile creature is in
     // reach).
     let steps = || {
-        let placed = sim::target::stepping(level, states.as_deref(), &look, &looker, &candidates);
+        let placed = sim::target::stepping_in_sight(&sight, &look, &looker, &candidates);
         steppable(placed, |index| {
             let Some(entity) = entity_of(index) else {
                 return (false, false);
@@ -2471,7 +2530,7 @@ fn target(
             }
             instances.of_entity(entity).map_or((false, false), |facts| {
                 (
-                    hostile_to_player(snapshot, level, entity, facts),
+                    hostile_to_player((snapshot, level), entity, facts, me.id),
                     facts.kind == ObjectKind::Creature,
                 )
             })
@@ -2503,11 +2562,12 @@ fn target(
         targeted.selected = 0;
     }
     let catalog = level.scripts().map(|library| library.items());
+    let pack = snapshot.goods.pack_of(me.id.0);
     // The best security spike the party carries.
     let spike = catalog.and_then(|catalog| {
         snapshot
             .goods
-            .carried(sim::inventory::PARTY)
+            .carried(pack)
             .filter_map(|(id, item)| {
                 Some((
                     snapshot.goods.facts(catalog, &item.template)?.tools,
@@ -2522,13 +2582,13 @@ fn target(
     // TSL's mine on a lock, where the party carries a kit: each kit item
     // the party carries (its id, template and stack), as TSL's menu lists
     // them.
-    let tsl = level.module().is_some_and(|module| module.game == "tsl");
+    let tsl = (level.script_module()).is_some_and(|module| module.game == "tsl");
     let kits: Vec<(u32, String, u16)> = catalog
         .filter(|_| tsl)
         .map(|catalog| {
             snapshot
                 .goods
-                .carried(sim::inventory::PARTY)
+                .carried(pack)
                 .filter(|(_, item)| {
                     snapshot
                         .goods
@@ -2562,7 +2622,7 @@ fn target(
         let fighter = entity.fighter.as_ref();
         // By the standings as scripts left them: Tatooine's Sand People at
         // peace with the party are talked to, not fought.
-        let hostile = hostile_to_player(snapshot, level, entity, facts);
+        let hostile = hostile_to_player((snapshot, level), entity, facts, me.id);
         // A door's or container's once blows have told on it (bashing,
         // `sim::objects`), over what it was placed with: KOTOR's doors are
         // placed with more than their most (`CurrentHP` 60, `HP` 20).
@@ -2582,7 +2642,7 @@ fn target(
             .and_then(|trap| level.module()?.traps.get(usize::from(trap.row)).cloned());
         // A placeable that fights the party (a turret, `sim::target`) is
         // hostile as well.
-        let standing = level.module().map(|module| snapshot.standings(module));
+        let standing = snapshot.standings_in(level);
         let hostile = hostile || sim::target::hostile_placeable(facts, &state, standing);
         let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
         let choices = sim::target::choices(
@@ -2599,6 +2659,8 @@ fn target(
         );
         let choices = sim::target::kits(choices, &kit_ids);
         let choices = sim::target::bash(choices, facts, &state, kotor_controls);
+        let saddle = sim::target::saddle(level, snapshot, entity.id);
+        let choices = sim::target::ride(choices, facts, saddle, hostile);
         let name = match &row {
             Some(row) if row.name != u32::MAX => ui
                 .assets
@@ -2613,10 +2675,20 @@ fn target(
         };
         Some((facts.kind, name, hp, choices, hostile))
     });
+    // Somebody behind a doorway is an object of another cell. The player sees who it is, and has
+    // to go through the doorway before they can talk to them.
+    let is_elsewhere =
+        |index: u32| entity_of(index).is_some_and(|entity| sights.portal_of(entity.id).is_some());
+    let shown = shown.map(|mut shown| {
+        if object.is_some_and(is_elsewhere) {
+            shown.3.clear();
+        }
+        shown
+    });
     // A foe: the items the body wears that it may use on one (a droid's).
     let worn = worn_on_foes(snapshot, level, me);
     let shown = shown.map(|(kind, name, hp, mut choices, hostile)| {
-        if hostile && kind == ObjectKind::Creature {
+        if hostile && kind == ObjectKind::Creature && !object.is_some_and(is_elsewhere) {
             choices.extend(worn.iter().map(|(choice, _)| *choice));
         }
         (kind, name, hp, choices, hostile)
@@ -2629,6 +2701,9 @@ fn target(
             .or_else(|| entity_of(idx).map(session::view_rig::soles_of))
     };
     let choices_of = |idx: u32| -> Option<(ObjectKind, Vec<Choice>, [f32; 3])> {
+        if is_elsewhere(idx) {
+            return None;
+        }
         let entity = entity_of(idx)?;
         let to = feet_of(idx)?;
         if sim::target::revivable(entity) {
@@ -2637,8 +2712,8 @@ fn target(
         let facts = instances.of_entity(entity)?;
         let fighter = entity.fighter.as_ref();
         let state = entity.object.unwrap_or(sim::ObjectState::default());
-        let standing = level.module().map(|module| snapshot.standings(module));
-        let hostile = hostile_to_player(snapshot, level, entity, facts)
+        let standing = snapshot.standings_in(level);
+        let hostile = hostile_to_player((snapshot, level), entity, facts, me.id)
             || sim::target::hostile_placeable(facts, &state, standing);
         let stunned = fighter.is_some_and(|fighter| fighter.force.stunned(snapshot.time_ms));
         let mut choices = sim::target::choices(
@@ -2661,6 +2736,8 @@ fn target(
         );
         choices = sim::target::kits(choices, &kit_ids);
         choices = sim::target::bash(choices, facts, &state, kotor_controls);
+        let saddle = sim::target::saddle(level, snapshot, entity.id);
+        choices = sim::target::ride(choices, facts, saddle, hostile);
         if hostile && facts.kind == ObjectKind::Creature {
             choices.extend(worn.iter().map(|(choice, _)| *choice));
         }
@@ -2705,13 +2782,14 @@ fn target(
             return;
         }
         let walk_state = sim::target::KeptIn::new(level, &with_links, snapshot, walk.object);
-        let walk_spot = sim::target::Spot::in_snapshot(
+        let walk_spot = sim::target::Spot::in_snapshot_with_rules(
             level,
             snapshot,
             (walk.object, walk_kind),
             walk.choice,
             walk_to,
             &ps,
+            book,
         );
         let server_crossing = snapshot
             .link_crossings
@@ -2747,6 +2825,14 @@ fn target(
                         outgoing.0.extend(
                             entity_of(walk.object).map(|b| sim::action::Action::Revive(b.id)),
                         );
+                    }
+                    Choice::Ride { seat } => {
+                        outgoing.0.extend(entity_of(walk.object).map(|mount| {
+                            sim::action::Action::EnterSeat {
+                                vehicle: mount.id,
+                                seat,
+                            }
+                        }));
                     }
                     Choice::Item { item, .. } => {
                         outgoing.0.extend(entity_of(walk.object).map(|foe| {
@@ -2889,6 +2975,14 @@ fn target(
                 .0
                 .extend(entity_of(index).map(|body| sim::action::Action::Revive(body.id)));
         }
+        Choice::Ride { seat } => {
+            outgoing.0.extend(
+                entity_of(index).map(|mount| sim::action::Action::EnterSeat {
+                    vehicle: mount.id,
+                    seat,
+                }),
+            );
+        }
         Choice::Item { item, .. } => {
             outgoing
                 .0
@@ -2916,7 +3010,8 @@ fn target(
     // Where the choice is done from: a door's action point on the player's
     // side, else the target's feet.
     let spot = |choice: Choice| {
-        sim::target::Spot::in_snapshot(level, snapshot, (index, kind), choice, to, &ps)
+        let target = (index, kind);
+        sim::target::Spot::in_snapshot_with_rules(level, snapshot, target, choice, to, &ps, book)
     };
     let chosen = match (default_action, pressed) {
         (true, _) => Some(0),
@@ -2937,6 +3032,16 @@ fn target(
             targeted.walk = Some(Walk::new(level, &state, &ps, index, spot, choice, sim_ms));
         }
     }
+    let device = (actions.as_ref()).map_or_else(Default::default, |actions| actions.device);
+    let steps = crate::combat_modes::use_key_steps(&ui.vm, keymap.as_deref(), device);
+    let follows = entity_of(index)
+        .zip(own.as_ref())
+        .is_some_and(|(entity, own)| snapshot.follows(entity, own.0));
+    targeted.takes_use_key = !steps
+        && (choices.get(targeted.selected)).is_some_and(|choice| {
+            let is_companion = follows && *choice == Choice::Talk;
+            !is_companion && Walk::near_on_level(level, &ps, spot(*choice), book)
+        });
     step_walk(
         &mut targeted,
         &mut autopilot,
@@ -3107,6 +3212,8 @@ fn target(
                     Choice::Use => say(lines::USE),
                     Choice::Close => say(lines::CLOSE),
                     Choice::Talk => say(lines::DIALOG),
+                    // The talk tables of the games have no word for it.
+                    Choice::Ride { .. } => b"Ride".to_vec(),
                     Choice::Bash => say(lines::BASH),
                     Choice::Unlock { .. } => say(lines::SECURITY),
                     Choice::Revive => say(lines::TREAT_INJURY),

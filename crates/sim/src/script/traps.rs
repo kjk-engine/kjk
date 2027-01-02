@@ -242,10 +242,9 @@ impl Engine<'_> {
                     let amount = xp.current;
                     xp.current = 0;
                     xp.enabled = false;
-                    self.out.reward(
-                        self.state,
-                        super::xp::mentor_with_rules(self.view, self.state, amount, self.book),
-                    );
+                    let amount =
+                        super::xp::mentor_with_rules(self.view, self.state, amount, self.book);
+                    self.out.reward(self.view, self.state, None, amount);
                     super::xp::tell_pc_level(self.library, self.view, self.state);
                 }
                 Value::Int(0)

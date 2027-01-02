@@ -304,17 +304,20 @@ fn a_script_in_the_only_cell_can_change_the_module() {
     assert_eq!(universe.module_transitions(), [expected]);
 }
 
-/// A universe steps up to 16 cells at once, and says no to one more than it was
-/// made for. A save keeps the number.
+/// A universe steps up to 257 cells at once. That is one cell, and four more for each of 64 seats,
+/// because a player is never sent more than four. It says no to one more than it was made for. A
+/// save keeps the number.
 #[test]
 fn a_universe_has_as_many_cells_as_it_was_made_for() {
-    assert_eq!(MAX_ACTIVE_CELLS, 16);
+    assert_eq!(MAX_ACTIVE_CELLS, 257);
+    assert_eq!(MAX_ACTIVE_CELLS, sim::cells_for(sim::MAX_SEATS));
+    assert_eq!([1, 3, 4, 32].map(sim::cells_for), [16, 16, 17, 129]);
     approved_tests::init_stage_plugins();
     for limit in [2, MAX_ACTIVE_CELLS] {
         let (config, level) = (WorldConfig::one_seat(), Level::arena());
         let mut universe =
             Universe::new_multi_cell(limit, A, frame(A, 0), config, level.clone()).expect("cell A");
-        let mut start = |number: u8| {
+        let mut start = |number: u16| {
             let place = frame(CellId(number.into()), number.into());
             universe.activate_cell(place.id, place, level.clone(), config)
         };
@@ -338,10 +341,10 @@ fn a_wrong_number_of_cells_is_an_error() {
     let mut universe = universe(&arenas(&[A, B, C]), 1);
     let before = universe.to_head().encode();
     for (asked, told) in [
-        (0, "is 0, and it has to be from 1 to 16"),
+        (0, "is 0, and it has to be from 1 to 257"),
         (2, "is 3, and it has to be from 1 to 2"),
-        (17, "is 17, and it has to be from 1 to 16"),
-        (255, "is 255, and it has to be from 1 to 16"),
+        (258, "is 258, and it has to be from 1 to 257"),
+        (u16::MAX, "is 65535, and it has to be from 1 to 257"),
     ] {
         let max_active_cells = asked;
         let mode = UniverseMode::MultiCell { max_active_cells };

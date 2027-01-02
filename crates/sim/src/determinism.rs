@@ -127,6 +127,7 @@ pub fn pilot(seed: u64, tick: u64, seats: u8) -> TickInput {
                 aim: [0; 3],
                 holds: 0,
                 extra: 0,
+                vehicle_axes: Default::default(),
             },
         );
     }

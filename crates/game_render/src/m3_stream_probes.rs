@@ -446,6 +446,7 @@ fn dummy_scene_swap(
         level: sim::Level::arena(),
         scene: true,
         resolver,
+        step: None,
     }
 }
 
@@ -1561,9 +1562,9 @@ fn spike_m3_8_render_origin_lockstep_shift() -> Result<String, String> {
 
     app.update();
 
-    // 1. Honest 1-frame TemporalCut (`H2`).
-    if !app.world().resource::<TemporalCut>().0 {
-        return Err("H2: TemporalCut was not set to true on RenderOrigin rebase!".into());
+    // 1. No TemporalCut: the history moves along (`kjk_game::temporal`, group "smoothing").
+    if app.world().resource::<TemporalCut>().0 {
+        return Err("a RenderOrigin rebase asked for a TemporalCut".into());
     }
 
     // 2. CellSceneRoot & FlyCamera shifted by exact `-shift_bevy`.
@@ -1714,7 +1715,7 @@ fn spike_m3_8_render_origin_lockstep_shift() -> Result<String, String> {
         );
     }
 
-    Ok("Lockstep (72,24,72) rebase verified: TemporalCut=true, root/cam/atmosphere/SDF/rain/AreaLights/fog_grid/audio/Dangly JUMP_M/SwaySpace even-only shift all exact".into())
+    Ok("Lockstep (72,24,72) rebase verified: no TemporalCut, root/cam/atmosphere/SDF/rain/AreaLights/fog_grid/audio/Dangly JUMP_M/SwaySpace even-only shift all exact".into())
 }
 
 // ---------------------------------------------------------------------------

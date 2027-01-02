@@ -79,7 +79,7 @@ pub(super) struct Regard<'a>(sim_world::Regard<'a>);
 impl<'a> Regard<'a> {
     pub(super) fn of(level: &'a super::Level, state: &'a crate::script::State) -> Regard<'a> {
         Regard(sim_world::Regard::of(
-            level.module.as_deref().map(|module| &module.repute),
+            level.repute(),
             &state.reputation,
             &state.factions,
         ))

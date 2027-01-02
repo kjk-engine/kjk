@@ -44,6 +44,7 @@ use bevy::render::render_resource::{
 use bevy::render::renderer::RenderDevice;
 use bevy::render::storage::{GpuShaderBuffer, ShaderBuffer};
 use bevy::shader::{ShaderDefVal, ShaderRef};
+use std::sync::Arc;
 
 #[cfg(feature = "probes")]
 use asset_odyssey::texture::TextureFacts;
@@ -553,6 +554,22 @@ impl Plugin for OdysseyMaterialPlugin {
                 &crate::rain::RAIN_MAP_PARAMS,
                 kjk_game::shader_data::buffer_of(&crate::rain::RainMapParams::unweathered()),
             );
+        // The sun outside of a ship, which a material in its rooms binds
+        // (`WindowsBound`). It has no window until such rooms are drawn.
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &kjk_game::exterior_sun::EXTERIOR_SUN,
+                kjk_game::shader_data::buffer_of(&kjk_game::exterior_sun::ExteriorSun::default()),
+            );
+        let _ = app
+            .world_mut()
+            .resource_mut::<Assets<ShaderBuffer>>()
+            .insert(
+                &NO_CUT,
+                kjk_game::shader_data::buffer_of(&kjk_game::doorway_cut::Cut::default()),
+            );
         kjk_game::dangly::init_sway(app);
         app.init_resource::<AreaLights>()
             .init_resource::<Animated>()
@@ -696,6 +713,76 @@ pub struct OdysseyParams {
     pub switches: u32,
 }
 
+/// How a surface is drawn while a doorway leads from the shown cell into
+/// another one (`doorway_view`).
+#[derive(Clone, Debug)]
+pub struct ThroughDoorway {
+    /// The doorways that it is cut at (`kjk_game::doorway_cut::Cut`).
+    pub cut: Handle<ShaderBuffer>,
+    /// The light of the other cell, for a surface in it. None for a surface
+    /// of the shown cell.
+    pub own: Option<CellLight>,
+}
+
+/// The light of a cell that is seen through a doorway. A surface in it
+/// binds these instead of the lists of the shown cell. All places in them
+/// count from the middle of that cell and along its axes.
+#[derive(Clone, Debug)]
+pub struct CellLight {
+    pub lights: Handle<ShaderBuffer>,
+    pub shadows: Handle<ShaderBuffer>,
+    pub boxes: Handle<ShaderBuffer>,
+    pub probes: Handle<ShaderBuffer>,
+    /// The grid of its fitted lights.
+    pub fitted: Handle<ShaderBuffer>,
+    /// The sun that shines through its windows.
+    pub exterior_sun: Handle<ShaderBuffer>,
+    /// The shores of its water.
+    pub water_sdf: Handle<Image>,
+    pub water_sdf_params: Handle<ShaderBuffer>,
+}
+
+/// The ambient light and the fog of a cell, as a material has them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CellAir {
+    pub ambient: Vec4,
+    /// The colour of the fog, and then where it begins and ends.
+    pub fog: Option<(Vec4, Vec4)>,
+}
+
+impl CellAir {
+    pub fn of(scene: &kjk_game::viewer::LoadedScene) -> CellAir {
+        CellAir {
+            ambient: Vec3::from_array(scene.ambient).extend(1.0),
+            fog: scene.fog.as_ref().map(|fog| {
+                let colour = Vec3::from_array(fog.color).extend(1.0);
+                (colour, Vec4::new(fog.near, fog.far, 0.0, 0.0))
+            }),
+        }
+    }
+}
+
+impl Default for CellLight {
+    /// The lists of the shown cell.
+    fn default() -> CellLight {
+        CellLight {
+            lights: AREA_LIGHTS,
+            shadows: kjk_game::shadows::AREA_SHADOWS,
+            boxes: kjk_game::shadows::AREA_BOXES,
+            probes: kjk_game::light_probes::AREA_PROBES,
+            fitted: crate::fitted_lights::grid_handle(),
+            exterior_sun: kjk_game::exterior_sun::EXTERIOR_SUN,
+            water_sdf: kjk_game::water_sdf::WATER_SDF,
+            water_sdf_params: kjk_game::water_sdf::WATER_SDF_PARAMS,
+        }
+    }
+}
+
+/// A cut that leaves nothing out. The stand-ins of the pipeline warm-up bind
+/// it (`warmup_stand_in`), and so does the grass that is away from every
+/// doorway (`crates/game_grass`).
+pub const NO_CUT: Handle<ShaderBuffer> = uuid_handle!("7c2f0e5b-4a19-4d83-b6e0-93d15fa8c472");
+
 /// An Odyssey mesh's material. Its bind group is made by hand
 /// (`AsBindGroup` below). It binds what `OdysseyBound` binds. When the
 /// structures are available (`kjk_game::render_options::available`), it also binds
@@ -748,6 +835,13 @@ pub struct OdysseyMaterial {
     /// sets the area's fog or rain. None in every other area. Boxed, as the
     /// maps are.
     pub weather: Option<Box<WeatherParams>>,
+    /// It is in the rooms of a ship, so the area's sun reaches it through
+    /// the windows alone (`WindowsBound`, `AreaLight::windowed`).
+    pub windowed: bool,
+    /// How it is cut at the doorways that lead into another cell, for a
+    /// surface near one or behind one (`DoorwayBound`). None for every
+    /// other surface.
+    pub doorway: Option<Arc<ThroughDoorway>>,
     /// Its tint's colour is multiplied by the colour of its `ANIMATED` slot
     /// (`Animated::tint`), such as a look file's steam puff lit by the fog
     /// grid's lamps (`SLOT_TINT`).
@@ -964,29 +1058,82 @@ impl WeatherParams {
     }
 }
 
-/// The layout of a material with maps, with weather, or with both:
-/// `material`'s, the material layout every other material has, with
-/// `MapsBound`'s and `WeatherBound`'s bindings added.
-fn extended(
-    material: &BindGroupLayoutDescriptor,
+/// What a material in the rooms of a ship binds besides `OdysseyBound`
+/// (`OdysseyMaterial::windowed`). Its binding is in the layout of such a
+/// material alone (`extended`).
+#[derive(AsBindGroup)]
+pub struct WindowsBound {
+    #[storage(44, read_only)]
+    exterior_sun: Handle<ShaderBuffer>,
+}
+
+/// What a material near a doorway into another cell, or behind it, binds
+/// besides `OdysseyBound` (`OdysseyMaterial::doorway`). Its binding is in
+/// the layout of such a material alone (`extended`).
+#[derive(AsBindGroup)]
+pub struct DoorwayBound {
+    #[storage(45, read_only)]
+    doorway: Handle<ShaderBuffer>,
+}
+
+/// What a material binds besides `OdysseyBound`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Extras {
+    /// `MapsBound`.
     maps: bool,
+    /// `WeatherBound`.
     weather: bool,
-) -> BindGroupLayoutDescriptor {
-    let mut entries = material.entries.clone();
-    if maps {
-        entries.extend(maps_entries());
+    /// `WindowsBound`.
+    windowed: bool,
+    /// `DoorwayBound`.
+    doorway: bool,
+}
+
+impl Extras {
+    fn any(self) -> bool {
+        self.maps || self.weather || self.windowed || self.doorway
     }
-    if weather {
+}
+
+/// The layout of a material with extras: `material`'s, the material layout
+/// every other material has, with the extras' bindings added.
+fn extended(material: &BindGroupLayoutDescriptor, extras: Extras) -> BindGroupLayoutDescriptor {
+    let mut entries = material.entries.clone();
+    let mut label = String::from("OdysseyMaterial");
+    if extras.maps {
+        entries.extend(maps_entries());
+        label.push_str(" maps");
+    }
+    if extras.weather {
         entries.extend(weather_entries());
+        label.push_str(" weather");
+    }
+    if extras.windowed {
+        entries.push(list_entry(44));
+        label.push_str(" windows");
+    }
+    if extras.doorway {
+        entries.push(list_entry(45));
+        label.push_str(" doorway");
     }
     BindGroupLayoutDescriptor {
-        label: match (maps, weather) {
-            (true, true) => "OdysseyMaterial maps weather",
-            (true, false) => "OdysseyMaterial maps",
-            _ => "OdysseyMaterial weather",
-        }
-        .into(),
+        label: label.into(),
         entries,
+    }
+}
+
+/// The binding of `WindowsBound` or of `DoorwayBound`, read by the fragment
+/// stage alone.
+fn list_entry(binding: u32) -> BindGroupLayoutEntry {
+    BindGroupLayoutEntry {
+        binding,
+        visibility: ShaderStages::FRAGMENT,
+        ty: BindingType::Buffer {
+            ty: BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
     }
 }
 
@@ -1156,7 +1303,7 @@ impl OdysseyMaterial {
 
 impl OdysseyMaterial {
     fn bound(&self) -> OdysseyBound {
-        OdysseyBound {
+        let bound = OdysseyBound {
             #[cfg(not(feature = "disk-shaders"))]
             params: self.params,
             #[cfg(feature = "disk-shaders")]
@@ -1194,6 +1341,19 @@ impl OdysseyMaterial {
             lookdev_texture_2: crate::lookdev::SPARE_TEXTURES[2].clone(),
             #[cfg(feature = "disk-shaders")]
             lookdev_texture_3: crate::lookdev::SPARE_TEXTURES[3].clone(),
+        };
+        let Some(own) = self.cell_light() else {
+            return bound;
+        };
+        OdysseyBound {
+            lights: own.lights.clone(),
+            shadows: own.shadows.clone(),
+            boxes: own.boxes.clone(),
+            probes: own.probes.clone(),
+            fitted: own.fitted.clone(),
+            water_sdf: own.water_sdf.clone(),
+            water_sdf_params: own.water_sdf_params.clone(),
+            ..bound
         }
     }
 }
@@ -1216,6 +1376,36 @@ impl OdysseyMaterial {
             rain_map_params: crate::rain::RAIN_MAP_PARAMS,
             puddle_map: crate::rain::PUDDLE_MAP,
         })
+    }
+
+    fn windows_bound(&self) -> Option<WindowsBound> {
+        self.windowed.then(|| WindowsBound {
+            exterior_sun: self
+                .cell_light()
+                .map_or(kjk_game::exterior_sun::EXTERIOR_SUN, |own| {
+                    own.exterior_sun.clone()
+                }),
+        })
+    }
+
+    fn doorway_bound(&self) -> Option<DoorwayBound> {
+        Some(DoorwayBound {
+            doorway: self.doorway.as_ref()?.cut.clone(),
+        })
+    }
+
+    /// The light of its own cell, for a surface seen through a doorway.
+    fn cell_light(&self) -> Option<&CellLight> {
+        self.doorway.as_ref()?.own.as_ref()
+    }
+
+    fn extras(&self) -> Extras {
+        Extras {
+            maps: self.maps.is_some(),
+            weather: self.weather.is_some(),
+            windowed: self.windowed,
+            doorway: self.doorway.is_some(),
+        }
     }
 }
 
@@ -1300,7 +1490,7 @@ impl AsBindGroup for OdysseyMaterial {
         force_no_bindless: bool,
         output: &mut BindGroupBuilder,
     ) -> Result<(), AsBindGroupError> {
-        if kjk_game::render_options::available() || self.maps.is_some() || self.weather.is_some() {
+        if kjk_game::render_options::available() || self.extras().any() {
             return Err(AsBindGroupError::CreateBindGroupDirectly);
         }
         self.bound()
@@ -1318,12 +1508,8 @@ impl AsBindGroup for OdysseyMaterial {
     ) -> Result<PreparedBindGroup, AsBindGroupError> {
         let maps = self.maps_bound();
         let weather = self.weather_bound();
-        let layout = if maps.is_some() || weather.is_some() {
-            cache.get_bind_group_layout(&extended(
-                layout_descriptor,
-                maps.is_some(),
-                weather.is_some(),
-            ))
+        let layout = if self.extras().any() {
+            cache.get_bind_group_layout(&extended(layout_descriptor, self.extras()))
         } else {
             cache.get_bind_group_layout(layout_descriptor)
         };
@@ -1345,6 +1531,12 @@ impl AsBindGroup for OdysseyMaterial {
                     rain_map_sampler(device),
                 ),
             ));
+        }
+        if let Some(windows) = self.windows_bound() {
+            windows.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
+        }
+        if let Some(doorway) = self.doorway_bound() {
+            doorway.build_bind_group(&layout, device, &mut param.0, false, &mut builder)?;
         }
         // Bevy 0.20 binds a stand-in for a shader buffer that is not on the
         // card yet, and makes the bind group anew once it is. This bind
@@ -1744,6 +1936,8 @@ impl OdysseyMaterial {
             dir_lightmap: None,
             maps: None,
             weather: None,
+            windowed: area.windowed,
+            doorway: None,
             slot_tint: false,
             surface,
             culled: false,
@@ -1965,6 +2159,14 @@ impl OdysseyMaterial {
         self.dir_lightmap = None;
         self.maps = None;
         self.weather = None;
+        self.windowed = false;
+        // A prepass reads the cut alone.
+        self.doorway = self.doorway.map(|doorway| {
+            Arc::new(ThroughDoorway {
+                cut: doorway.cut.clone(),
+                own: None,
+            })
+        });
         self.motion_only = true;
         self
     }
@@ -2059,6 +2261,9 @@ impl OdysseyMaterial {
             slot_tint: self.slot_tint,
             room: !particles && flag(ROOM),
             unlit: !particles && flag(UNLIT),
+            windowed: self.windowed,
+            doorway: self.doorway.is_some(),
+            doorway_own: self.cell_light().is_some(),
         }
     }
 
@@ -2177,6 +2382,13 @@ impl OdysseyMaterial {
             }));
         }
         mat.slot_tint = spec.slot_tint;
+        mat.windowed = spec.windowed;
+        mat.doorway = spec.doorway.then(|| {
+            Arc::new(ThroughDoorway {
+                cut: NO_CUT,
+                own: spec.doorway_own.then(CellLight::default),
+            })
+        });
         mat
     }
 
@@ -2255,6 +2467,7 @@ impl OdysseyMaterial {
     /// start, also when it is drawn as a substitute already.
     pub(crate) fn substituted(&self, substitute: Substitute) -> OdysseyMaterial {
         let mut material = self.own_look().as_surface(substitute.surface);
+        material.doorway = self.doorway.clone();
         material.culled = substitute.culled;
         if substitute.plain {
             material.maps = None;
@@ -2319,10 +2532,39 @@ impl OdysseyMaterial {
     /// material, such as a cut body's halves or a fading creature's
     /// meshes, copies it with this, so that the copy is not left with a
     /// substitute that nothing puts back.
+    ///
+    /// The copy is not cut at a doorway (`doorway`). `doorway_view` cuts it
+    /// again where it has to be.
     pub fn own_look(&self) -> OdysseyMaterial {
         let mut own = self.clone();
         own.put_back();
+        own.doorway = None;
         own
+    }
+
+    /// A copy of it with its own look, cut at a doorway into another cell.
+    /// `air` is there for somebody of that cell whose material was made for
+    /// the shown one. They get the ambient light and the fog of their cell.
+    pub(crate) fn through(&self, doorway: ThroughDoorway, air: Option<&CellAir>) -> Self {
+        let mut copy = self.own_look();
+        if doorway.own.is_some() {
+            // The rain and the puddles are those of the shown cell.
+            copy.weather = None;
+        }
+        if let Some(air) = air {
+            let params = &mut copy.params;
+            params.world_ambient = air.ambient;
+            // The light probes of their cell do not know them.
+            params.flags &= !PROBED;
+            if params.flags & FOG != 0 {
+                match air.fog {
+                    Some(fog) => (params.fog_color, params.fog_range) = fog,
+                    None => params.flags &= !FOG,
+                }
+            }
+        }
+        copy.doorway = Some(Arc::new(doorway));
+        copy
     }
 
     /// Its own surface, also while it is drawn as a substitute.
@@ -3768,6 +4010,13 @@ pub(crate) struct WarmupSpec {
     /// The material is unlit (`UNLIT`). It is always off for particles,
     /// because their pipelines read the flag only through `plain_unlit`.
     pub unlit: bool,
+    /// The sun reaches the material through the windows of a ship
+    /// (`EXTERIOR_SUN`).
+    pub windowed: bool,
+    /// The material is cut at a doorway into another cell (`DOORWAY`).
+    pub doorway: bool,
+    /// The material is in the cell behind a doorway (`DOORWAY_OWN`).
+    pub doorway_own: bool,
 }
 
 /// The flags a substitute may change (`OdysseyMaterial::substituted`): the
@@ -3817,6 +4066,8 @@ impl WarmupSpec {
             paint_coat: false,
             weather: false,
             wet: false,
+            windowed: false,
+            doorway_own: false,
             ..self
         }
     }
@@ -3909,6 +4160,15 @@ pub struct OdysseyKey {
     /// Its tint is multiplied by its `ANIMATED` slot's colour
     /// (`OdysseyMaterial::slot_tint`, `SLOT_TINT`).
     slot_tint: bool,
+    /// Binds `WindowsBound` (`OdysseyMaterial::windowed`), and takes the
+    /// sun's light through the windows of a ship (`EXTERIOR_SUN`).
+    windowed: bool,
+    /// Binds `DoorwayBound` (`OdysseyMaterial::doorway`), and is cut at the
+    /// doorways into another cell (`DOORWAY`).
+    doorway: bool,
+    /// Is lit in the cell behind a doorway, by the lights of that cell
+    /// (`DOORWAY_OWN`).
+    doorway_own: bool,
 }
 
 impl OdysseyKey {
@@ -3944,6 +4204,9 @@ impl OdysseyKey {
         let enhanced =
             kjk_game::rolloff::enhanced_in_shaders() && material.lights.id() == AREA_LIGHTS.id();
         let split = split_shaders_enabled();
+        // The structures that rays are traced against hold the shown cell
+        // alone, so the cell behind a doorway is lit without them.
+        let doorway_own = material.cell_light().is_some();
         OdysseyKey {
             blend: surface_blend,
             depth_write,
@@ -3969,11 +4232,13 @@ impl OdysseyKey {
             ocean_shore: material.params.flags & (OPAQUE_WATER | SHORE_WATER) != 0,
             fitted: kjk_game::light_mode::in_shaders(),
             enhanced,
-            traced: kjk_game::render_options::traced_in_shaders(),
+            traced: kjk_game::render_options::traced_in_shaders() && !doorway_own,
             rt_direct: kjk_game::render_options::rt_direct_in_shaders()
+                && !doorway_own
                 && !particles
                 && material.params.flags & ROOM != 0,
             compute_shadows: kjk_game::render_options::compute_shadow_rays_in_shaders()
+                && !doorway_own
                 && !particles
                 && depth_write
                 && surface_blend.is_none()
@@ -4023,6 +4288,9 @@ impl OdysseyKey {
             weather: material.weather.is_some(),
             wet: enhanced && !particles && material.weather.as_deref().is_some_and(|w| w.wets()),
             slot_tint: material.slot_tint,
+            windowed: material.windowed,
+            doorway: material.doorway.is_some(),
+            doorway_own,
         }
     }
 
@@ -4346,6 +4614,9 @@ impl Material for OdysseyMaterial {
             // The shader cuts at `PUNCH_THROUGH_CUT` (`PUNCH_THROUGH`),
             // whatever the mask's number.
             Surface::Cutout => AlphaMode::Mask(0.5),
+            // A doorway cuts it in the prepass too. Bevy draws an opaque
+            // surface there without a fragment stage.
+            _ if self.doorway.is_some() => AlphaMode::Mask(0.5),
             _ => AlphaMode::Opaque,
         }
     }
@@ -4398,11 +4669,17 @@ impl Material for OdysseyMaterial {
         // A material with maps binds the layout with maps, so its pipelines
         // must take it where they take the material's layout. A depth-only
         // prepass that reads no material takes an empty layout instead.
-        if (key.maps || key.weather)
+        let extras = Extras {
+            maps: key.maps,
+            weather: key.weather,
+            windowed: key.windowed,
+            doorway: key.doorway,
+        };
+        if extras.any()
             && let Some(material) = descriptor.layout.get_mut(3)
             && material.label == <OdysseyMaterial as AsBindGroup>::label()
         {
-            *material = extended(material, key.maps, key.weather);
+            *material = extended(material, extras);
         }
         let defs = &descriptor.vertex.shader_defs;
         let prepass = defs.contains(&"PREPASS_PIPELINE".into());
@@ -4441,6 +4718,9 @@ impl Material for OdysseyMaterial {
                 }
                 if key.near_cut {
                     fragment.shader_defs.push("NEAR_CUT".into());
+                }
+                if key.doorway {
+                    fragment.shader_defs.push("DOORWAY".into());
                 }
                 if write_surface_id {
                     fragment.shader_defs.push("COMPUTE_SHADOW_RAYS".into());
@@ -4606,6 +4886,15 @@ impl Material for OdysseyMaterial {
             }
             if key.weather {
                 fragment.shader_defs.push("MATERIAL_WEATHER".into());
+            }
+            if key.windowed {
+                fragment.shader_defs.push("EXTERIOR_SUN".into());
+            }
+            if key.doorway {
+                fragment.shader_defs.push("DOORWAY".into());
+            }
+            if key.doorway_own {
+                fragment.shader_defs.push("DOORWAY_OWN".into());
             }
             if tiled_lights_enabled() && !key.particles {
                 fragment.shader_defs.push("TILED_LIGHTS".into());

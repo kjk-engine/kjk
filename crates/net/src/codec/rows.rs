@@ -9,6 +9,8 @@
 //!           varint(len) head
 //!           varint(count), then for each row u32 id and its hash
 //!           varint(len) tail
+//!           varint(count), then for each craft u32 id and its hash
+//!           varint(len) shots, varint(len) tail end
 //!           the hashes of the 9 shared parts (`sim::Parts::shared`)
 //!           the digest and the highest id of the modules left
 //!           the hash of the visitors, if there are any (`visitors`)
@@ -30,6 +32,10 @@
 //! wait are sent (`CellState::waiting`, `session::msg`). A client that gets a
 //! row in an older state than it had before keeps the newer one
 //! (`CellRebuilt::newest`).
+//!
+//! A craft that the receiver only sees keeps the body that it has in the base (`CraftPick`).
+//! Its rounded place goes behind the check (`session::drawn`), and the client puts it into
+//! `CellRebuilt::shown`.
 
 use std::cell::RefCell;
 use std::collections::hash_map::Entry;
@@ -48,7 +54,7 @@ use super::frame::proved;
 use super::visitors::RowVisitors;
 use super::{
     Check, CodecError, FrameHeader, Reader, Rebuilt, decode, decode_blob, encode_blob, encode_row,
-    encode_with, put_varint, unpack,
+    encode_with, put_varint, some_shots, unpack,
 };
 
 /// The first 16 bytes of a BLAKE3 hash.
@@ -83,8 +89,9 @@ pub struct CellState {
     /// The frame's bytes (`sim::cell_frame_bytes`).
     pub frame: Arc<[u8]>,
     pub check: Check,
-    /// The hash of each row of `parts`.
+    /// The hash of each row of `parts`, and of each of its crafts.
     rows: Arc<[PartHash]>,
+    crafts: Arc<[PartHash]>,
     visitors: RowVisitors,
     /// The hashes of `Parts::shared`.
     shared: [PartHash; 9],
@@ -99,6 +106,46 @@ pub enum Pick {
     Now(usize),
     /// The state that the receiver has already. The row's change waits.
     Kept(usize),
+    /// The same for a craft that the receiver only sees. The client is not told that the row
+    /// waits, because it works out the row from the craft.
+    Drawn(usize),
+}
+
+/// What a receiver's view has of a craft.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CraftPick {
+    /// The newest state.
+    Now,
+    /// The body that the receiver has already. This is the craft's place there. With `rest` the
+    /// newest state of the other components goes, which has to be of the same components.
+    Drawn { had: usize, rest: bool },
+}
+
+/// The hashes of `rows`. `known` are lists of rows with their hashes. A row that is in one of
+/// them in the same memory is not hashed again.
+fn row_hashes(rows: &[EntityPart], known: &[(&[EntityPart], &[PartHash])]) -> Arc<[PartHash]> {
+    let mut record = Vec::new();
+    let ids = || rows.iter().map(|row| row.id);
+    let mut places: Vec<_> = (known.iter())
+        .map(|(rows, hashes)| (rows, hashes, sim::places(rows, ids())))
+        .collect();
+    (rows.iter())
+        .map(|row| {
+            let mut found = None;
+            for (rows, hashes, places) in &mut places {
+                let at = places.next().flatten();
+                let same = at.filter(|&at| rows[at].is(row));
+                found = found.or(same.map(|at| hashes[at]));
+            }
+            found.unwrap_or_else(|| {
+                record.clear();
+                for part in [&row.hot, &row.cold, &row.mods] {
+                    put_bytes(&mut record, part);
+                }
+                part_hash(&record)
+            })
+        })
+        .collect()
 }
 
 impl CellState {
@@ -131,29 +178,18 @@ impl CellState {
         frame: Arc<[u8]>,
         before: Option<&CellState>,
     ) -> CellState {
-        let known: &[EntityPart] = before.map_or(&[], |before| &before.parts.entities);
-        let ids = parts.entities.iter().map(|row| row.id);
-        let mut record = Vec::new();
-        let rows = (parts.entities.iter().zip(sim::places(known, ids)))
-            .map(|(row, at)| match (before, at) {
-                (Some(before), Some(at)) if known[at].is(row) => before.rows[at],
-                _ => {
-                    record.clear();
-                    for part in [&row.hot, &row.cold, &row.mods] {
-                        put_bytes(&mut record, part);
-                    }
-                    part_hash(&record)
-                }
-            })
-            .collect();
-        CellState::with_rows(tick, parts, rows, visitors, frame, before)
+        let known = before.map(|before| (&before.parts.entities[..], &before.rows[..]));
+        let rows = row_hashes(&parts.entities, known.as_slice());
+        let known = before.map(|before| (&before.parts.crafts[..], &before.crafts[..]));
+        let crafts = row_hashes(&parts.crafts, known.as_slice());
+        CellState::with_rows(tick, parts, [rows, crafts], visitors, frame, before)
     }
 
-    /// `made`, with the hashes of the rows known.
+    /// `made`, with the hashes of the rows and of the crafts known.
     fn with_rows(
         tick: u64,
         parts: Parts,
-        rows: Arc<[PartHash]>,
+        [rows, crafts]: [Arc<[PartHash]>; 2],
         visitors: RowVisitors,
         frame: Arc<[u8]>,
         before: Option<&CellState>,
@@ -170,12 +206,18 @@ impl CellState {
             outline.clear();
             put_bytes(outline, &frame);
             put_bytes(outline, &parts.head);
-            put_varint(outline, rows.len() as u64);
-            for (row, hash) in parts.entities.iter().zip(rows.iter()) {
-                outline.extend_from_slice(&row.id.0.to_le_bytes());
-                outline.extend_from_slice(hash);
-            }
+            let put_rows = |rows: &[EntityPart], hashes: &[PartHash], outline: &mut Vec<u8>| {
+                put_varint(outline, rows.len() as u64);
+                for (row, hash) in rows.iter().zip(hashes) {
+                    outline.extend_from_slice(&row.id.0.to_le_bytes());
+                    outline.extend_from_slice(hash);
+                }
+            };
+            put_rows(&parts.entities, &rows, outline);
             put_bytes(outline, &parts.tail);
+            put_rows(&parts.crafts, &crafts, outline);
+            put_bytes(outline, &parts.shots);
+            put_bytes(outline, &parts.tail_end);
             outline.extend_from_slice(shared.as_flattened());
             outline.extend_from_slice(&parts.stash.digest());
             outline.extend_from_slice(&parts.stash.ids_end().to_le_bytes());
@@ -190,6 +232,7 @@ impl CellState {
             parts: Arc::new(parts),
             frame,
             rows,
+            crafts,
             visitors,
             shared,
             waiting: Arc::default(),
@@ -243,6 +286,9 @@ impl CellState {
     pub fn shows_what(&self, other: &CellState) -> bool {
         let (rows, others) = (&self.parts.entities, &other.parts.entities);
         self.rows == other.rows
+            && self.crafts == other.crafts
+            && self.parts.shots == other.parts.shots
+            && self.parts.tail_end == other.parts.tail_end
             && self.visitors.bytes == other.visitors.bytes
             && self.shared == other.shared
             && self.parts.tail == other.parts.tail
@@ -262,7 +308,22 @@ impl CellState {
         picks: &[Pick],
         redacted: Option<&Redacted>,
     ) -> CellState {
+        self.view_drawn(base, picks, (&[], None), redacted)
+    }
+
+    /// `view` for a receiver who only sees some of the crafts. `crafts` has a pick for each craft
+    /// of `redacted`, or of this state without it. It is empty when all of them go as they are.
+    /// `shots` are the places of the shots that go, or None when all of them do.
+    pub fn view_drawn(
+        &self,
+        base: Option<&CellState>,
+        picks: &[Pick],
+        (crafts, shots): (&[CraftPick], Option<&[usize]>),
+        redacted: Option<&Redacted>,
+    ) -> CellState {
         let whole = redacted.is_none()
+            && shots.is_none()
+            && crafts.iter().all(|pick| *pick == CraftPick::Now)
             && picks.len() == self.rows.len()
             && (picks.iter().enumerate()).all(|(at, pick)| *pick == Pick::Now(at));
         if whole {
@@ -282,7 +343,8 @@ impl CellState {
                     });
                     (base, at)
                 }
-                (Pick::Kept(_), _, _) => continue,
+                (Pick::Drawn(at), Some(base), _) => (base, at),
+                (Pick::Kept(_) | Pick::Drawn(_), _, _) => continue,
             };
             entities.push(state.parts.entities[at].clone());
             rows.push(state.rows[at]);
@@ -299,13 +361,31 @@ impl CellState {
         );
         let known = base.map(|base| &base.visitors);
         let visitors = RowVisitors::among(&self.visitors.who, &entities, known);
-        let parts = parts_with(&self.parts, entities, redacted);
+        let mut parts = parts_with(&self.parts, entities, redacted);
+        for (row, pick) in parts.crafts.iter_mut().zip(crafts) {
+            if let (CraftPick::Drawn { had, rest }, Some(base)) = (pick, base) {
+                let old = &base.parts.crafts[*had];
+                row.hot = old.hot.clone();
+                if !rest {
+                    row.cold = old.cold.clone();
+                }
+            }
+        }
+        if let Some(shots) = shots {
+            parts.shots = some_shots(&parts.shots, shots);
+        }
+        let own = (&self.parts.crafts[..], &self.crafts[..]);
+        let known = base.map(|base| (&base.parts.crafts[..], &base.crafts[..]));
+        let crafts = match known {
+            Some(known) => row_hashes(&parts.crafts, &[own, known]),
+            None => row_hashes(&parts.crafts, &[own]),
+        };
         CellState {
             waiting: waiting.into(),
             ..CellState::with_rows(
                 self.tick,
                 parts,
-                rows.into(),
+                [rows.into(), crafts],
                 visitors,
                 self.frame.clone(),
                 Some(self),
@@ -320,11 +400,17 @@ impl CellState {
 pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Redacted>) -> Parts {
     let mut mod_components = whole.mod_components.clone();
     if sim::components::has_mod_sections(&mod_components) {
-        mod_components = sim::components::recompute_parts_headers(&mod_components, &entities);
+        mod_components = match redacted {
+            Some(told) => told.mod_components(whole, &entities),
+            None => sim::components::recompute_parts_headers(&mod_components, &entities, |_| true),
+        };
     }
     Parts {
-        head: whole.head.clone(),
+        head: redacted.map_or_else(|| whole.head.clone(), |told| told.head(whole)),
         tail: redacted.map_or(&whole.tail, |told| &told.tail).clone(),
+        crafts: redacted.map_or(&whole.crafts, |told| &told.crafts).clone(),
+        shots: redacted.map_or(&whole.shots, |told| &told.shots).clone(),
+        tail_end: whole.tail_end.clone(),
         tail_cold: match redacted {
             Some(redacted) => redacted.tail_cold(whole),
             None => whole.tail_cold.clone(),
@@ -333,6 +419,8 @@ pub fn parts_with(whole: &Parts, entities: Vec<EntityPart>, redacted: Option<&Re
         authority_components: sim::components::empty_sections_bytes(),
         authority_kv: sim::kv::empty_kv_bytes(),
         deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
+        contacts: Parts::default().contacts,
+        mod_data: Default::default(),
         stash: whole.stash.clone(),
         entities,
         mod_components,
@@ -462,8 +550,12 @@ pub struct CellRebuilt {
     pub frame: CellFrame,
     /// The snapshot as the host sent it, which is the base for later ones. A
     /// row that waits is older there than what the client may have drawn, so
-    /// entities are drawn from `newest`.
+    /// entities are drawn from `newest`. The crafts that the player only sees
+    /// have old places there.
     pub snapshot: Arc<Snapshot>,
+    /// `snapshot` with the places of those crafts (`session::drawn`). It is
+    /// what the client draws, and what it predicts from.
+    pub shown: Arc<Snapshot>,
     /// For each row of `state.waiting` the newest state that the client has
     /// seen up to this snapshot.
     seen: Vec<Seen>,
@@ -482,6 +574,7 @@ impl CellRebuilt {
             state,
             frame,
             snapshot: last.snapshot.clone(),
+            shown: last.snapshot.clone(),
             seen: Vec::new(),
         }
     }
@@ -495,7 +588,7 @@ impl CellRebuilt {
     fn newest_at(&self, at: usize) -> (u64, &EntityState) {
         match self.seen_at(at) {
             Some(seen) => (seen.since, &seen.entity),
-            None => (self.state.tick, &self.snapshot.entities[at]),
+            None => (self.state.tick, &self.shown.entities[at]),
         }
     }
 
@@ -526,7 +619,7 @@ impl CellRebuilt {
         };
         let way = now.since(self.frame.moved_steps);
         let enters = enters.map(|at| way.inverse().apply_metres(at));
-        let mut few = sim::interest::near(&self.snapshot, own, enters);
+        let mut few = sim::interest::near(&self.shown, own, enters);
         for entity in &mut few.entities {
             let seen = self.place(entity.id).and_then(|at| self.seen_at(at));
             if let Some(seen) = seen {
@@ -546,7 +639,7 @@ impl CellRebuilt {
         self.seen_at(at).cloned().unwrap_or_else(|| Seen {
             since: self.state.tick,
             moved_steps: self.frame.moved_steps,
-            entity: Arc::new(self.snapshot.entities[at]),
+            entity: Arc::new(self.shown.entities[at]),
         })
     }
 
@@ -659,10 +752,12 @@ pub fn rebuild_state(
             seen.expect("a row that waits is the base's own")
         })
         .collect();
+    let snapshot = Arc::new(snapshot);
     Ok(CellRebuilt {
         state,
         frame,
-        snapshot: Arc::new(snapshot),
+        shown: snapshot.clone(),
+        snapshot,
         seen,
     })
 }

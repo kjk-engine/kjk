@@ -475,7 +475,9 @@ fn said(heard: &Heard, sound: Option<SoundAt>, walls: bool) -> String {
         heard.distance,
         percent(heard.way.loud()),
         percent(heard.way.high()),
-    ) + &said_route(heard).map_or(String::new(), |route| format!("\n{route}"))
+    ) + said_route(heard)
+        .map_or(String::new(), |route| format!("\n{route}"))
+        .as_str()
 }
 
 /// The colour of a line to a sound: `wall` of it is hidden.

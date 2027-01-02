@@ -66,7 +66,8 @@ use super::locks::lines;
 use crate::action::Action;
 use crate::combat::sheet::skills;
 use crate::input::{Seat, TickInput};
-use crate::inventory::{Catalog, PARTY};
+use crate::inventory::Catalog;
+use crate::kept::KeepsQueries as _;
 use crate::math::flat_distance as across;
 use crate::module::{ObjectData, Standing};
 use crate::notice::{Explosion, Notice, Sound};
@@ -251,7 +252,7 @@ pub(crate) fn spring(
     }
     if !found.key.is_empty() {
         let holder = if character.party {
-            PARTY
+            state.pack_of(creature.id.0)
         } else {
             creature.id.0
         };
@@ -331,7 +332,9 @@ pub(super) fn shootable_bodies_with_rules<'a>(
 ) -> Vec<collision::Body> {
     use crate::module::ObjectKind;
     use collision::{Body, Contents};
-    let table = level.module().map_or(&[][..], |module| &module.traps[..]);
+    let table = level
+        .script_module()
+        .map_or(&[][..], |module| &module.traps[..]);
     let mut out: Vec<Body> = mines
         .filter(|(_, object, _)| object.kind == ObjectKind::Trigger)
         .filter_map(|(id, object, placed)| {
@@ -613,28 +616,34 @@ fn disarmable(view: &View, state: &State, target: &Thing, book: &rules::RuleBook
 /// the character's own sheet, and `fighter` holds what changes it at
 /// `now_ms`. The catalog and `traps.2da` are those of `level`.
 pub fn next_kit(
-    goods: &crate::inventory::Goods,
+    (goods, who): (&crate::inventory::Goods, crate::SimId),
     level: &Level,
     (worn, fighter): (&crate::combat::sheet::Sheet, &crate::combat::Fighter),
     now_ms: u64,
     book: &rules::RuleBook,
 ) -> Option<crate::traps::LaidKit> {
-    let (library, module) = level.scripts().zip(level.module())?;
+    let (library, module) = level.scripts().zip(level.script_module())?;
     let now = crate::combat::effects::sheet_now_with_rules(*worn, fighter, now_ms, book);
     let in_combat = fighter.in_combat(now_ms);
     let reach = character_reach(library, (worn, &now), in_combat, book);
     let picked = worn.picks.mine;
-    crate::traps::laid_kit(goods, library.items(), &module.traps, (reach, picked))
+    let kits = (goods, goods.pack_of(who.0));
+    crate::traps::laid_kit(kits, library.items(), &module.traps, (reach, picked))
 }
 
-/// Each kind of mine kit the party carries (`traps::carried_kits`), with
+/// Each kind of mine kit that `who` can lay (`traps::carried_kits`), with
 /// the catalog and `traps.2da` of `level`: what the power wheel's mine arc
 /// lists.
-pub fn carried_kits(goods: &crate::inventory::Goods, level: &Level) -> Vec<crate::traps::LaidKit> {
-    let Some((library, module)) = level.scripts().zip(level.module()) else {
+pub fn carried_kits(
+    goods: &crate::inventory::Goods,
+    level: &Level,
+    who: crate::SimId,
+) -> Vec<crate::traps::LaidKit> {
+    let Some((library, module)) = level.scripts().zip(level.script_module()) else {
         return Vec::new();
     };
-    crate::traps::carried_kits(goods, library.items(), &module.traps)
+    let kits = (goods, goods.pack_of(who.0));
+    crate::traps::carried_kits(kits, library.items(), &module.traps)
 }
 
 /// A character's best check to lay a mine (`traps::lay_reach`), or none
@@ -664,11 +673,12 @@ fn own(view: &View, state: &State, id: ObjectId) -> bool {
         .is_some_and(|creator| creator.character.is_some_and(|c| c.party))
 }
 
-/// The trap kits the party carries: item id and `traps.2da` row.
-pub(super) fn kits(state: &State, catalog: &Catalog) -> Vec<(u32, u8)> {
+/// The trap kits that `who`, a character of the party, can use
+/// (`State::pack_of`): item id and `traps.2da` row.
+pub(super) fn kits(state: &State, catalog: &Catalog, who: u32) -> Vec<(u32, u8)> {
     state
         .items
-        .held_by(PARTY)
+        .held_by(state.pack_of(who))
         .filter(|(_, item)| item.slot.is_none())
         .filter_map(|(id, item)| Some((id, state.item_facts(catalog, &item.template)?.trap?)))
         .collect()
@@ -730,7 +740,7 @@ pub(crate) fn cancel_laying(world: &mut bevy_ecs::prelude::World) {
     if cancelled_actors.is_empty() {
         return;
     }
-    let mut q = world.query::<(&super::Id, &mut super::Fighting)>();
+    let mut q = world.kept::<(&super::Id, &mut super::Fighting)>();
     for (id, mut fighting) in q.iter_mut(world) {
         if cancelled_actors.contains(&id.0.0)
             && fighting
@@ -772,7 +782,7 @@ fn begin_laying(
             let sheets = (&character.worn, &character.sheet);
             character_reach(library, sheets, character.in_combat, book)
         });
-        let kits = kits(state, library.items());
+        let kits = kits(state, library.items(), body.0);
         let rows = kits.iter().map(|(_, row)| *row);
         let picked = user
             .character
@@ -835,7 +845,7 @@ fn lay(
     let row = state
         .items
         .get(&item)
-        .filter(|kit| kit.holder == PARTY)
+        .filter(|kit| kit.holder == state.pack_of(user.id.0))
         .and_then(|kit| state.item_facts(library.items(), &kit.template))
         .and_then(|facts| facts.trap);
     let Some((row, trap_row)) =
@@ -947,7 +957,7 @@ fn begin_lock_mine(
     let target = super::locks::lock_of(view, index)
         .filter(|(target, facts)| crate::traps::blastable(facts, target.locked == Some(true)));
     let demolitions = total(library, user, skills::DEMOLITIONS);
-    let kits = kits(state, library.items());
+    let kits = kits(state, library.items(), user.id.0);
     let (Some((target, facts)), Some(demolitions)) = (target, demolitions) else {
         return refuse(out, tell);
     };
@@ -1024,7 +1034,7 @@ fn mine_door(
     let row = state
         .items
         .get(&item)
-        .filter(|kit| kit.holder == PARTY)
+        .filter(|kit| kit.holder == state.pack_of(user.id.0))
         .and_then(|kit| state.item_facts(library.items(), &kit.template))
         .and_then(|facts| facts.trap);
     let Some((row, trap_row)) =
@@ -1381,7 +1391,7 @@ pub(crate) fn skill_uses(
                 view,
                 state,
                 out,
-                crate::script::xp::SkillXp::Mine,
+                (user.id, crate::script::xp::SkillXp::Mine),
                 i16::from(shown),
                 book,
             );
@@ -1391,7 +1401,8 @@ pub(crate) fn skill_uses(
                 if let Some(row) = view.module.traps.get(usize::from(found.row))
                     && !row.kit.is_empty()
                 {
-                    state.make_item(library.items(), &row.kit, PARTY, 1, None);
+                    let pack = state.pack_of(user.id.0);
+                    state.make_item(library.items(), &row.kit, pack, 1, None);
                     goods = true;
                 }
                 gone(out, target.id);

@@ -1,0 +1,22 @@
+schema = 1
+record = "kjk.vehicles:pilot/evasive"
+
+# The regular pilot, but with an evasive pattern. No ship of kjk has this pilot.
+[fields]
+model = "fighter"
+sight_m = 6000.0
+reaction_ms = 500
+aim_error_deg = 0.8
+turn_share = 0.7
+fire_angle_deg = 2.5
+fire_range_share = 0.7
+break_m = 120.0
+break_ms = 3500
+chase_m = 450.0
+chaff_m = 600.0
+evade = "spiral"
+evade_m = 900.0
+evade_angle_deg = 8.0
+evade_ms = 4000
+evade_turn_deg = 30.0
+evade_swing_ms = 3000

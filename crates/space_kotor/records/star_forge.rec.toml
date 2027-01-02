@@ -1,0 +1,163 @@
+schema = 1
+
+# The Star Forge, 1,700 m high. KOTOR shows it from the outside only in films and has no model of
+# it, so it is drawn from shapes. Three pairs of blades stand around its core, and it draws the
+# matter of the sun into the column below.
+[[records]]
+record = "kjk.space:vehicle/star_forge"
+[records.fields]
+name = { strref = 21110 }
+mass_kg = 90000000000
+hull = [
+    # The core.
+    { at = [0.0, 0.0, 0.0], half = [215.0, 88.0, 70.0] },
+    { at = [0.0, 0.0, 0.0], half = [215.0, 88.0, 70.0], turn_deg = [45.0, 0.0, 0.0] },
+    { at = [0.0, 0.0, 0.0], half = [215.0, 88.0, 70.0], turn_deg = [90.0, 0.0, 0.0] },
+    { at = [0.0, 0.0, 0.0], half = [215.0, 88.0, 70.0], turn_deg = [135.0, 0.0, 0.0] },
+    { at = [0.0, 0.0, 110.0], half = [135.0, 135.0, 45.0] },
+    { at = [0.0, 0.0, -110.0], half = [135.0, 135.0, 45.0] },
+    { at = [0.0, 0.0, 200.0], half = [85.0, 85.0, 50.0] },
+    { at = [0.0, 0.0, -200.0], half = [85.0, 85.0, 50.0] },
+    { at = [0.0, 0.0, 380.0], half = [28.0, 28.0, 130.0] },
+    { at = [0.0, 0.0, -400.0], half = [30.0, 30.0, 150.0] },
+    # The blades.
+    { at = [160.0, 277.1, 173.3], half = [118.0, 16.0, 86.7], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, 0.0], half = [118.0, 16.0, 86.7], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, -173.3], half = [118.0, 16.0, 86.7], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, 335.0], half = [80.0, 13.0, 95.0], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, 525.0], half = [80.0, 13.0, 95.0], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, 740.0], half = [44.0, 10.0, 120.0], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, -335.0], half = [80.0, 13.0, 95.0], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, -525.0], half = [80.0, 13.0, 95.0], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, 277.1, -740.0], half = [44.0, 10.0, 120.0], turn_deg = [60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, 173.3], half = [118.0, 16.0, 86.7], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, 0.0], half = [118.0, 16.0, 86.7], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, -173.3], half = [118.0, 16.0, 86.7], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, 335.0], half = [80.0, 13.0, 95.0], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, 525.0], half = [80.0, 13.0, 95.0], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, 740.0], half = [44.0, 10.0, 120.0], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, -335.0], half = [80.0, 13.0, 95.0], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, -525.0], half = [80.0, 13.0, 95.0], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [160.0, -277.1, -740.0], half = [44.0, 10.0, 120.0], turn_deg = [-60.0, 0.0, 0.0] },
+    { at = [-320.0, 0.0, 0.0], half = [118.0, 16.0, 260.0] },
+    { at = [-320.0, 0.0, 430.0], half = [80.0, 13.0, 190.0] },
+    { at = [-320.0, 0.0, 740.0], half = [44.0, 10.0, 120.0] },
+    { at = [-320.0, 0.0, -430.0], half = [80.0, 13.0, 190.0] },
+    { at = [-320.0, 0.0, -740.0], half = [44.0, 10.0, 120.0] },
+    # The arm with the dock.
+    { at = [262.0, 0.0, 0.0], half = [50.0, 6.0, 6.0] },
+    { at = [323.0, 0.0, 0.0], half = [12.0, 2.0, 2.0] },
+]
+outside = [
+    # The core.
+    { at = [0.0, 0.0, 0.0], half = [220.0, 220.0, 70.0], kind = "cylinder", along = "z", color = [0.33, 0.29, 0.25] },
+    { at = [0.0, 0.0, 0.0], half = [228.0, 228.0, 14.0], kind = "ring", along = "z", color = [0.2, 0.18, 0.17] },
+    { at = [0.0, 0.0, 36.0], half = [220.8, 220.8, 2.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.5, 0.2] },
+    { at = [0.0, 0.0, -36.0], half = [220.8, 220.8, 2.0], kind = "cylinder", along = "z", glows = true, color = [1.0, 0.5, 0.2] },
+    { at = [0.0, 0.0, 160.0], half = [90.0, 214.0, 214.0], kind = "cylinder", turn_deg = [0.0, 90.0, 0.0], front = [0.4, 0.4], color = [0.27, 0.24, 0.21] },
+    { at = [0.0, 0.0, -160.0], half = [90.0, 214.0, 214.0], kind = "cylinder", turn_deg = [0.0, -90.0, 0.0], front = [0.4, 0.4], color = [0.27, 0.24, 0.21] },
+    { at = [0.0, 0.0, 380.0], half = [130.0, 44.0, 44.0], kind = "cylinder", turn_deg = [0.0, 90.0, 0.0], front = [0.2, 0.2], color = [0.33, 0.29, 0.25] },
+    # The column through which the matter of the sun comes in.
+    { at = [0.0, 0.0, -270.0], half = [46.0, 46.0, 24.0], kind = "cylinder", along = "z", color = [0.2, 0.18, 0.17] },
+    { at = [0.0, 0.0, -400.0], half = [150.0, 27.0, 27.0], kind = "cylinder", turn_deg = [0.0, -90.0, 0.0], front = [0.45, 0.45], glows = true, color = [1.0, 0.5, 0.2] },
+    # The three blades above and the three below.
+    { at = [160.0, 277.1, 430.0], half = [430.0, 16.0, 130.0], turn_deg = [60.0, 90.0, 0.0], front = [0.5, 0.2], color = [0.33, 0.29, 0.25], both_sides = true },
+    { at = [160.0, 277.1, -430.0], half = [430.0, 16.0, 130.0], turn_deg = [60.0, -90.0, 0.0], front = [0.5, 0.2], color = [0.33, 0.29, 0.25], both_sides = true },
+    { at = [-320.0, 0.0, 430.0], half = [430.0, 16.0, 130.0], turn_deg = [180.0, 90.0, 0.0], front = [0.5, 0.2], color = [0.33, 0.29, 0.25] },
+    { at = [-320.0, 0.0, -430.0], half = [430.0, 16.0, 130.0], turn_deg = [180.0, -90.0, 0.0], front = [0.5, 0.2], color = [0.33, 0.29, 0.25] },
+    { at = [160.0, 277.1, 300.0], half = [260.0, 17.0, 5.0], turn_deg = [60.0, 90.0, 0.0], front = [0.7, 0.4], glows = true, color = [1.0, 0.5, 0.2], both_sides = true },
+    { at = [160.0, 277.1, -300.0], half = [260.0, 17.0, 5.0], turn_deg = [60.0, -90.0, 0.0], front = [0.7, 0.4], glows = true, color = [1.0, 0.5, 0.2], both_sides = true },
+    { at = [-320.0, 0.0, 300.0], half = [260.0, 17.0, 5.0], turn_deg = [180.0, 90.0, 0.0], front = [0.7, 0.4], glows = true, color = [1.0, 0.5, 0.2] },
+    { at = [-320.0, 0.0, -300.0], half = [260.0, 17.0, 5.0], turn_deg = [180.0, -90.0, 0.0], front = [0.7, 0.4], glows = true, color = [1.0, 0.5, 0.2] },
+    { at = [160.0, 277.1, 0.0], half = [134.0, 20.0, 34.0], turn_deg = [60.0, 0.0, 0.0], color = [0.2, 0.18, 0.17], both_sides = true },
+    { at = [-320.0, 0.0, 0.0], half = [134.0, 20.0, 34.0], color = [0.2, 0.18, 0.17] },
+    # The arm with the dock.
+    { at = [262.0, 0.0, 0.0], half = [50.0, 6.0, 6.0], color = [0.27, 0.24, 0.21] },
+    { at = [322.0, 0.0, 0.0], half = [13.0, 2.0, 2.0], color = [0.2, 0.18, 0.17] },
+    { at = [262.0, 6.05, 1.0], half = [40.0, 0.2, 0.6], glows = true, color = [1.0, 0.8, 0.5], both_sides = true },
+    { at = [334.6, 0.0, 0.0], half = [0.45, 2.06, 2.06], color = [0.33, 0.29, 0.25] },
+    # The shield generators and the reactor.
+    { at = [-115.0, 199.2, 0.0], half = [10.0, 10.0, 18.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-115.0, 199.2, 7.2], half = [10.3, 10.3, 2.16], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [-115.0, -199.2, 0.0], half = [10.0, 10.0, 18.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-115.0, -199.2, 7.2], half = [10.3, 10.3, 2.16], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, 0.0, 514.0], half = [8.0, 8.0, 5.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [0.0, 0.0, 516.0], half = [8.3, 8.3, 0.6], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [0.0, 0.0, -555.0], half = [12.0, 12.0, 7.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+]
+# The story needs the station, so its hull never has less than a quarter of its points.
+hull_points = 2000000
+least_hull_points = 500000
+armour = "capital"
+shield_sides = "quadrants"
+spared = true
+sensors_m = 16000.0
+# The workshop repairs every ship that is docked.
+repairs_docked = true
+signature = 5.0
+
+[records.fields.hardpoints.dock]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [335.0, 0.0, 0.25]
+half = [0.5, 0.8, 1.25]
+
+# The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
+
+[records.fields.hardpoints.shield_left]
+name = "Left shield generator"
+order = 1
+kinds = ["shield"]
+size = 4
+at = [-115.0, 199.2, 0.0]
+half = [10.0, 10.0, 18.0]
+
+[records.fields.hardpoints.shield_right]
+name = "Right shield generator"
+order = 2
+kinds = ["shield"]
+size = 4
+at = [-115.0, -199.2, 0.0]
+half = [10.0, 10.0, 18.0]
+
+[records.fields.hardpoints.shield_top]
+name = "Top shield generator"
+order = 3
+kinds = ["shield"]
+size = 4
+at = [0.0, 0.0, 514.0]
+half = [8.0, 8.0, 5.0]
+
+[records.fields.hardpoints.reactor]
+name = "Reactor"
+order = 4
+kinds = ["reactor"]
+size = 5
+at = [0.0, 0.0, -555.0]
+half = [12.0, 12.0, 7.0]
+
+[records.fields.loadout]
+shield_left = "kjk.vehicles:part/heavy_shield"
+shield_right = "kjk.vehicles:part/heavy_shield"
+shield_top = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/large_reactor"
+
+# A crew member without a body repairs the parts.
+[records.fields.seats.engineer]
+order = 0
+kind = "engineer"
+at = [0.0, 0.0, 0.0]
+channels = ["repair"]
+crew_skill = 8
+locked = true
+exits = [[0.0, 0.0, 0.0]]
+
+[[records]]
+record = "kjk.space:port/star_forge_dock"
+[records.fields]
+station = "kjk.space:station/star_forge"
+hardpoint = "dock"
+site = "kjk.space:site/star_forge_deck_1"
+at = [45.6, 157.9, 36.36]
+facing_deg = 45.0

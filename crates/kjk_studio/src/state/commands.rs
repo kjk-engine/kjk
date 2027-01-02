@@ -727,7 +727,7 @@ pub(super) fn command_words(
                     }
                 }
             };
-            if let Some(parent) = out_path.parent() {
+            if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
                 std::fs::create_dir_all(parent)
                     .map_err(|err| format!("creating {}: {err}", parent.display()))?;
             }

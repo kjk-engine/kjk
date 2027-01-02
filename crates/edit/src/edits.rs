@@ -165,15 +165,23 @@ impl<'a> Editor<'a> {
 }
 
 impl Editor<'_> {
-    /// Item `item`, one the party carries, put on `who` in `slot`, by the
-    /// rules a player's own equip goes through but for the proficiencies
-    /// and use limits, which `equip_warning` tells instead (spec: warn,
-    /// don't block); what was there back with the party.
+    /// Who carries the items that `who` puts on: the party
+    /// (`sim::inventory::PARTY`), or the group or the player whom the items
+    /// belong to by the rules of the project (`State::pack_of`).
+    pub fn pack_of(&self, who: &Who) -> Result<u32, String> {
+        let holder = self.keeping(who)?.holder;
+        Ok(self.save.script.pack_of(holder))
+    }
+
+    /// Item `item`, one that `pack_of` carries, put on `who` in `slot`, by
+    /// the rules a player's own equip goes through but for the
+    /// proficiencies and use limits, which `equip_warning` tells instead
+    /// (spec: warn, don't block); what was there back with `pack_of`.
     pub fn equip(&mut self, who: &Who, item: u32, slot: u8) -> Result<(), String> {
         self.wear(who, Action::Equip { item, slot })
     }
 
-    /// What `who` wears in `slot` back with the party.
+    /// What `who` wears in `slot` back with the items of `pack_of`.
     pub fn unequip(&mut self, who: &Who, slot: u8) -> Result<(), String> {
         self.wear(who, Action::Unequip(slot))
     }

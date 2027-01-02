@@ -28,7 +28,7 @@
 use bevy::prelude::*;
 use fmt_odyssey::dlg::Kind as DlgKind;
 use sim::combat::sheet::skills;
-use sim::inventory::{Goods, PARTY};
+use sim::inventory::Goods;
 use sim::script::dialogue::Pick;
 use ui::assets::GuiAssets;
 use ui::draw::Textures;
@@ -71,10 +71,11 @@ type Line = (u32, u32, u64);
 /// item of each tag, by id, that it wears or the party carries.
 fn stacks(assets: &mut GuiAssets, goods: &Goods, pc: u32) -> (u32, u32) {
     let (mut spikes, mut parts) = (None, None);
+    let pack = goods.pack_of(pc);
     let mut items: Vec<_> = goods
         .items
         .iter()
-        .filter(|(_, item)| item.holder == pc || (item.holder == PARTY && item.slot.is_none()))
+        .filter(|(_, item)| item.holder == pc || (item.holder == pack && item.slot.is_none()))
         .collect();
     items.sort_by_key(|(id, _)| *id);
     for (_, item) in items {

@@ -33,6 +33,7 @@ pub mod lost;
 pub mod main_menu;
 pub mod map;
 pub mod message;
+pub mod mod_screen;
 pub mod new_or_load;
 pub mod options;
 pub mod options_in_game;
@@ -49,6 +50,7 @@ pub mod tab;
 pub mod tabs;
 pub mod transition;
 pub mod upgrade;
+pub mod vehicle;
 pub mod wheel;
 pub mod workbench;
 
@@ -241,11 +243,13 @@ pub const SCREENS: &[Registered] = &[
     screen("lost", |vm| boxed(lost::Lost::new(vm))).stands_in(lost::stand_in),
     screen("party", |vm| boxed(party::Party::new(vm))).stands_in(party::stand_in),
     screen("galaxymap", |vm| boxed(galaxy_map::GalaxyMap::new(vm)?)),
+    screen(vehicle::NAME, |_| boxed(vehicle::Vehicle::default())).stands_in(vehicle::stand_in),
     screen("credits", |_| boxed(credits::Credits::default())).stands_in(credits::stand_in),
     screen("pazaak_wager", |_| boxed(pazaak::Wager::default())),
     screen("pazaak_setup", |_| boxed(pazaak::Setup::default())),
     screen("pazaak_game", |_| boxed(pazaak::Game::default())).stands_in(pazaak::stand_in),
     screen("solo", |_| boxed(new_or_load::NewOrLoad::solo())),
+    screen("bring", |_| boxed(new_or_load::NewOrLoad::bring())),
     screen("save", |_| boxed(save_load::SaveLoad::saving())),
     screen("load", |_| boxed(save_load::SaveLoad::loading())),
     screen("host", |_| boxed(new_or_load::NewOrLoad::host())),
@@ -257,6 +261,10 @@ pub const SCREENS: &[Registered] = &[
             vm.session.error.as_deref().unwrap_or(""),
         ))
     }),
+    screen(mod_screen::ModScreen::NAME, |vm| {
+        boxed(mod_screen::ModScreen::new(vm))
+    })
+    .stands_in(mod_screen::stand_in),
     page("options"),
     page("options_gameplay"),
     page("options_mouse"),

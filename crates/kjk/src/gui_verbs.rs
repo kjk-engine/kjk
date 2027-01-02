@@ -157,7 +157,7 @@ pub(crate) fn render_kept(
         ),
         None => (kjk_game::story_stage::stage(discovery, scene, size)?, None),
     };
-    if let Some(folder) = path.parent() {
+    if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder).map_err(|error| ui::catalogue::why(folder, error))?;
     }
     write(path, &staged.render())?;

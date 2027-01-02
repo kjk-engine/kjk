@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use mod_manager::fsio::WriteFolder;
@@ -186,7 +187,12 @@ pub fn build(dir: &Path) -> Result<String, String> {
         }
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
-        let hooks = kjk_game::mod_hooks::checked_module(&manifest.id, &bytes, &section)?;
+        let hooks = kjk_game::mod_hooks::checked_module(
+            &manifest.id,
+            &bytes,
+            &section,
+            &manifest.requires_interfaces,
+        )?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
         reports.push(format!(
             "built {} ({} bytes, BLAKE3 {}), which exports {}",
@@ -211,7 +217,11 @@ pub fn build(dir: &Path) -> Result<String, String> {
         };
         let built = cargo_build(&source, &target_dir(&manifest.id, &source))?;
         let bytes = built_bytes(&built)?;
-        kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+        kjk_game::mod_hooks::checked_view_module(
+            &manifest.id,
+            &bytes,
+            &manifest.requires_interfaces,
+        )?;
         let module = write_module(dir, &manifest.id, &section.module, &bytes)?;
         reports.push(format!(
             "built view module {} ({} bytes, BLAKE3 {})",
@@ -294,10 +304,15 @@ impl Module<'_> {
         self.dir.join(self.named)
     }
 
+    /// Whether the module is there. The mod can also be a package, which is one file.
+    fn is_there(&self) -> bool {
+        self.file().is_file() || self.dir.is_file()
+    }
+
     /// Why the module cannot be loaded, when its file is not there.
     fn missing(&self) -> Option<String> {
         let file = self.file();
-        if file.is_file() {
+        if self.is_there() {
             return None;
         }
         Some(match &self.source {
@@ -349,7 +364,7 @@ impl Module<'_> {
         may_build: MayBuild,
         read: impl FnOnce() -> Result<Vec<u8>, String>,
     ) -> Result<Option<(Vec<u8>, &'static str)>, String> {
-        if self.file().is_file() {
+        if self.is_there() {
             return Ok(Some((read()?, "the module file")));
         }
         let Some(source) = self.source.as_ref().filter(|_| may_build(self.dir)) else {
@@ -466,14 +481,16 @@ pub fn checked(
     let Some((bytes, which)) = modules[0].bytes(may_build, read)? else {
         return Ok(None);
     };
-    let hooks = kjk_game::mod_hooks::checked_module(id, &bytes, section)?;
+    let interfaces = &manifest.requires_interfaces;
+    let hooks = kjk_game::mod_hooks::checked_module(id, &bytes, section, interfaces)?;
     Ok(Some((hooks, which)))
 }
 
 /// The check of the `[wasm]` sections of `mods`, each a manifest and its
 /// folder (`checked`), with the rule numbers of `book`. Returns the hook
 /// functions of all of them, each as the mod's ID and the function's name.
-/// A warning names each module that is older than its code.
+/// A warning names each module that is older than its code, and each hook
+/// function that is never called.
 pub fn mods_checked(
     mods: &[(&ModManifest, &Path)],
     book: &rules::RuleBook,
@@ -482,6 +499,8 @@ pub fn mods_checked(
 ) -> Result<Vec<String>, String> {
     let mut hooks = Vec::new();
     for (manifest, dir) in mods {
+        let unused = manifest.unused_hooks().into_iter();
+        warnings.extend(unused.map(|text| format!("{}: {text}", manifest.id)));
         if let Some((exported, _)) = checked(manifest, dir, book, may_build)? {
             hooks.extend(
                 exported
@@ -492,6 +511,82 @@ pub fn mods_checked(
         warnings.extend(outdated(&modules(manifest, dir)));
     }
     Ok(hooks)
+}
+
+/// The check of the `[scripts]` sections of `mods`. Each script compiles, and it has at least
+/// one of the functions that the game calls, else `warnings` says so. Returns those functions,
+/// each as the mod's ID and the function's name.
+pub fn scripts_checked(
+    mods: &[(&ModManifest, &Path)],
+    warnings: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
+    let mut called = Vec::new();
+    for (manifest, dir) in mods {
+        let Some(script) = session::mod_scripts::ScriptMod::of(manifest, dir, 0)? else {
+            continue;
+        };
+        let functions = session::mod_scripts::checked_script(&script)?;
+        if functions.is_empty() {
+            warnings.push(format!(
+                "{}: the script {} has no function that the game calls",
+                manifest.id, script.section.entry
+            ));
+        }
+        called.extend(
+            functions
+                .iter()
+                .map(|name| format!("{}:{name}", manifest.id)),
+        );
+    }
+    Ok(called)
+}
+
+/// The check of what `mods` do with a campaign. The tables of a mod should stay below half of
+/// what a mod may have. The systems run for a moment in an empty area, and so does the code that
+/// changes the synced components, hears events, changes prices or works for characters.
+/// `warnings` says what goes wrong there, and which functions use more than half of their fuel. `is_whole` says that
+/// nothing that the mods need is missing. Otherwise nothing is run. Nothing is run either while a
+/// module is not built.
+pub fn campaigns_checked(
+    mods: &[(&ModManifest, &Path)],
+    book: &rules::RuleBook,
+    is_whole: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(), String> {
+    let most = mod_abi::campaign::MOST_TABLE_BYTES_OF_MOD;
+    for (manifest, _) in mods {
+        let bytes = manifest.campaign.table_bytes();
+        if bytes > most / 2 {
+            warnings.push(format!(
+                "{}: the tables can have {bytes} bytes when all rows are used, and a mod may have {most}. Stay below half of it",
+                manifest.id
+            ));
+        }
+    }
+    let has_code = (mods.iter()).any(|(of, _)| of.wasm.is_some() || of.scripts.is_some());
+    if !has_code || !is_whole || !missing(mods, &never).is_empty() {
+        return Ok(());
+    }
+    let roots: Vec<PathBuf> = mods.iter().map(|(_, dir)| dir.to_path_buf()).collect();
+    let mounted = Arc::new(session::mod_hooks::opened(&roots, book)?);
+    warnings.extend(session::mod_campaign::tried(&mounted)?);
+    warnings.extend(session::mod_campaign::components_tried(&mounted)?);
+    warnings.extend(session::mod_trials::calls_tried(&mounted)?);
+    Ok(())
+}
+
+/// Whether a mod has code on the host. A module and a script can both send notices to a view module.
+fn sends_notices(manifest: &ModManifest) -> bool {
+    manifest.wasm.is_some() || manifest.sim.is_some() || manifest.scripts.is_some()
+}
+
+/// The warning that the mod `target` never sends the notices that the view module of `manifest`
+/// waits for.
+fn silent(manifest: &ModManifest, target: &str) -> String {
+    format!(
+        "{}: `[view_wasm].notices` subscribes to `{target}`, which has no `[wasm]`, `[sim]` or `[scripts]` section",
+        manifest.id
+    )
 }
 
 /// Validates `[view_wasm]` sections across `mods`, checking each module's
@@ -512,22 +607,16 @@ pub fn view_mods_checked(
             return Err(kjk_game::mod_hooks::unsupported(&manifest.id));
         }
         for target_id in &section.notices {
-            if target_id == &manifest.id && manifest.wasm.is_none() && manifest.sim.is_none() {
-                warnings.push(format!(
-                    "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
-                    manifest.id
-                ));
+            if target_id == &manifest.id && !sends_notices(manifest) {
+                warnings.push(silent(manifest, target_id));
             } else if profile_check {
                 match mods.iter().find(|(other, _)| &other.id == target_id) {
                     None => warnings.push(format!(
                         "{}: `[view_wasm].notices` subscribes to `{target_id}`, which is not in this profile",
                         manifest.id
                     )),
-                    Some((other, _)) if other.wasm.is_none() && other.sim.is_none() => {
-                        warnings.push(format!(
-                            "{}: `[view_wasm].notices` subscribes to `{target_id}`, which has no `[wasm]` section",
-                            manifest.id
-                        ))
+                    Some((other, _)) if !sends_notices(other) => {
+                        warnings.push(silent(manifest, target_id));
                     }
                     Some(_) => {}
                 }
@@ -540,7 +629,26 @@ pub fn view_mods_checked(
         };
         let read = || record::read_view_wasm_module(&manifest.id, dir, section);
         if let Some((bytes, _)) = module.bytes(may_build, read)? {
-            kjk_game::mod_hooks::checked_view_module(&manifest.id, &bytes)?;
+            kjk_game::mod_hooks::checked_view_module(
+                &manifest.id,
+                &bytes,
+                &manifest.requires_interfaces,
+            )?;
+            // A few frames with 40 characters and 40 ships.
+            let frames = session::mod_hooks::bench_view_module(&manifest.id, &bytes, 8);
+            match frames {
+                Ok(stats) if stats.most_fuel > mod_abi::view::VIEW_FRAME_FUEL / 2 => {
+                    warnings.push(format!(
+                        "{}: a frame of `{}` with 40 characters used {} of {} units of fuel. A mod should stay below half of every limit",
+                        manifest.id,
+                        section.module,
+                        stats.most_fuel,
+                        mod_abi::view::VIEW_FRAME_FUEL
+                    ));
+                }
+                Ok(_) => {}
+                Err(why) => warnings.push(format!("{}: {why}", manifest.id)),
+            }
             found.push(format!("{}:{}", manifest.id, section.module));
         }
     }

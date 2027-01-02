@@ -513,12 +513,14 @@ pub(crate) fn marks(
     (cues, mut told): (Option<ResMut<crate::sound::Cues>>, ResMut<Told>),
     prompts: crate::pad::Prompts,
 ) {
-    let (Some(_), Some(mut ui)) = (own, ui) else {
+    let (Some(own), Some(mut ui)) = (own, ui) else {
         return;
     };
     let (ui, seen) = (&mut *ui, &mut *seen);
     let now = time.elapsed_secs_f64();
     let snapshot = presented.0.current();
+    let me = snapshot.body(own.0).map_or(0, |me| me.id.0);
+    let pack = snapshot.goods.pack_of(me);
     let progress = &snapshot.progress;
     let library = swap.as_ref().and_then(|swap| swap.level.scripts());
     // The statuses not seen yet: on a first look at a new world, every one
@@ -527,7 +529,7 @@ pub(crate) fn marks(
         seen.seen_datapads = snapshot.goods.seen_templates.clone();
         // On the very first tick of a legacy save before `seed_seen_datapads`
         // runs, also record any datapad currently carried by the party.
-        for (_, item) in snapshot.goods.carried(sim::inventory::PARTY) {
+        for (_, item) in snapshot.goods.carried(pack) {
             let template = item.template.to_ascii_lowercase();
             if !seen.seen_datapads.contains(&template)
                 && ui
@@ -662,7 +664,7 @@ pub(crate) fn marks(
         .map(|template| {
             let item_id = snapshot
                 .goods
-                .carried(sim::inventory::PARTY)
+                .carried(pack)
                 .find(|(_, item)| item.template.eq_ignore_ascii_case(template))
                 .map_or(u32::MAX, |(id, _)| id);
             (item_id, template.clone())

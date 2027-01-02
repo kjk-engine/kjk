@@ -23,6 +23,8 @@ running with `--cmds` or `KJK_CONSOLE=1`.
 `Host only` [default], or `All players`). `warp` and `load` are
 always host-only. Players can only edit their own character and
 unclaimed companions.
+- **Servers:** nobody can cheat on a server that runs with the program
+`kjk-server` (`docs/SERVER.md`).
 - Using any cheat outside test maps permanently marks the game and
 its saves **Cheats used**.
 
@@ -66,6 +68,18 @@ Available: in-game. Example: `whereami`
 Show the kjk version.
 
 Available: anywhere. Example: `version`
+
+### `joystick [USE] [CHANGE]`
+
+Set up a joystick, a throttle or pedals for vehicles. With a USE, such as pitch, the game waits for the axis or the button that you move next. "reverse" turns an axis round. "middle" lets a throttle stand still in the middle of its way and go backward below it. "off" takes the axis away. Without a USE, the command lists your devices and what each use has.
+
+Available: anywhere. Example: `joystick pitch`
+
+### `seat WORDS`
+
+Sit down in a seat of the closest vehicle, or change to another seat of the one that you sit in. WORDS is the name of the seat in the record of the vehicle, such as pilot, or its number, such as 1. "seat camera KIND" gives you another camera in every seat. KIND is chase, chase_low, turret, cockpit, orbit or rail. For orbit, three more numbers say how many degrees to the left of the nose and up from the vehicle the camera is, and how many times further away than usual. "seat camera off" brings the camera of the seat back. "seat leave" lets you get up. "seat special" uses the special part of the vehicle, as its key does. "seat part NAME" lets your missiles fly to that part of the vehicle that they are locked on. NAME is the name of a hardpoint, such as engine_left. "seat part" lets them fly to the whole vehicle again.
+
+Available: in-game. Example: `seat camera orbit 90 10 1`
 
 ## Character
 
@@ -185,6 +199,54 @@ Aliases: `arena spawn`.
 
 Available: in-game. Cheat. Example: `spawn g_sithtroop01`
 
+### `vehicle NAME [PILOT] [COUNT]`
+
+Put a vehicle (NAME) in front of you. NAME can also be a set of parts for a vehicle, such as courier_scout. With PILOT, such as regular, an enemy flies it. With COUNT there are so many enemies, and they fly as a squad.
+
+Available: in-game. Cheat. Example: `vehicle speeder_bike`
+
+### `wingman NAME PILOT [COUNT]`
+
+Put a vehicle (NAME) with an AI pilot (PILOT) who fights on your side into the area. COUNT is how many of them there are. They follow the ship that you sit in. The wing command gives them orders.
+
+Available: in-game. Cheat. Example: `wingman courier regular 2`
+
+### `wing ORDER`
+
+Give an order to the AI pilots who follow your ship. "free" lets them attack the enemies that they find. "follow" keeps them in the formation. "attack" sends them to the target of your missiles, or to the enemy in front of you. "hold" makes them stay where they are.
+
+Available: in-game. Example: `wing attack`
+
+### `helm ORDER [PERCENT] [METRES]`
+
+Let the ship that you sit in fly by itself. "course" turns it to where you look, and it flies on. "front", "left", "right" and "rear" keep that side of the ship to the target of your missiles, or to the ship in front of you. METRES is how far away your ship stays from it. With 0 it stays as far away as it is now. PERCENT is how much of its top speed it uses, and without it that is 50. "off" ends the order, and so does steering by hand.
+
+Available: in-game. Example: `helm left 50 3000`
+
+### `voyage ORDER [PLACE]`
+
+Let the ship that you sit in travel through the galaxy. "cruise" is a fast flight through the star system. With PLACE, such as dantooine, the ship flies there by itself. Without it the ship flies to where its nose points. "jump" brings the ship to a PLACE in another star system. PLACE can also be the star system itself. "land" brings the ship down to a PLACE where ships can land, such as dantooine_courtyard. With the name of a planet or a station it lands at the first such place there. The ship has to be close to the planet or to the station that has the place. "launch" brings a ship that stands in such a place back into space. "stop" ends the flight, or the charge before it. A jump cannot be stopped.
+
+Available: in-game. Example: `voyage jump tatooine`
+
+### `skiptime MINUTES`
+
+Move the clock of the campaign forward by MINUTES. Characters, fights and conversations do not change. Mods hear of it, for example an economy whose prices go on. In co-op the host has to enter this command too. When players are in several areas, somebody in each of these areas has to enter it. All of them have a minute for it. The clock then moves by the shortest time that somebody asked for. Some projects do not allow it.
+
+Available: in-game. Example: `skiptime 480`
+
+### `challenge ANSWER`
+
+Answer a duel or a war that somebody asks you to join. "accept" accepts the oldest one that waits for your answer, and "refuse" refuses it. "giveup" gives up every duel and every war that you are in.
+
+Available: in-game. Example: `challenge accept`
+
+### `refit PARTS`
+
+Give the vehicle that you sit in other parts. PARTS is a set of parts for it, such as courier_scout. The name of the vehicle itself brings its usual parts back.
+
+Available: in-game. Cheat. Example: `refit courier_scout`
+
 ### `clearfoes`
 
 Remove all non-party creatures from the map.
@@ -207,6 +269,12 @@ Launch the Debug Mode combat sandbox.
 
 Available: main menu. Example: `sandbox`
 
+### `space [HOST]`
+
+Start on a landing pad beside a space station, with a ship that can fly to other planets and star systems. "space host" lets other players join. This game cannot be saved.
+
+Available: main menu. Example: `space`
+
 ### `saves`
 
 List saved games and their IDs, newest first.
@@ -221,9 +289,15 @@ Available: anywhere. Example: `load 0003`
 
 ### `mods [COMMANDS]`
 
-List active override folders and Steam Workshop mods in load order. Use "mods commands" to list custom mod commands and any skipped kjkconsole.2da rows.
+List active override folders and Steam Workshop mods in load order. Use "mods commands" to list custom mod commands and any skipped kjkconsole.2da rows. Use "mods costs" to list the simulation time, fuel, events and network bytes of each mod with code.
 
-Available: anywhere. Example: `mods commands`
+Available: anywhere. Example: `mods costs`
+
+### `reloadvehicles`
+
+Read the vehicles, parts, handling numbers and animations of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.
+
+Available: in-game. Example: `reloadvehicles`
 
 ### `host [NUMBER]`
 
@@ -247,7 +321,7 @@ Available: --cmds scripts only. Example: `wait world`
 
 ### `await WORDS`
 
-Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s).
+Wait until a DumpFacts JSON pointer matches OP VALUE (optional timeout, default 30s). With `or ui ...` at the end a timeout runs this ui command and the script goes on.
 
 Available: --cmds scripts only. Example: `await /rtwp/round/in_combat == true 10s`
 

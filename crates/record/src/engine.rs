@@ -19,8 +19,46 @@ pub const COMBAT_REALTIME: &str = "combat.realtime@1";
 /// The interface of kjk's Classic combat, which every session has.
 pub const COMBAT_CLASSIC: &str = "combat.classic@1";
 
-/// Every interface that only the engine provides.
-const ENGINE_ONLY: [&str; 5] = [GAME_K1, GAME_TSL, GAME_JA, COMBAT_REALTIME, COMBAT_CLASSIC];
+/// The interfaces that say which game and which combat a session has.
+const OF_SESSION: [&str; 5] = [GAME_K1, GAME_TSL, GAME_JA, COMBAT_REALTIME, COMBAT_CLASSIC];
+
+/// The interfaces of the engine that the code of a mod uses, such as those for vehicles and
+/// for the tables in a save. Every session has them.
+pub const ENGINE_INTERFACES: [&str; 11] = [
+    mod_abi::interop::INTEROP_CAPABILITY,
+    mod_abi::interop::STORE_CAPABILITY,
+    mod_abi::campaign::SYSTEMS_CAPABILITY,
+    mod_abi::campaign::ECONOMY_CAPABILITY,
+    mod_abi::campaign::WORLD_CAPABILITY,
+    mod_abi::vehicle::VEHICLE_CAPABILITY,
+    mod_abi::faction::FACTION_CAPABILITY,
+    mod_abi::interact::INTERACT_CAPABILITY,
+    mod_abi::screens::SCREENS_CAPABILITY,
+    mod_abi::space::SPACE_CAPABILITY,
+    mod_abi::view_vehicle::VIEW_VEHICLE_CAPABILITY,
+];
+
+/// The interfaces of [`ENGINE_INTERFACES`] that a later version of kjk will not have any more, each
+/// with that version. When a new version of an interface comes out, the old one stays for at least
+/// two years. It is in this list for the whole last release that has it.
+const LEAVING: &[(&str, &str)] = &[];
+
+/// What the author of a mod that needs `interfaces` should know about their future.
+pub fn leaving(interfaces: &[String]) -> Vec<String> {
+    leaving_of(LEAVING, interfaces)
+}
+
+/// [`leaving`] with a list of its own, for a check.
+pub fn leaving_of(list: &[(&str, &str)], interfaces: &[String]) -> Vec<String> {
+    let told = |needed: &String| {
+        let (_, version) = list.iter().find(|(name, _)| name == needed)?;
+        Some(format!(
+            "The mod needs `{needed}`, and kjk {version} will not have it any more. Move the mod to a newer version of `{}`",
+            name(needed)
+        ))
+    };
+    interfaces.iter().filter_map(told).collect()
+}
 
 /// The interface that says that a session has `game`.
 pub fn game_interface(game: Game) -> &'static str {
@@ -40,9 +78,7 @@ fn name(interface: &str) -> &str {
 /// version of each name, so that a mod cannot take a version that a later
 /// kjk provides.
 pub fn is_engine_interface(interface: &str) -> bool {
-    ENGINE_ONLY
-        .iter()
-        .any(|known| name(known) == name(interface))
+    (OF_SESSION.iter().chain(&ENGINE_INTERFACES)).any(|known| name(known) == name(interface))
 }
 
 /// Whether the engine provides `interface` only while Jedi Academy is on.
@@ -75,6 +111,7 @@ impl EngineInterfaces {
     /// Whether the engine provides `interface`.
     pub fn provides(&self, interface: &str) -> bool {
         interface == COMBAT_CLASSIC
+            || ENGINE_INTERFACES.contains(&interface)
             || (needs_jedi_academy(interface) && self.jedi_academy.is_on())
             || (self.game)
                 .is_some_and(|game| game != Game::JediAcademy && interface == game_interface(game))

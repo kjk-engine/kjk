@@ -1,0 +1,28 @@
+[package]
+name = "vehicle_fixtures"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Vehicles, ships and places in a real simulation, for the checks of other crates."
+
+[dependencies]
+collision.workspace = true
+combat_builtin = { workspace = true, features = ["combat-action"] }
+content_catalog.workspace = true
+record.workspace = true
+rules.workspace = true
+script_ncs.workspace = true
+sim = { workspace = true, features = ["probes"] }
+sim_core.workspace = true
+sim_world.workspace = true
+space_api.workspace = true
+space_builtin.workspace = true
+space_kotor.workspace = true
+universe_host = { workspace = true, features = ["probes"] }
+vehicle_api.workspace = true
+vfs.workspace = true
+
+[lints]
+workspace = true

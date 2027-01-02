@@ -6,6 +6,12 @@
 //! with [`Action::CellReady`](crate::action::Action::CellReady) when a client
 //! has a cell, so a recording has the tick in which a portal opened for a
 //! player, and a replay needs no client.
+//!
+//! A player in an area can also want to sit down in a craft at a port that leads into this area
+//! (`crate::universe_ports`). The client of a player on foot does not have the cell of the craft,
+//! because the player sees nothing of it. The universe then remembers the wish and says that the
+//! player comes into that cell ([`Universe::coming_cells`]). The player sits down as soon as the
+//! client has it.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +21,10 @@ use sim_world::{Avatar, Away, Fighter, Id};
 
 use crate::cell_world::CellWorld;
 use crate::input::Seat;
+use crate::kept::KeepsQueries as _;
+use crate::notice::Notice;
 use crate::universe::Universe;
+use crate::universe_aboard::WayToSeat;
 use crate::wire::{DecodeError, Reader, Writer};
 
 /// Whether portals wait, and which cells each player's client has.
@@ -26,27 +35,63 @@ pub struct PortalWaits {
     pub on: bool,
     /// Only active cells are in it.
     pub ready: BTreeSet<(Seat, CellId)>,
+    /// The players whose ship went into a cell of open space although their clients do not have
+    /// it yet, because it had waited long enough. Until then the ship does what it does for a
+    /// player who lost the connection.
+    pub late: BTreeSet<(Seat, CellId)>,
+    /// The players who want to sit down in a craft at a port, and whose clients do not have the
+    /// cell of the craft yet.
+    pub sitting: BTreeMap<Seat, SeatWish>,
+}
+
+/// A seat that a player waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeatWish {
+    pub craft: SimId,
+    /// The number of the seat in the craft.
+    pub nth: u8,
+    /// Since when the player waits, in milliseconds of the universe's clock.
+    pub since_ms: u64,
 }
 
 impl PortalWaits {
     pub(crate) fn encode(&self, out: &mut Writer) {
         out.u8(u8::from(self.on));
-        out.u32(self.ready.len() as u32);
-        for (seat, cell) in &self.ready {
+        for list in [&self.ready, &self.late] {
+            out.u32(list.len() as u32);
+            for (seat, cell) in list {
+                out.u8(seat.0);
+                out.u32(cell.0);
+            }
+        }
+        out.u32(self.sitting.len() as u32);
+        for (seat, wish) in &self.sitting {
             out.u8(seat.0);
-            out.u32(cell.0);
+            out.u32(wish.craft.0);
+            out.u8(wish.nth);
+            out.u64(wish.since_ms);
         }
     }
 
+    /// Reads what [`Self::encode`] wrote.
     pub(crate) fn decode(input: &mut Reader<'_>) -> Result<Self, DecodeError> {
         let mut waits = Self {
             on: input.u8()? != 0,
-            ready: BTreeSet::new(),
+            ..Self::default()
         };
+        for list in [&mut waits.ready, &mut waits.late] {
+            for _ in 0..input.u32()? {
+                list.insert((Seat(input.u8()?), CellId(input.u32()?)));
+            }
+        }
         for _ in 0..input.u32()? {
-            waits
-                .ready
-                .insert((Seat(input.u8()?), CellId(input.u32()?)));
+            let seat = Seat(input.u8()?);
+            let wish = SeatWish {
+                craft: SimId(input.u32()?),
+                nth: input.u8()?,
+                since_ms: input.u64()?,
+            };
+            waits.sitting.insert(seat, wish);
         }
         Ok(waits)
     }
@@ -67,7 +112,7 @@ impl<'a> Waiting<'a> {
         waits.on.then_some(())?;
         let (mut seats, mut homes) = (BTreeMap::new(), BTreeMap::new());
         for (cell, world) in cells.iter_mut().map(|(id, cell)| (*id, cell.peek())) {
-            let mut all = world.query_filtered::<(&Id, &Avatar), Allow<Away>>();
+            let mut all = world.kept_filtered::<(&Id, &Avatar), Allow<Away>>();
             for (id, avatar) in all.iter(world) {
                 seats.insert(id.0, avatar.0);
                 homes.insert(avatar.0, cell);
@@ -144,7 +189,87 @@ impl Universe {
             self.waits.ready.remove(&(seat, cell));
         } else if self.cell(cell).is_some() {
             self.waits.ready.insert((seat, cell));
+            self.waits.late.remove(&(seat, cell));
         }
+    }
+
+    /// Whether the player `seat` has to wait before going `way` to the seat `nth` of `craft`,
+    /// because the client does not have the cell of the craft. The universe then remembers what
+    /// the player wants.
+    pub(crate) fn waits_for_seat(
+        &mut self,
+        seat: Seat,
+        way: &WayToSeat,
+        (craft, nth): (SimId, u8),
+    ) -> bool {
+        if !self.is_held_back(Some(seat), way.cells.1) {
+            return false;
+        }
+        let since_ms = self.campaign().clock.time_ms;
+        let wish = SeatWish {
+            craft,
+            nth,
+            since_ms,
+        };
+        self.waits.sitting.insert(seat, wish);
+        true
+    }
+
+    /// The players whose wait for a seat is over because their clients have the cell of the craft
+    /// now, each with the craft and the seat. The players in `asked` want something else now, so
+    /// their old wishes are dropped. So is the wish of a player who went away from the port or
+    /// waited too long. These two hear that it does not work.
+    pub(crate) fn seats_waited_for(&mut self, asked: &[Seat]) -> Vec<(Seat, SimId, u8)> {
+        let mut over = Vec::new();
+        if self.waits.sitting.is_empty() {
+            return over;
+        }
+        let now_ms = self.campaign().clock.time_ms;
+        let most_ms = self.rules().space.cells.area_wait_ms;
+        for (seat, wish) in std::mem::take(&mut self.waits.sitting) {
+            if asked.contains(&seat) {
+                continue;
+            }
+            // Somebody who left the area by another way has forgotten the craft.
+            let Some(way) = self.way_through_port(seat, (wish.craft, wish.nth)) else {
+                continue;
+            };
+            let waits = |way: &WayToSeat| self.is_held_back(Some(seat), way.cells.1);
+            let is_late = now_ms.saturating_sub(wish.since_ms) >= most_ms;
+            let why = match way {
+                Ok(way) if !waits(&way) => {
+                    over.push((seat, wish.craft, wish.nth));
+                    continue;
+                }
+                Ok(_) if !is_late => {
+                    self.waits.sitting.insert(seat, wish);
+                    continue;
+                }
+                Ok(_) => Notice::CannotUse,
+                Err(why) => why,
+            };
+            if let Some(here) = self.seat_cell(seat) {
+                self.tell(here, seat, why);
+            }
+        }
+        over
+    }
+
+    /// The craft in which the player `seat` waits to sit down.
+    pub(crate) fn craft_of_wish(&self, seat: Seat) -> Option<SimId> {
+        Some(self.waits.sitting.get(&seat)?.craft)
+    }
+
+    /// The cell of that craft.
+    pub(crate) fn cell_of_wish(&self, seat: Seat) -> Option<CellId> {
+        self.entity_cell(self.craft_of_wish(seat)?)
+    }
+
+    /// The players whose ship is in `cell` while their clients do not have it, because it did
+    /// not wait any longer.
+    pub(crate) fn late_in(&self, cell: CellId) -> BTreeSet<Seat> {
+        let late = self.waits.late.iter().filter(|(_, own)| *own == cell);
+        late.map(|(seat, _)| *seat).collect()
     }
 
     /// Whether an open portal lets the character of `seat` into `cell`.

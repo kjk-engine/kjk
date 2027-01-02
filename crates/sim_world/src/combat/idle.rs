@@ -77,6 +77,17 @@ pub struct Acting {
     pub origin: ActingOrigin,
 }
 
+/// The dying clip a death in place plays from `now` (ms): the views time
+/// it by the clip and hold its end.
+pub fn dying(now: u64) -> Acting {
+    Acting {
+        animation: DIE,
+        since: now,
+        ms: 0,
+        origin: ActingOrigin::Script,
+    }
+}
+
 impl Acting {
     #[inline]
     pub fn playing(&self, now: u64) -> bool {

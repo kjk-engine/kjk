@@ -4,9 +4,78 @@ use std::collections::BTreeMap;
 use std::sync::{Mutex, PoisonError};
 
 use bevy_ecs::prelude::Resource;
-use sim_core::cold_cx::{KvError, KvNamespaceSpec, KvSync, KvValue, MAX_KV_KEY_BYTES};
+use sim_core::cold_cx::{
+    KvError, KvNamespaceSpec, KvSync, KvValue, MAX_KV_KEY_BYTES, MAX_KV_VALUE_BYTES, canon_f32,
+};
+use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
 
+use crate::mod_data::ModData;
 use crate::shared_sections::SharedSections;
+use sim_core::tables::{TableSpec, Tables};
+
+/// Canonical wire and snapshot encoding of `KvValue`.
+pub fn encode_kv_value(val: &KvValue, out: &mut Writer) {
+    match val {
+        KvValue::Bool(b) => {
+            out.u8(0);
+            out.u8(u8::from(*b));
+        }
+        KvValue::Int(i) => {
+            out.u8(1);
+            out.u64(*i as u64);
+        }
+        KvValue::Float(bits) => {
+            out.u8(2);
+            out.u32(canon_f32(f32::from_bits(*bits)));
+        }
+        KvValue::Str(s) => {
+            out.u8(3);
+            out.u16(u16::try_from(s.len()).expect("KV string fits u16"));
+            out.bytes(s.as_bytes());
+        }
+        KvValue::Bytes(b) => {
+            out.u8(4);
+            out.u16(u16::try_from(b.len()).expect("KV bytes fit u16"));
+            out.bytes(b);
+        }
+    }
+}
+
+/// Reads what [`encode_kv_value`] wrote.
+pub fn decode_kv_value(input: &mut Reader) -> Result<KvValue, DecodeError> {
+    let at = input.at();
+    match input.u8()? {
+        0 => match input.u8()? {
+            0 => Ok(KvValue::Bool(false)),
+            1 => Ok(KvValue::Bool(true)),
+            _ => Err(input.invalid("kv bool", at)),
+        },
+        1 => Ok(KvValue::Int(input.u64()? as i64)),
+        2 => {
+            let bits = input.u32()?;
+            Ok(KvValue::Float(canon_f32(f32::from_bits(bits))))
+        }
+        3 => {
+            let len = usize::from(input.u16()?);
+            if len > MAX_KV_VALUE_BYTES {
+                return Err(input.invalid("kv string length", at));
+            }
+            let raw = input.take(len)?;
+            let s = std::str::from_utf8(raw)
+                .map_err(|_| input.invalid("kv string utf8", at))?
+                .to_string();
+            Ok(KvValue::Str(s))
+        }
+        4 => {
+            let len = usize::from(input.u16()?);
+            if len > MAX_KV_VALUE_BYTES {
+                return Err(input.invalid("kv bytes length", at));
+            }
+            Ok(KvValue::Bytes(input.take(len)?.to_vec()))
+        }
+        _ => Err(input.invalid("kv value tag", at)),
+    }
+}
 
 /// One mod's serialized KV section in a snapshot (either `all_peers` or `authority_only`).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +153,9 @@ pub struct ModKvStore {
     all_peers_gen: u64,
     authority_gen: u64,
     cache: KvSectionCache,
+    /// The mods' tables and systems.
+    data: ModData,
+    table_specs: Vec<TableSpec>,
 }
 
 impl PartialEq for ModKvStore {
@@ -91,6 +163,7 @@ impl PartialEq for ModKvStore {
         self.world_seed == other.world_seed
             && self.specs == other.specs
             && self.namespaces == other.namespaces
+            && self.data == other.data
     }
 }
 
@@ -109,7 +182,44 @@ impl ModKvStore {
             all_peers_gen: 0,
             authority_gen: 0,
             cache: KvSectionCache::default(),
+            data: ModData::default(),
+            table_specs: Vec::new(),
         }
+    }
+
+    /// The same store for mods that declare these campaign tables.
+    #[must_use]
+    pub fn with_tables(mut self, specs: Vec<TableSpec>) -> Self {
+        self.set_table_specs(specs);
+        self
+    }
+
+    /// Other mods declare their campaign tables. The rows stay.
+    pub fn set_table_specs(&mut self, specs: Vec<TableSpec>) {
+        self.data.tables = Tables::declared(&self.data.tables, &specs);
+        self.table_specs = specs;
+    }
+
+    /// The mods' tables and systems.
+    pub fn data(&self) -> &ModData {
+        &self.data
+    }
+
+    pub fn data_mut(&mut self) -> &mut ModData {
+        &mut self.data
+    }
+
+    /// Takes the tables, the systems and the half heard events of a snapshot. The rows stay as they are, also those that
+    /// do not have the form that the mods declare now.
+    pub fn replace_data(&mut self, data: &ModData) {
+        self.data.systems.clone_from(&data.systems);
+        self.data.heard.clone_from(&data.heard);
+        self.data.tables = Tables::declared(&data.tables, &self.table_specs);
+    }
+
+    /// Takes the tables of a saved universe, which keeps them once for all its cells.
+    pub fn replace_tables(&mut self, tables: &Tables) {
+        self.data.tables = Tables::declared(tables, &self.table_specs);
     }
 
     #[inline]

@@ -1,5 +1,5 @@
 //! Commands that start, load or join a game, and list the saves and the
-//! mods: warp, sandbox, saves, load, mods, host and join.
+//! mods: warp, sandbox, space, saves, load, mods, reloadvehicles, host and join.
 
 use super::Ran;
 use crate::{Arg, ArgKind, Effect, Facts, Group, Kind, Parsed, Place, Refusal, Spec, Start};
@@ -31,6 +31,17 @@ pub static SPECS: &[Spec] = &[
         run: sandbox,
     },
     Spec {
+        name: "space",
+        aliases: &[],
+        args: &[Arg::optional("HOST", ArgKind::Word)],
+        help: "Start on a landing pad beside a space station, with a ship that can fly to other planets and star systems. \"space host\" lets other players join. This game cannot be saved.",
+        example: "space",
+        group: Group::Session,
+        place: Place::Menu,
+        kind: Kind::Session,
+        run: space,
+    },
+    Spec {
         name: "saves",
         aliases: &[],
         args: &[],
@@ -56,12 +67,23 @@ pub static SPECS: &[Spec] = &[
         name: "mods",
         aliases: &[],
         args: &[Arg::optional("COMMANDS", ArgKind::Word)],
-        help: "List active override folders and Steam Workshop mods in load order. Use \"mods commands\" to list custom mod commands and any skipped kjkconsole.2da rows.",
-        example: "mods commands",
+        help: "List active override folders and Steam Workshop mods in load order. Use \"mods commands\" to list custom mod commands and any skipped kjkconsole.2da rows. Use \"mods costs\" to list the simulation time, fuel, events and network bytes of each mod with code.",
+        example: "mods costs",
         group: Group::Session,
         place: Place::Anywhere,
         kind: Kind::Local,
         run: mods,
+    },
+    Spec {
+        name: "reloadvehicles",
+        aliases: &[],
+        args: &[],
+        help: "Read the vehicles, parts, handling numbers and animations of your mods from their files again. The game goes on where it is with the new numbers. It works in a game that you play alone.",
+        example: "reloadvehicles",
+        group: Group::Session,
+        place: Place::Game,
+        kind: Kind::Session,
+        run: reload_vehicles,
     },
     Spec {
         name: "host",
@@ -122,6 +144,21 @@ fn sandbox(_: &Parsed, _: &Facts) -> Ran {
     started(Start::Sandbox, "Loading Debug Mode map.".into())
 }
 
+fn space(parsed: &Parsed, _: &Facts) -> Ran {
+    let is_hosted = match parsed.word(0) {
+        None => false,
+        Some(word) if word.eq_ignore_ascii_case("host") => true,
+        Some(word) => {
+            let text = format!("\"{word}\" is not an option. Type \"space\" or \"space host\".");
+            return Err(Refusal::new(&text));
+        }
+    };
+    started(
+        Start::Space { is_hosted },
+        "Loading the space stage.".into(),
+    )
+}
+
 fn saves(_: &Parsed, _: &Facts) -> Ran {
     Ok(vec![Effect::Saves])
 }
@@ -141,9 +178,21 @@ fn mods(parsed: &Parsed, facts: &Facts) -> Ran {
         Some("commands") => Ok((facts.mods.listed().into_iter())
             .map(Effect::Print)
             .collect()),
+        Some("costs") if !facts.loaded => Err(Refusal::new("Load a game first.")),
+        Some("costs") => match host_refusal(facts) {
+            Some(refusal) => Err(refusal),
+            None => Ok(vec![Effect::ModCosts]),
+        },
         Some(other) => Err(Refusal(format!(
-            "Unknown option \"{other}\". Usage: mods [commands]"
+            "Unknown option \"{other}\". Usage: mods [commands|costs]"
         ))),
+    }
+}
+
+fn reload_vehicles(_: &Parsed, facts: &Facts) -> Ran {
+    match host_refusal(facts) {
+        Some(refusal) => Err(refusal),
+        None => Ok(vec![Effect::ReloadVehicles]),
     }
 }
 

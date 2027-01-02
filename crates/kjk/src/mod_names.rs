@@ -137,7 +137,7 @@ fn each_table<'a>(
 fn names_in<'a>(patch: &'a RecordPatch) -> Vec<Named<'a>> {
     let table = match &patch.record {
         RecordId::TwoDa { table, .. } => Some(table.as_str()),
-        RecordId::Custom { .. } => return Vec::new(),
+        RecordId::Custom { .. } | RecordId::Content { .. } => return Vec::new(),
         RecordId::OverrideGff { .. } | RecordId::ModuleGff { .. } => None,
     };
     let kind = |list: Option<&str>, field: &str| match table {
@@ -163,6 +163,44 @@ fn names_in<'a>(patch: &'a RecordPatch) -> Vec<Named<'a>> {
             each_table(Some(field), value, &mut |list, fields| {
                 for (field, value) in fields {
                     note(list, field, value);
+                }
+            });
+        }
+    }
+    found
+}
+
+/// The animations of the game that the seats of a vehicle, a mount or an object in `patch` name,
+/// each with its field, and that are not in `known`. The name of an animation of a mod has a
+/// colon, and `crate::cli_mod_records` looks at those without the game.
+pub(crate) fn unknown_animations<'a>(
+    patch: &'a RecordPatch,
+    known: &BTreeSet<String>,
+) -> Vec<(&'a str, &'a str)> {
+    if !matches!(
+        patch.record.content_kind(),
+        Some("vehicle" | "mount" | "object")
+    ) {
+        return Vec::new();
+    }
+    let mut found = Vec::new();
+    let mut note = |field: &'a str, value: &'a FieldValue| {
+        let field = field.rsplit('.').next().unwrap_or(field);
+        if let FieldValue::Str(name) = value
+            && matches!(field, "pose" | "enter" | "leave")
+            && !name.contains(':')
+            && !known.contains(&name.to_ascii_lowercase())
+        {
+            found.push((field, name.as_str()));
+        }
+    };
+    let is_of_seats = |field: &str| field.split('.').next() == Some("seats");
+    for (field, op) in patch.fields.iter().filter(|(field, _)| is_of_seats(field)) {
+        for value in values(op) {
+            note(field, value);
+            each_table(None, value, &mut |_, fields| {
+                for (field, value) in fields {
+                    note(field, value);
                 }
             });
         }
@@ -231,6 +269,12 @@ fn entries_in(patch: &RecordPatch) -> Vec<(&str, i64)> {
         });
     }
     found
+}
+
+/// The names of the game's animations, in small letters.
+fn read_animations(resolver: &Resolver) -> BTreeSet<String> {
+    let rows = asset_odyssey::creature::animation_rows(&viewer::ResolverSource(resolver));
+    rows.into_iter().map(|(name, _)| name).collect()
 }
 
 /// The numbers of the entries of each quest in the journal, by the quest's
@@ -310,7 +354,8 @@ impl Files<'_> {
 }
 
 /// The names in the records of `checked` that no file of the mod or of the
-/// game has, and the journal entries that no quest has. `resolver` finds the
+/// game has, the journal entries that no quest has, and the animations of
+/// seats that the game does not have. `resolver` finds the
 /// files of the game with the mod over them.
 pub fn names_checked(
     checked: &Checked,
@@ -324,6 +369,7 @@ pub fn names_checked(
         modules: OnceCell::new(),
     };
     let journal = OnceCell::new();
+    let animations = OnceCell::new();
     let mut found = Vec::new();
     for (_, patch) in checked.patches {
         let failure = |field: &str, name: &str, why: String| {
@@ -350,6 +396,18 @@ pub fn names_checked(
                 endings[0]
             );
             found.push(failure(field, name, why));
+        }
+        if patch.record.is_content() {
+            let known = animations.get_or_init(|| read_animations(resolver));
+            for (field, name) in unknown_animations(patch, known) {
+                if !seen.insert((field, name)) {
+                    continue;
+                }
+                let why = format!(
+                    "{field} names the animation {name:?}, which is no row of animations.2da. The id of an animation of a mod has a colon, such as my-mod:anim/sit"
+                );
+                found.push(failure(field, name, why));
+            }
         }
         let entries: BTreeSet<_> = entries_in(patch).into_iter().collect();
         for (quest, entry) in entries {

@@ -31,3 +31,7 @@ module = "saber_blaster_stance_view.wasm"
 priority = 0
 components = ["saber-blaster-stance:weave"]
 notices = ["saber-blaster-stance"]
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

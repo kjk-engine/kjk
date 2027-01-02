@@ -51,6 +51,7 @@ use net::session::{
 };
 use net::{NetTime, Peer, Transport};
 use sim::action::Action;
+use sim::script::mods::HeldTrade;
 use sim::{Announcement, Command, Level, Seat, Snapshot, TickInput, TickRate};
 
 use crate::net_feel::{self, Feel};
@@ -89,6 +90,10 @@ pub struct Hosted {
     items_combat_switchable: Vec<u16>,
     /// True if a non-switchable mod replaces `items.combat`.
     items_combat_always: bool,
+    /// Who approves the trades of mods, when the project has somebody for it.
+    desk: Option<sim::TradeDesk>,
+    /// Their answers for the next tick.
+    approvals: Vec<Action>,
     /// The latest `Break`, so `resume_waiting` can tell which waiting action
     /// wakes the paused sim.
     latest_break: Break,
@@ -197,8 +202,19 @@ impl Hosted {
                 self.after_break.push((seat, action));
             }
         }
+        for answer in self.approvals.drain(..) {
+            input.act(Seat(0), answer);
+        }
         limit_waiting(&mut self.after_break);
         input
+    }
+
+    /// Asks the project about the trades of mods that wait after a tick. The answers go into a
+    /// later tick.
+    pub(crate) fn ask_about_trades(&mut self, held: &BTreeMap<u64, HeldTrade>) {
+        if let Some(desk) = &mut self.desk {
+            self.approvals.extend(desk.look(held));
+        }
     }
 }
 
@@ -352,6 +368,8 @@ impl OpenNet {
             pause_actions: Vec::new(),
             items_combat_switchable: Vec::new(),
             items_combat_always: false,
+            desk: sim::TradeDesk::of_project(),
+            approvals: Vec::new(),
             latest_break: Break::default(),
             library: None,
         }));
@@ -409,6 +427,31 @@ impl OpenNet {
         if let Some(id) = self.steam {
             Socket::invite(id);
         }
+    }
+
+    /// The lobby ends and its session begins as `config` and `request` say. Its server and its
+    /// socket go to a host that is not this game's own (`crate::own_host`). The players of the
+    /// lobby are kept, and `allows` and `has_ja` are as in [`Server::set_allow_client_mods`] and
+    /// [`Server::set_ja_assets`].
+    pub(crate) fn hand_over(
+        self,
+        config: ServerConfig,
+        request: LevelRequest,
+        (allows, has_ja): (bool, bool),
+    ) -> Result<(Server, Netem<Socket>), String> {
+        let socket = self.net.stop();
+        let mut socket = socket.ok_or("the network of the lobby has stopped")?;
+        let hosted = Arc::into_inner(self.hosted).ok_or("the lobby is still in use")?;
+        let hosted = hosted.into_inner();
+        let hosted = hosted.unwrap_or_else(std::sync::PoisonError::into_inner);
+        for (to, bytes) in hosted.waiting {
+            socket.send(to, &bytes);
+        }
+        let mut server = hosted.server;
+        server.set_allow_client_mods(allows);
+        server.set_ja_assets(has_ja);
+        server.begin(now(), config, request, &self.seats);
+        Ok((server, socket))
     }
 
     /// Lets the net thread send what the server queued (a closing lobby's
@@ -604,6 +647,7 @@ impl Solo {
             ..server_config(start.seats(), rate, hosting, join_key, credentials.clone())
         };
         let pause_actions = level.pause_actions();
+        let pause_rule = level.session_rules().pause;
         let mut items_combat_switchable = Vec::new();
         let mut items_combat_always = false;
         for spec in level.sim_mode_specs() {
@@ -634,6 +678,7 @@ impl Solo {
                     locked.library = library;
                     locked.server.set_allow_client_mods(allow_client_mods);
                     locked.server.set_ja_assets(ja_assets);
+                    locked.server.set_pause_rule(pause_rule);
                     locked.server.begin(now(), config, request, &open.seats);
                 }
                 let OpenNet {
@@ -659,6 +704,7 @@ impl Solo {
                 // pipeline warm-up) stalls both sides, so neither times the
                 // other out.
                 server.in_process(host_end.remote());
+                server.set_pause_rule(pause_rule);
                 let address =
                     (socket.as_ref()).and_then(|socket| socket.inner().udp_end()?.address());
                 let recv_buffer = (socket.as_ref()).and_then(|socket| socket.inner().recv_buffer());
@@ -670,6 +716,8 @@ impl Solo {
                     pause_actions,
                     items_combat_switchable,
                     items_combat_always,
+                    desk: sim::TradeDesk::of_project(),
+                    approvals: Vec::new(),
                     latest_break: initial_break,
                     library,
                 }));
@@ -978,6 +1026,11 @@ impl Solo {
         lock(&self.hosted).commands_for(tick, break_)
     }
 
+    /// Asks the project about the trades of mods that wait after a tick.
+    pub(crate) fn ask_about_trades(&mut self, held: &BTreeMap<u64, HeldTrade>) {
+        lock(&self.hosted).ask_about_trades(held);
+    }
+
     /// The ticks `inputs` were made for were not stepped: a tick before
     /// them holds the world. Their actions wait for the next tick again,
     /// as if `commands_for` had not taken them. Their commands are
@@ -1175,7 +1228,10 @@ impl Solo {
         {
             let mut hosted = lock(&self.hosted);
             match split {
-                Some(split) => hosted.server.stepped_split(at, input, split),
+                Some(split) => {
+                    hosted.server.stepped_split(at, input, split);
+                    hosted.server.tell_contacts(at, snapshot);
+                }
                 None => hosted.server.stepped_shared(at, input, snapshot.clone()),
             }
         }
@@ -1230,6 +1286,11 @@ impl Solo {
     /// (`stepped_hashed`).
     pub fn hosting(&self) -> bool {
         self.net.is_some()
+    }
+
+    /// What went to the other players' computers for each mod.
+    pub fn mod_traffic(&self) -> net::session::server::ModTraffic {
+        lock(&self.hosted).server.mod_traffic().clone()
     }
 
     /// Whether a frame can be made of `tick` (`Server::sends_on`).

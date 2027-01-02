@@ -3,13 +3,16 @@
 //! edit of a probe compiles this crate and `kjk`, and not `sim` and the game
 //! above it. For that, the game and the crates below it must not use this
 //! crate. What their probes share with it is in `sim::probe` and
-//! `sim::trace`.
+//! `sim::trace`. Only examples of those crates may use this one, as a
+//! dev-dependency.
 //!
 //! The probes were written inside `sim`, and each one keeps the place that
 //! it had there. Each module here imports what the module of `sim` with the
 //! same name makes public, so `crate::…` and `super::…` work as they did.
 
 pub(crate) use sim::*;
+pub mod airlock_probes;
+pub mod band_probes;
 pub mod instance_probes;
 pub mod measure;
 pub mod reconcile_probes;
@@ -33,6 +36,7 @@ pub use world::destroy_probes as destroys;
 pub use world::doorway_probes;
 pub use world::effects_probes;
 pub use world::enemy_choice_probes;
+pub use world::event_log_probes;
 pub use world::facing_probes;
 pub use world::feat_choice_probes;
 pub use world::feats;
@@ -40,11 +44,14 @@ pub use world::floor_probes;
 pub use world::force_points_probes;
 pub use world::force_probes;
 pub use world::galaxy;
+pub use world::guest_probes;
 pub use world::held_probes;
 pub use world::hold_probes;
+pub use world::interact_probes;
 pub use world::jam_probes;
 pub use world::made_waypoint_probes;
 pub use world::medpac_hit_probes;
+pub use world::mod_probes;
 pub use world::own_item_probes;
 pub use world::pace_probes;
 pub use world::pair_probes;
@@ -63,6 +70,7 @@ pub use world::routine_probes;
 pub use world::rows_by_label_probes;
 pub use world::scene_probes;
 pub use world::scream_probes;
+pub use world::screen_probes;
 pub use world::spawner_probes;
 pub use world::speaker_probes;
 pub use world::special_choice_probes;
@@ -238,13 +246,18 @@ pub mod world {
     pub mod companion_talent_probes;
     pub mod effects_probes;
     pub mod enemy_choice_probes;
+    pub mod event_log_probes;
     pub mod feat_choice_probes;
     pub mod floor_probes;
     pub mod force_points_probes;
     pub mod force_probes;
+    pub mod group_probes;
+    pub mod guest_probes;
     pub mod held_probes;
     pub mod hold_probes;
+    pub mod interact_probes;
     pub mod medpac_hit_probes;
+    pub mod mod_probes;
     pub mod own_item_probes;
     pub mod pace_probes;
     pub mod pair_probes;
@@ -260,6 +273,7 @@ pub mod world {
     pub mod routine_probes;
     pub mod rows_by_label_probes;
     pub mod scream_probes;
+    pub mod screen_probes;
     pub mod speaker_probes;
     pub mod special_choice_probes;
     pub mod talk_end_probes;

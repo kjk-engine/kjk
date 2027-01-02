@@ -47,10 +47,12 @@
 use bevy_ecs::prelude::*;
 
 use bevy_ecs::query::Allow;
+use sim_world::Absent;
 
 use super::{Avatar, Away, Benched, Fighting, Id, Inputs, LEADER_SEAT, Object, Player};
 use crate::combat::passive::Game;
 use crate::combat::sheet::factions;
+use crate::kept::KeepsQueries as _;
 use crate::snapshot::SimId;
 
 /// Whether `game` takes the seat's own character out of the area while the
@@ -86,7 +88,7 @@ pub(super) fn sync(world: &mut World) {
         .filter_map(|(npc, slot)| Some((slot.object?, table.has(*npc))))
         .collect();
     let mut creatures =
-        world.query_filtered::<(Entity, &Id, &Fighting), (With<Object>, With<Player>)>();
+        world.kept_filtered::<(Entity, &Id, &Fighting), (With<Object>, With<Player>)>();
     let mut body = None;
     let mut riding = Vec::new();
     for (entity, id, fighting) in creatures.iter(world) {
@@ -97,7 +99,7 @@ pub(super) fn sync(world: &mut World) {
             riding.push((entity, id.0));
         }
     }
-    let mut own = world.query_filtered::<(Entity, Option<&Avatar>, Option<&Benched>), (Without<Object>, With<Player>, Allow<Away>)>();
+    let mut own = world.kept_filtered::<(Entity, Option<&Avatar>, Option<&Benched>), (Without<Object>, With<Player>, Without<Absent>, Allow<Away>)>();
     let seats: Vec<(Entity, bool)> = own
         .iter(world)
         .filter_map(|(entity, avatar, benched)| match (avatar, benched) {

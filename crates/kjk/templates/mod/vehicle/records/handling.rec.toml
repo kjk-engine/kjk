@@ -1,0 +1,21 @@
+# How the vehicle moves.
+schema = 1
+record = "{{ID}}:handling/my_speeder"
+
+[fields]
+# `hover` is the model for vehicles that float over the ground.
+model = "hover"
+# How high the middle of the vehicle floats over the ground.
+hover_height_m = 0.9
+# A large number makes the vehicle stiff. A small number lets it swing.
+spring_hz = 4.0
+# How fast the swinging stops. With 1 the vehicle does not swing.
+damping = 0.7
+top_speed_m_s = 50.0
+# The speed while the boost key is held.
+boost_speed_m_s = 75.0
+# How much faster and slower the vehicle gets each second.
+accel_m_s2 = 20.0
+brake_m_s2 = 25.0
+# How far the vehicle turns in a second.
+turn_deg_s = 100.0

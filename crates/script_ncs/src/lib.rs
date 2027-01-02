@@ -10,6 +10,7 @@ pub mod catalog;
 pub mod compile;
 pub mod decompile;
 pub mod disasm;
+pub mod kjk;
 #[cfg(feature = "probes")]
 pub mod probes;
 pub mod vm;

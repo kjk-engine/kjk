@@ -68,7 +68,7 @@ pub(super) fn interact(
     closed.0.clear();
     clicked.0.clear();
     blocked.0.clear();
-    if level.0.module.is_none() {
+    if level.0.walked_module().is_none() {
         return;
     }
     let mut objects: Vec<_> = objects.iter_mut().collect();

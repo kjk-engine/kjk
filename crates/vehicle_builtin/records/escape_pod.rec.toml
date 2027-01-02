@@ -1,0 +1,42 @@
+schema = 1
+record = "kjk.vehicles:vehicle/escape_pod"
+
+# A capsule for one character. It has weak engines, a beacon that sensors find from far
+# away, and no guns. The collar on its nose docks at a station or at another ship. It breaks
+# up a while after its passenger got out.
+[fields]
+name = "Escape pod"
+mass_kg = 900
+hull = [{ at = [0.0, 0.0, 0.0], half = [1.4, 0.9, 0.9] }]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    { at = [-0.1, 0.0, 0.0], half = [1.3, 0.9, 0.9], kind = "cylinder", front = [0.8, 0.8], color = [0.62, 0.6, 0.56] },
+    { at = [-0.9, 0.0, 0.0], half = [0.12, 0.92, 0.92], kind = "cylinder", color = [0.6, 0.36, 0.18] },
+    { at = [1.3, 0.0, 0.0], half = [0.1, 0.6, 0.6], kind = "cylinder", color = [0.3, 0.33, 0.38] },
+    { at = [-1.42, 0.0, 0.0], half = [0.03, 0.5, 0.5], kind = "cylinder", glows = true, color = [0.5, 0.74, 1.0] },
+]
+tuning = { vacuum = "kjk.vehicles:handling/escape_pod_drift" }
+hull_points = 150
+armour = "light"
+sensors_m = 4000.0
+signature = 3.0
+breaks_up_ms = 10000
+breaks_up_empty = true
+spared = true
+# It flies a pod whose passenger has no player.
+autopilot = "kjk.vehicles:pilot/regular"
+
+[fields.seats.occupant]
+order = 0
+kind = "pilot"
+at = [0.2, 0.0, 0.0]
+channels = ["flight"]
+camera = "chase"
+camera_at = [0.1, 0.0, 0.25]
+
+[fields.hardpoints.collar]
+order = 0
+kinds = ["dock"]
+size = 1
+at = [1.4, 0.0, 0.0]
+half = [0.5, 0.8, 1.25]

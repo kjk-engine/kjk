@@ -67,6 +67,9 @@ enum Role {
     /// A button labelled ours that starts the combat sandbox
     /// (`SessionIntent::Sandbox`).
     Sandbox(&'static str),
+    /// Closes the screens and starts the space stage alone, labelled with this
+    /// (`SessionIntent::Space`).
+    Space(&'static str),
     /// The role given, drawn grayed and not usable while the setting
     /// named first is on (reading its default when unset).
     Unless(&'static str, bool, &'static Role),
@@ -338,7 +341,7 @@ pub struct Page {
 
 use Help::{Ours, Told};
 use Role::{
-    Back, Cycle, Defaults, Dial, Hidden, List, Open, OpenAs, Sandbox, Slider, Stepped, Text,
+    Back, Cycle, Defaults, Dial, Hidden, List, Open, OpenAs, Sandbox, Slider, Space, Stepped, Text,
     Toggle, ToggleAs, Unless,
 };
 
@@ -859,6 +862,16 @@ const CAMERA_PRESETS: &[(&str, &str)] = &[
     ("custom", strings::CAMERA_CUSTOM),
 ];
 
+/// The setting of what is heard of ships in space (`kjk_game::ship_sounds::SpaceSound`).
+pub const SPACE_SOUND: &str = "sound.space";
+
+/// What the Advanced Sound page offers for `SPACE_SOUND`.
+const SPACE_SOUNDS: &[(&str, &str)] = &[
+    ("cinematic", strings::SPACE_SOUND_CINEMATIC),
+    ("cockpit", strings::SPACE_SOUND_COCKPIT),
+    ("vacuum", strings::SPACE_SOUND_VACUUM),
+];
+
 /// How closely the camera follows: JA's damping, a stiffer one, none.
 /// Tight first, since the first choice shows while unset. Pressed, it
 /// cycles Tight, Locked, Loose.
@@ -1047,11 +1060,16 @@ enum Reshape {
 /// boxes. Its Invert camera box is hidden (the Mouse Settings page has it),
 /// and its Controller Settings button stands outside the box, under Mouse
 /// Settings.
-const RESHAPED: [(&str, Reshape); 44] = [
+const RESHAPED: [(&str, Reshape); 46] = [
     ("options", Reshape::Below("BTN_SOUND", INTERFACE_BUTTON)),
+    ("options", Reshape::Below("BTN_AUTOPAUSE", SPACE_BUTTON)),
     (
         "options_sound_advanced",
         Reshape::Like("CB_FORCESOFTWARE", "BTN_EAX"),
+    ),
+    (
+        "options_sound_advanced",
+        Reshape::Below("BTN_EAX", SPACE_SOUND_BUTTON),
     ),
     ("options_sound_advanced", Reshape::Unlinked),
     (
@@ -1231,6 +1249,13 @@ const CONTROLLER_CROUCH: &[&str] = &["CB_CROUCH"];
 /// under Sound, during play as well (`options_in_game`).
 pub const INTERFACE_BUTTON: &str = "BTN_INTERFACE";
 
+/// The main options page's button that starts the space stage, which kjk adds under Debug.
+pub const SPACE_BUTTON: &str = "BTN_SPACE";
+
+/// The Advanced Sound page's button for what is heard of ships in space, which kjk adds under
+/// Room Echo.
+pub const SPACE_SOUND_BUTTON: &str = "BTN_SPACE_SOUND";
+
 /// The gap between a moved or added control and the one above it (pixels).
 const RESHAPE_GAP: i32 = 5;
 
@@ -1248,6 +1273,7 @@ const PAGES: [Spec; 18] = [
                 OpenAs("options_interface", strings::INTERFACE),
             ),
             ("BTN_AUTOPAUSE", Sandbox(strings::DEBUG)),
+            (SPACE_BUTTON, Space(strings::SPACE_STAGE)),
             ("BTN_BACK", Back),
         ],
         first: "BTN_GAMEPLAY",
@@ -1478,13 +1504,18 @@ const PAGES: [Spec; 18] = [
     },
     // The games' own page. Its echo was the sound card's (EAX), and ours
     // takes the same row. Its check box chose software mixing, which kjk
-    // always does, and the headphones' row stands in its place.
+    // always does, and the headphones' row stands in its place. The third row, for the sound in
+    // space, is ours.
     Spec {
         name: "options_sound_advanced",
         layout: "optsoundadv",
         roles: &[
             ("CB_FORCESOFTWARE", Dial(HEADPHONES, HEADPHONE_MODES, "off")),
             ("BTN_EAX", Dial(ROOM_ECHO, ROOM_ECHOES, "low")),
+            (
+                SPACE_SOUND_BUTTON,
+                Dial(SPACE_SOUND, SPACE_SOUNDS, "cinematic"),
+            ),
             ("BTN_EAXLEFT", Hidden),
             ("BTN_EAXRIGHT", Hidden),
             ("BTN_CANCEL", Hidden),
@@ -1495,6 +1526,7 @@ const PAGES: [Spec; 18] = [
         help: &[
             ("BTN_EAX", Ours(strings::ROOM_ECHO_HELP)),
             ("CB_FORCESOFTWARE", Ours(strings::HEADPHONES_HELP)),
+            (SPACE_SOUND_BUTTON, Ours(strings::SPACE_SOUND_HELP)),
         ],
     },
     // Ours, on the sound page's layout: the ways to the default, melee and
@@ -2809,7 +2841,7 @@ impl Page {
                 value: Some(number(vm, key)),
                 ..ControlState::default()
             },
-            Some(OpenAs(_, label) | Text(label) | Sandbox(label)) => ControlState {
+            Some(OpenAs(_, label) | Text(label) | Sandbox(label) | Space(label)) => ControlState {
                 text: Some(strings::bytes(label)),
                 ..ControlState::default()
             },
@@ -2888,6 +2920,10 @@ impl Page {
             Some(Sandbox(_)) => out.extend([
                 Intent::CloseAll,
                 Intent::Session(crate::intent::SessionIntent::Sandbox),
+            ]),
+            Some(Space(_)) => out.extend([
+                Intent::CloseAll,
+                Intent::Session(crate::intent::SessionIntent::Space { is_hosted: false }),
             ]),
             Some(Back) => out.push(Intent::Close),
             Some(Defaults) => out.push(Intent::Setting("reset".into(), self.spec.name.into())),

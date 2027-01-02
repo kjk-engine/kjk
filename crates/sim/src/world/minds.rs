@@ -34,6 +34,7 @@ use std::collections::BTreeMap;
 
 use collision::UNIT;
 
+use super::craft_minds::{Onlooker, Traffic};
 use super::scene::HeldExt as _;
 use super::{
     Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Static, door_states, faction_of,
@@ -434,7 +435,7 @@ fn has_charge_mark(fighter: &crate::combat::Fighter) -> bool {
 /// The think system (see the module documentation).
 #[allow(clippy::type_complexity)]
 pub(super) fn think(
-    clock: Res<Clock>,
+    (clock, slow): (Res<Clock>, Res<super::paces::Slow>),
     level: Res<Static>,
     scripts: Res<super::scripts::Scripts>,
     (
@@ -481,11 +482,12 @@ pub(super) fn think(
         Option<Res<sim_world::UniversePartyView>>,
         Option<Res<sim_world::PortalNeighborView>>,
     ),
-    (objects, placed, bolts, mut missiles_buf): (
+    (objects, placed, bolts, mut missiles_buf, crafts): (
         Query<&Object>,
         Query<(&Id, &super::Placed), Without<Player>>,
         Query<&super::Bolt>,
         Local<Vec<crate::combat::Missile>>,
+        super::craft_minds::InSight,
     ),
     mut actors: Query<(
         &Id,
@@ -570,7 +572,7 @@ pub(super) fn think(
     let has_links = level.0.nav().is_some_and(|nav| !nav.links.is_empty());
     let ground_nav = modes.ground_nav();
     let table = super::move_rates(&level.0);
-    let Some(module) = level.0.module.clone() else {
+    let Some(module) = level.0.walked_module().cloned() else {
         driven.0.clear();
         if !mod_nav_goals.0.is_empty() {
             let now = clock.time_ms;
@@ -801,7 +803,7 @@ pub(super) fn think(
             let hurt = grapples::health_vs(&fighting.0, &sheet, hurt_below).is_lt()
                 && player.0.ground.is_some()
                 && !fighting.0.saber.floored()
-                && fighting.0.grapple.is_none()
+                && !fighting.0.is_held()
                 && fighting.0.saber.lock.is_none();
             Seen {
                 id: id.0,
@@ -1245,7 +1247,8 @@ pub(super) fn think(
         .collect();
     minds.sort_by_key(|(id, ..)| id.0);
     let stage_plugins = level.0.stage_plugins();
-    let action_mind = stage_plugins.iter().find_map(|plugin| plugin.action_mind());
+    let action_mind =
+        sim_world::combat_stages(&stage_plugins).find_map(|plugin| plugin.action_mind());
     let mut missiles_ready = false;
     // The grenades the minds queue this step, by thrower and row. `seen`
     // was taken before the step, so a companion that looks later in the
@@ -1255,8 +1258,22 @@ pub(super) fn think(
     // taken before the step, so an ally that looks later in the same step
     // waits for these too (`choose::side_allows`).
     let mut used_now: Vec<(SimId, choose::SideKind)> = Vec::new();
+    // A creature that a player rides decides nothing.
+    let ridden = super::craft_mounts::ridden(
+        level.0.vehicles(),
+        crafts.iter().map(|(id, craft, ..)| (id, craft)),
+    );
+    let traffic = Traffic::of(level.0.vehicles(), &crafts);
     for (id, avatar, object, sheet, player, mut fighting) in minds {
+        let Some(clock) = slow.clock(id.0, &clock) else {
+            continue;
+        };
         let fighter = &mut fighting.0;
+        if fighter.alive() && super::craft_mounts::ridden_as(&ridden, id.0).is_some() {
+            super::craft_mounts::reins(fighter);
+            fighter.target = None;
+            continue;
+        }
         // KOTOR's companions are knocked out, not killed: a party member at
         // 0 HP is downed and gets up when the fight is over (`falls`).
         if !fighter.alive() {
@@ -1289,7 +1306,7 @@ pub(super) fn think(
             || spawn_script_waits
             || fighter.force.stunned(now)
             || fighter.force.confused_until > now
-            || fighter.grapple.is_some()
+            || fighter.is_held()
         {
             if let Some(walker) = fighter.mind.walker.as_mut() {
                 walker.pause_stall(now);
@@ -1299,6 +1316,13 @@ pub(super) fn think(
             {
                 action.mark_charge(fighter, id.0, now, None, rulebook);
             }
+            fighter.last_command = idle;
+            continue;
+        }
+        // Nobody fights with an own weapon out of the closed seat of a vehicle.
+        if traffic.is_shut_in(id.0) {
+            fighter.target = None;
+            (fighter.mind.task, fighter.mind.walker) = (Task::Idle, None);
             fighter.last_command = idle;
             continue;
         }
@@ -1369,7 +1393,7 @@ pub(super) fn think(
         };
         let eye = mind::eye(ps);
         let distance = |other: &MotionState| math::length(math::sub(other.origin, ps.origin));
-        let standing = module.repute.with(&scripts.state.reputation);
+        let standing = level.0.standing(&scripts.state.reputation);
         let me_side = crate::module::Side {
             id: id.0.0,
             faction: mine,
@@ -1377,7 +1401,8 @@ pub(super) fn think(
         };
         let hostile = |entry: &Seen| {
             entry.alive
-                && crate::module::relation(Some(standing), me_side, entry.side())
+                && !traffic.is_shut_in(entry.id)
+                && crate::module::relation(standing, me_side, entry.side())
                     == crate::combat::Relation::Hostile
         };
         // How far it spots a foe (its `PerceptionRange`'s sight) and how far
@@ -1400,7 +1425,17 @@ pub(super) fn think(
         // on oneself or an ally is no attack (Korriban's Uthar, buffing
         // himself as the exam's fight began, fought himself). Else the one
         // it had while it stays hostile, within the fight's reach.
-        let intent = scripts.state.intents.get(&id.0.0);
+        //
+        // On its way to a seat of a vehicle it fights nobody.
+        let boards = (scripts.state.actions.get(&id.0.0))
+            .and_then(|queue| queue.first())
+            .is_some_and(|front| {
+                matches!(
+                    front.action,
+                    crate::script::actions::Action::EnterSeat { .. }
+                )
+            });
+        let intent = (scripts.state.intents.get(&id.0.0)).filter(|_| !boards);
         // A party member nobody plays, out of a scene and not moved by a
         // script, joins a fight the party is in when its script names no
         // foe: KOTOR's AI scripts answer only the moments they are told of,
@@ -1411,7 +1446,8 @@ pub(super) fn think(
             && !solo
             && !world_held
             && !in_scene(id.0)
-            && !scripts.state.goals.contains_key(&id.0.0);
+            && !scripts.state.goals.contains_key(&id.0.0)
+            && !boards;
         // In the party's fight: it aims at one of the party, or one of them
         // at it.
         let in_fight = |entry: &Seen| {
@@ -1453,7 +1489,7 @@ pub(super) fn think(
         // Star Forge freezer told to attack lost the player behind a
         // railing, stood idle, and the door it held stayed shut.
         let target = match known {
-            _ if combat_ai_replaced => None,
+            _ if combat_ai_replaced || boards => None,
             Some(entry)
                 if !looking
                     || intent.is_some()
@@ -1482,6 +1518,48 @@ pub(super) fn think(
         let spotted = fighter.target.is_none() && fighter.combat_until <= now;
         if !combat_ai_replaced {
             fighter.target = target.map(|entry| entry.id);
+        }
+        // What it does about the vehicles near it comes before its other fights
+        // (`craft_minds`). A scene and a script's talent go on.
+        let is_told = intent.is_some_and(|intent| intent.passive || intent.talent.is_some());
+        if !traffic.is_empty() && !world_held && !in_scene(id.0) && !is_told {
+            let is_enemy = |who: SimId| {
+                (seen.binary_search_by_key(&who, |entry| entry.id)).is_ok_and(|at| {
+                    let entry = &seen[at];
+                    entry.alive && fights(standing, me_side, entry.side())
+                })
+            };
+            let mut command = beside_traffic(
+                &traffic,
+                Bystander {
+                    id: id.0,
+                    ps,
+                    gun: gun_of(&held_with_rules(&me, fighter, rulebook), rulebook),
+                    moves: !traffic.is_seated(id.0)
+                        && !super::immobile(object)
+                        && !immobilized(fighter, ps, now, ground_nav),
+                    // Its orders keep a companion with the party, and one on its way to a seat goes on.
+                    flees: !combat_ai_replaced && !follows && !boards,
+                    shoots: !combat_ai_replaced && !boards,
+                    foe: target.map(|entry| distance(&entry.ps) * UNIT),
+                    sight,
+                },
+                (&is_enemy, &|side| fights(standing, me_side, side)),
+                &visible,
+                (&level.0, now, clock.msec),
+                rulebook,
+            );
+            if let Some(command) = &mut command {
+                if has_charge_mark(fighter)
+                    && let Some(action) = action_mind
+                {
+                    action.mark_charge(fighter, id.0, now, None, rulebook);
+                }
+                fighter.mind.walker = None;
+                super::modes::strip_command(command, &modes, world_held);
+                fighter.last_command = *command;
+                continue;
+            }
         }
         let in_party = super::in_party(avatar, fighter);
         let opens_held = avatar.is_none_or(|a| a.0 != super::LEADER_SEAT)
@@ -2768,7 +2846,7 @@ fn immobilized(fighter: &super::Fighter, ps: &MotionState, now: u64, ground_nav:
         || fighter.pain_until > now
         || fighter.force.stunned(now)
         || fighter.force.confused_until > now
-        || fighter.grapple.is_some()
+        || fighter.is_held()
         || ps.ground.is_none()
         || ps.flags & crate::motion::motion_flags::KNOCKBACK_HOLD != 0
 }
@@ -3751,6 +3829,133 @@ fn ring_allows(level: &crate::Level, origin: Vec3, target: Vec3, ahead: Vec3) ->
         }
     }
     true
+}
+
+fn fights(
+    standing: Option<crate::module::Standing<'_>>,
+    own: crate::module::Side,
+    other: crate::module::Side,
+) -> bool {
+    crate::module::relation(standing, own, other) == crate::combat::Relation::Hostile
+}
+
+/// A gun that somebody shoots at vehicles with.
+#[derive(Clone, Copy)]
+struct Gun {
+    /// How far it shoots, in metres. A gun without a reach shoots as far as its owner sees.
+    reach_m: Option<f32>,
+    /// How fast its bolts are, in metres per second. Some hit at once.
+    speed_m_s: Option<f32>,
+}
+
+fn gun_of(weapon: &crate::combat::Weapon, book: &rules::RuleBook) -> Option<Gun> {
+    let Delivery::Blaster(blaster) = weapon.delivery else {
+        return None;
+    };
+    let speed = crate::combat::weapons::primary_with_rules(blaster, book).speed;
+    Some(Gun {
+        reach_m: (weapon.reach_m > 0).then(|| f32::from(weapon.reach_m)),
+        speed_m_s: speed.map(|units| units * UNIT),
+    })
+}
+
+/// A character who has vehicles near it.
+struct Bystander<'a> {
+    id: SimId,
+    ps: &'a MotionState,
+    gun: Option<Gun>,
+    /// It can walk now.
+    moves: bool,
+    flees: bool,
+    shoots: bool,
+    /// How far away the character is that it fights, in metres.
+    foe: Option<f32>,
+    /// How far it sees, in units.
+    sight: f32,
+}
+
+/// What a character does about the vehicles near it, or nothing. First it jumps out of the way of
+/// one that is about to run into it. Then it runs away from an enemy vehicle that its weapon does
+/// nothing to. Then it shoots at one that its weapon can hurt, when no other enemy is closer.
+fn beside_traffic(
+    traffic: &Traffic<'_>,
+    own: Bystander<'_>,
+    sides: (&dyn Fn(SimId) -> bool, &dyn Fn(crate::module::Side) -> bool),
+    visible: &dyn Fn(Vec3, Vec3) -> bool,
+    (level, now, msec): (&crate::Level, u64, u32),
+    book: &rules::RuleBook,
+) -> Option<Command> {
+    let (ps, rules) = (own.ps, &book.vehicles.minds);
+    let eye = mind::eye(ps);
+    let who = Onlooker {
+        at: math::scale(ps.origin, UNIT),
+        half: [
+            crate::motion::HALF_WIDTH * UNIT,
+            crate::motion::STAND_HEIGHT * UNIT,
+        ],
+    };
+    let sees = |at: Vec3| {
+        let at = math::scale(at, 1.0 / UNIT);
+        math::length(math::sub(at, eye)) <= own.sight && visible(eye, at)
+    };
+    // Runs to `yaw` without a wall or a ledge in the way. The view turns there on the way.
+    let runs = |yaw: f32| {
+        let (sin, cos) = math::sin_cos_deg(yaw);
+        let free = rules.free_m / UNIT;
+        if !visible(eye, math::mad(eye, free, [cos, sin, 0.0])) {
+            return None;
+        }
+        let rate = book.ai.tempo.gun_turn_rate;
+        let (pitch, turned) = mind::turned(ps, (0.0, yaw), rate, msec);
+        let (sin, cos) = math::sin_cos_deg(yaw - turned);
+        let full = f32::from(i8::MAX);
+        let command = Command {
+            forward: (cos * full) as i8,
+            right: (-sin * full) as i8,
+            ..mind::looking(ps, pitch, turned)
+        };
+        let command = on_the_mesh(level, ps, command, book);
+        (command.forward != 0 || command.right != 0).then_some(command)
+    };
+    if own.moves {
+        let window = now / rules.dodge_dice_ms.max(1);
+        let notices = |craft: SimId| {
+            pick(window, own.id, u64::from(craft.0)) * 1_000.0 < f32::from(rules.dodge_share)
+        };
+        let ways = traffic.ways_out(who, book, notices);
+        let out = ways.and_then(|ways| ways.into_iter().find_map(&runs));
+        if out.is_some() {
+            return out;
+        }
+    }
+    if own.moves && own.flees {
+        let way = traffic.flight(who, own.gun.is_some(), book, sides, &sees);
+        // Straight away from it, or past whatever is there.
+        let away = way.and_then(|yaw| {
+            let aside = rules.flee_turn_deg;
+            let turns = [0.0, aside, -aside, 2.0 * aside, -2.0 * aside];
+            turns.into_iter().find_map(|turn| runs(yaw + turn))
+        });
+        if away.is_some() {
+            return away;
+        }
+    }
+    let gun = own.gun.filter(|_| own.shoots)?;
+    let most_m = fmin(gun.reach_m.unwrap_or(f32::MAX), own.sight * UNIT);
+    let mark = traffic.mark(who, most_m, sides, &sees)?;
+    if own.foe.is_some_and(|far_m| far_m <= mark.far_m) {
+        return None;
+    }
+    let at = gun
+        .speed_m_s
+        .map_or(mark.at, |speed_m_s| mark.ahead(speed_m_s));
+    let aim = mind::aim(eye, math::scale(at, 1.0 / UNIT));
+    let (pitch, yaw) = mind::turned(ps, aim, book.ai.tempo.gun_turn_rate, msec);
+    let mut command = mind::looking(ps, pitch, yaw);
+    if mind::turn(aim.1, ps.view[1]).abs() < mind::FIRE_CONE {
+        command.buttons |= buttons::ATTACK;
+    }
+    Some(command)
 }
 
 /// Keeps a fighting mind from voluntarily walking, strafing or sliding out

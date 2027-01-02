@@ -200,9 +200,12 @@ pub(super) fn foe_of_party(
     };
     party.contains(&seen)
         && !party.contains(&observer)
-        && faction(observer)
-            .zip(faction(seen))
-            .is_some_and(|(a, b)| view.module.repute.with(&state.reputation).hostile(a, b))
+        && faction(observer).zip(faction(seen)).is_some_and(|(a, b)| {
+            let standing = view.module.repute.with(&state.reputation);
+            let side = |id, faction, party| Side { id, faction, party };
+            let is_enemy = standing.hostile(a, b);
+            standing.are_enemies(side(observer, a, false), side(seen, b, true), is_enemy)
+        })
 }
 
 /// How long after a creature newly sees a party member the area's stealth

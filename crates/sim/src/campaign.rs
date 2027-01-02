@@ -36,7 +36,7 @@ use crate::world::sim_v7::ModPauseState;
 use crate::world::{CheatState, Module, NextCell, Personas, Progressed, scripts::Scripts};
 
 /// Universe-global campaign state partitioned out of [`crate::SimWorld`] (`PR 4.0a`).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct CampaignState {
     pub clock: Clock,
     pub next_cell: u32,

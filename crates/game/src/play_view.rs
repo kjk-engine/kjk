@@ -43,7 +43,7 @@ use sim::module::ObjectKind;
 use sim::motion;
 use sim::{Instances, SimId, Snapshot};
 
-use crate::active_scenes::CellRenderState;
+use crate::active_scenes::{CellRenderState, CellSceneEntry};
 use crate::anim_audit_log::{self, AuditLog};
 use crate::armory::Rearms;
 use crate::blade_fx::ClashShake;
@@ -51,10 +51,13 @@ use crate::camera_tune::Glide;
 use crate::cast::{
     self, BodyHeads, BodyHeights, BodyRig, BodyRoots, Cast, Guns, Hitboxes, Own, Rig,
 };
+use crate::doorway_walls::WallsBehind;
+use crate::doorways::{Step, Twins};
 use crate::fight_effects::{Contact, Contacts};
 use crate::first_person::{self, FirstPerson};
 use crate::going_view::{Fading, Leaves};
 use crate::hardware_budget::{HardwareBudget, Slice};
+use crate::hull_shake::HullShake;
 use crate::left_scenes::Left;
 use crate::lifecycle_view::SceneCamera;
 use crate::made::Made;
@@ -67,6 +70,7 @@ use crate::shots::{self, OwnFire, Shot};
 use crate::sim_blades::{self, SimBlades};
 use crate::sim_host::{OwnSeat, OwnView, PresentedSnapshot, SceneSwap};
 use crate::sound::Cues;
+use crate::vehicle_use::{DrawnCrafts, stopped_by_hulls};
 use crate::weapon_sounds::WeaponSounds;
 use crate::weapons::{Owner, Props};
 
@@ -218,6 +222,15 @@ struct ThirdPerson {
 }
 
 impl ThirdPerson {
+    /// The same camera, seen from another cell. `way` leads there.
+    fn move_along(&mut self, way: sim::RigidXform) {
+        for at in [&mut self.target, &mut self.location, &mut self.shown] {
+            *at = way.apply_units(*at);
+        }
+        self.last_yaw += cast::yaw_of(way);
+        self.searched = None;
+    }
+
     /// Where the camera looks: from its place at its aim point, keeping its
     /// heading when straight over or under it, and its pitch and heading when
     /// collapsed onto it.
@@ -832,6 +845,10 @@ pub struct View {
     trace: Option<(std::io::BufWriter<std::fs::File>, Vec<usize>)>,
     /// The doors' collision states in the latest snapshot.
     doors: Option<Vec<u8>>,
+    /// The levels behind the doorways, as the camera's walls.
+    walls_behind: WallsBehind,
+    /// The ships that stop the camera ([`CameraWalls::ships`]), as the last frame drew them.
+    ships: Option<DrawnCrafts>,
     /// The scene swap this view was built for.
     generation: u32,
     /// The scene's models by index: root and node entities.
@@ -850,6 +867,8 @@ pub struct View {
     frames: VecDeque<f32>,
     /// A joined player's own predictions (none in solo or as the host).
     own: OwnTimeline,
+    /// The shots of the vehicle that the player steers.
+    own_vehicle_shots: crate::vehicle_shots::OwnShots,
     /// The keyframed sounds the figures passed since the last frame: each
     /// with whose, where (units) and when (the view's ms).
     keyed: Vec<(asset_ja::events::Keyed, (SimId, Vec3, f32))>,
@@ -889,7 +908,32 @@ struct InScene {
     retired: Vec<usize>,
     /// Its seats dressed again whose new bodies are not hung yet.
     redressed: Vec<crate::wardrobe::Redress>,
+    /// The bodies of the people of a scene behind a doorway (`behind`). They are
+    /// not shown, because the scene that is shown has a body for everybody.
+    concealed: BTreeSet<Entity>,
+    /// The `CellSceneEntry::content_rev` that `models` is of.
+    rev: u64,
 }
+
+impl InScene {
+    /// Shows the bodies that were hidden while another scene was shown. This
+    /// happens at once and not with a command. The same system hides some of
+    /// them again, such as the own body of somebody in a disguise
+    /// (`Cast::disguise`). A command would run after that, and the person would
+    /// have two bodies.
+    fn reveal(&mut self, visibility: &mut Query<&mut Visibility>) {
+        for root in std::mem::take(&mut self.concealed) {
+            cast::show(visibility, root, true);
+        }
+    }
+}
+
+/// What the armory and the wardrobe made for the hidden scenes.
+type MadeBehind<'w> = (
+    Option<Res<'w, crate::behind::Expected>>,
+    Option<ResMut<'w, crate::armory::Armory>>,
+    Option<ResMut<'w, crate::wardrobe::Wardrobe>>,
+);
 
 impl View {
     /// Returns the active scene's character cast.
@@ -1011,7 +1055,10 @@ fn bodies_as_drawn(
         .entities
         .iter()
         .filter(|e| e.id != is.id && e.fighter.is_some() && !shown.away(e))
-        .filter(|e| !(spares && shown.in_party(e)))
+        .filter(|e| {
+            let is_foe = || shown.standing.parts(is.id.0, e.id.0);
+            !(spares && shown.in_party(e)) || is_foe()
+        })
         .filter_map(|e| cast::blended(history, e.id, ms).map(|at| (e, at)))
         .filter(|(_, at)| at.alive && near(at.origin))
         .map(|(e, at)| {
@@ -1224,6 +1271,8 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             fixed: false,
             trace,
             doors: None,
+            walls_behind: WallsBehind::default(),
+            ships: None,
             generation: 0,
             models: Vec::new(),
             me: None,
@@ -1233,6 +1282,7 @@ pub fn install(app: &mut World, setup: PlayViewSetup) {
             close: Vec::new(),
             frames: VecDeque::with_capacity(FRAMES_KEPT),
             own: OwnTimeline::default(),
+            own_vehicle_shots: Default::default(),
             keyed: Vec::new(),
             stunt_clips: std::sync::Mutex::default(),
             stunt_head_clips: std::sync::Mutex::default(),
@@ -1348,6 +1398,7 @@ fn lerp(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 
 /// Where the camera's 4-unit box from `from` to `to` (units) stops in the
 /// level with its doors, if short.
+#[cfg(feature = "probes")]
 fn stop_short(walls: (&sim::Level, Option<&[u8]>), from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
     stop_short_by(walls, CAMERA_BOX, from, to)
 }
@@ -1377,6 +1428,76 @@ fn stop_short_by(
         lerp(from, to, hit.fraction)
     } else {
         to
+    }
+}
+
+/// The same as [`stop_short_by`] when the way can go through a doorway. The level of each of the two
+/// cells then stops it on its own side of the doorway.
+pub(crate) fn stop_short_through(
+    (walls, beyond): ((&sim::Level, Option<&[u8]>), &WallsBehind),
+    size: f32,
+    from: [f32; 3],
+    to: [f32; 3],
+) -> [f32; 3] {
+    let Some(through) = beyond.through(from, to) else {
+        return stop_short_by(walls, size, from, to);
+    };
+    let behind = through.behind;
+    let trace = |is_there: bool, from: [f32; 3], to: [f32; 3]| {
+        if !is_there {
+            return stop_short_by(walls, size, from, to);
+        }
+        let end = behind.there(to);
+        let stopped = stop_short_by(behind.walls(), size, behind.there(from), end);
+        if stopped == end {
+            to
+        } else {
+            behind.here(stopped)
+        }
+    };
+    if through.along >= 1.0 {
+        return trace(through.begins_there, from, to);
+    }
+    let middle = lerp(from, to, through.along);
+    let stopped = trace(through.begins_there, from, middle);
+    if stopped != middle {
+        return stopped;
+    }
+    trace(!through.begins_there, middle, to)
+}
+
+/// What stops the camera of a character: the level, and the ships that stand in it.
+#[derive(Clone, Copy)]
+struct CameraWalls<'a> {
+    /// The level, and how its doors stand.
+    level: (&'a sim::Level, Option<&'a [u8]>),
+    behind: &'a WallsBehind,
+    /// There are none while the player's character sits in a vehicle. The hull of that vehicle
+    /// would stop the camera behind it.
+    ships: Option<&'a DrawnCrafts>,
+}
+
+impl CameraWalls<'_> {
+    /// Where the camera stops on its way from `from` to `to`. All of them are in units.
+    fn stop(&self, from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+        let at = stop_short_through((self.level, self.behind), CAMERA_BOX, from, to);
+        let Some(ships) = self.ships else {
+            return at;
+        };
+        let metres = |v: [f32; 3]| v.map(|x| x * UNIT);
+        let (catalog, end) = (self.level.0.vehicles(), metres(at));
+        let stopped = stopped_by_hulls(catalog, &ships.0, metres(from), end);
+        if stopped == end {
+            at
+        } else {
+            stopped.map(|x| x / UNIT)
+        }
+    }
+
+    /// The same as [`Self::stop`] with everything in metres.
+    fn stop_m(&self, from: [f32; 3], to: [f32; 3]) -> [f32; 3] {
+        let units = |v: [f32; 3]| v.map(|x| x / UNIT);
+        self.stop(units(from), units(to)).map(|x| x * UNIT)
     }
 }
 
@@ -1978,8 +2099,12 @@ impl View {
             at.view = sim::motion::view_of(at.state.command_angles, at.state.view_offset);
         }
         self.pay_owed(at.view, frame_ms);
-        let walls = (&self.level, self.doors.as_deref());
-        let trace = |from, to| stop_short(walls, from, to);
+        let walls = CameraWalls {
+            level: (&self.level, self.doors.as_deref()),
+            behind: &self.walls_behind,
+            ships: self.ships.as_ref(),
+        };
+        let trace = |from, to| walls.stop(from, to);
         // The steady glide (Camera Glide Steady, and Off without its glides;
         // Camera Glide On frames by its own glide, below): a weapon readied
         // in the watched hand (drawn for a fight, not only carried), or the
@@ -2333,7 +2458,7 @@ impl View {
         swap: &SceneSwap,
         scenes: Option<&ActiveScenes>,
         redressed: &mut Vec<crate::wardrobe::Redress>,
-        commands: &mut Commands,
+        (visibility, commands): (&mut Query<&mut Visibility>, &mut Commands),
     ) -> Vec<usize> {
         let was = std::mem::replace(&mut self.generation, swap.generation);
         // The frames before were of another place, however near the camera
@@ -2341,31 +2466,11 @@ impl View {
         commands.insert_resource(crate::temporal::TemporalCut(true));
         let kept = !swap.scene || self.elsewhere.stays(scenes);
         let mut retired = self.cast.reset(kept, commands);
-        let departed = std::mem::take(&mut self.departed);
         if swap.scene {
-            // Those still gone when the player comes back are hidden anew.
-            for root in departed.into_values().flatten() {
-                commands.entity(root).try_insert(Visibility::Inherited);
-            }
-            let (old, new) = (std::mem::take(redressed).into_iter())
-                .partition(|redress: &crate::wardrobe::Redress| redress.generation == was);
-            let mut scene = InScene {
-                cast: self.cast.leave(),
-                models: Vec::new(),
-                retired: std::mem::take(&mut retired),
-                redressed: old,
-            };
-            self.elsewhere.turn(&mut scene, scenes);
-            self.cast.enter(scene.cast, swap.body.as_deref());
-            retired = scene.retired;
-            *redressed = new;
-            let generation = swap.generation;
-            redressed.extend((scene.redressed.into_iter()).map(|redress| {
-                crate::wardrobe::Redress {
-                    generation,
-                    ..redress
-                }
-            }));
+            let shown = (visibility, commands);
+            retired = self.turn_scene((was, swap), scenes, redressed, retired, shown);
+        } else {
+            self.departed.clear();
         }
         self.level = swap.level.clone();
         self.history.clear();
@@ -2402,6 +2507,151 @@ impl View {
         self.free_heading = None;
         self.looked = 0.0;
         self.free_orbit = None;
+        retired
+    }
+
+    /// Goes on after the character's step through a doorway (`doorways`). Another
+    /// scene is shown, in which the same people are around the player, and every
+    /// place counts from another origin. `before` are the last snapshots as they
+    /// are seen from the new cell. Blades' indices returned to retire.
+    fn go_on(
+        &mut self,
+        step: Step,
+        (swap, before): (&SceneSwap, &[Arc<Snapshot>]),
+        scenes: Option<&ActiveScenes>,
+        redressed: &mut Vec<crate::wardrobe::Redress>,
+        (visibility, commands): (&mut Query<&mut Visibility>, &mut Commands),
+    ) -> Vec<usize> {
+        let was = std::mem::replace(&mut self.generation, swap.generation);
+        // Every body is another entity than in the frame before, and the camera
+        // counts from another origin. No picture of before fits to this one.
+        commands.insert_resource(crate::temporal::TemporalCut(true));
+        let way = step.way;
+        let retired = self.cast.step(way, commands);
+        self.cast.twins = Twins::new(swap.generation);
+        let shown = (visibility, commands);
+        let retired = self.turn_scene((was, swap), scenes, redressed, retired, shown);
+        self.level = swap.level.clone();
+        self.history = before.to_vec();
+        crate::presented_universe::follow_origin(&mut self.own.history, way);
+        let yaw = cast::yaw_of(way);
+        self.camera.move_along(way);
+        self.first.turn(yaw);
+        self.lock_yaw = self.lock_yaw.map(|own| own + yaw);
+        self.lock_point = self.lock_point.map(|at| way.apply_units(at));
+        self.free_heading = self
+            .free_heading
+            .map(|own| crate::camera_tune::around(own + yaw));
+        if let Some((held, _)) = &mut self.hold {
+            held[0] += yaw;
+        }
+        if let Some((seen, _)) = &mut self.seen_view {
+            seen[0] += yaw;
+        }
+        for (_, (_, at, _)) in &mut self.keyed {
+            *at = Vec3::from_array(way.apply_metres(at.to_array()));
+        }
+        retired
+    }
+
+    /// The characters in the scenes behind the doorways take the weapons and the
+    /// clothes that were made for them there. Nobody sees their bodies before the
+    /// player steps through, because everybody has a body in the shown scene.
+    fn equip_behind(
+        &mut self,
+        (scenes, expected): (&ActiveScenes, &crate::behind::Expected),
+        (armory, wardrobe): (
+            Option<&mut crate::armory::Armory>,
+            Option<&mut crate::wardrobe::Wardrobe>,
+        ),
+        models: &Query<(Entity, &SceneModel)>,
+        commands: &mut Commands,
+    ) {
+        let mut rearms = armory.map_or_else(Vec::new, |armory| std::mem::take(&mut armory.behind));
+        let mut redressed = wardrobe
+            .map(|wardrobe| &mut wardrobe.done_behind)
+            .filter(|done| !done.is_empty());
+        for (cell, _, _) in expected.scenes(scenes) {
+            let Some(entry) = scenes.entry(cell) else {
+                continue;
+            };
+            let hidden = self.elsewhere.of(cell);
+            let scene = &entry.scene;
+            hidden.index_models(entry, models);
+            hidden.cast.seed(scene, &hidden.models);
+            for (_, rearm) in rearms.extract_if(.., |(of, _)| *of == cell) {
+                let retired = (hidden.cast).rearm(rearm.owner, &rearm.sheet, rearm.arms, commands);
+                hidden.retired.extend(retired);
+            }
+            let is_spawned = |body: usize| hidden.models.get(body).is_some_and(Option::is_some);
+            let ready: Vec<_> = (redressed.as_deref_mut()).map_or_else(Vec::new, |done| {
+                done.extract_if(.., |(of, redress)| *of == cell && is_spawned(redress.body))
+                    .collect()
+            });
+            for (_, redress) in ready {
+                // Nobody sees the body from before again.
+                let seat = usize::from(redress.seat);
+                let was = hidden.cast.seat_bodies(&entry.bodies).get(seat).copied();
+                if let Some((root, _)) = was.and_then(|was| hidden.models.get(was)?.clone()) {
+                    hidden.concealed.remove(&root);
+                    commands.entity(root).try_insert(Visibility::Hidden);
+                }
+                let rig = rig_for(&redress, scene, &self.cast.rig);
+                self.cast.dress_hidden(
+                    &mut hidden.cast,
+                    (sim::Seat(redress.seat), redress.body, rig),
+                    (scene, &entry.bodies),
+                    &hidden.models,
+                    commands,
+                );
+            }
+            let creatures = scene.creature_views.iter().map(|view| view.body);
+            let seats = hidden.cast.seat_bodies(&entry.bodies);
+            for body in creatures.chain(seats) {
+                if let Some(Some((root, _))) = hidden.models.get(body)
+                    && hidden.concealed.insert(*root)
+                {
+                    commands.entity(*root).try_insert(Visibility::Hidden);
+                }
+            }
+        }
+    }
+
+    /// The scene of `swap` is drawn from now on, not the one of the swap `was`.
+    /// What the characters have in each scene stays there (`left_scenes`).
+    fn turn_scene(
+        &mut self,
+        (was, swap): (u32, &SceneSwap),
+        scenes: Option<&ActiveScenes>,
+        redressed: &mut Vec<crate::wardrobe::Redress>,
+        mut retired: Vec<usize>,
+        (visibility, commands): (&mut Query<&mut Visibility>, &mut Commands),
+    ) -> Vec<usize> {
+        // Those still gone when the player comes back are hidden anew.
+        for root in std::mem::take(&mut self.departed).into_values().flatten() {
+            commands.entity(root).try_insert(Visibility::Inherited);
+        }
+        let (old, new) = (std::mem::take(redressed).into_iter())
+            .partition(|redress: &crate::wardrobe::Redress| redress.generation == was);
+        let mut scene = InScene {
+            cast: self.cast.leave(),
+            models: Vec::new(),
+            retired: std::mem::take(&mut retired),
+            redressed: old,
+            ..InScene::default()
+        };
+        self.elsewhere.turn(&mut scene, scenes);
+        scene.reveal(visibility);
+        self.cast.enter(scene.cast, swap.body.as_deref());
+        retired = scene.retired;
+        *redressed = new;
+        let generation = swap.generation;
+        redressed.extend(
+            (scene.redressed.into_iter()).map(|redress| crate::wardrobe::Redress {
+                generation,
+                ..redress
+            }),
+        );
         retired
     }
 
@@ -2586,6 +2836,7 @@ fn view_keys(
     lock: Option<Res<crate::hud_api::ActionLockState>>,
     modes: Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
     mut host_rig: Option<ResMut<crate::combat_modes::HostCameraRig>>,
+    vehicle: Option<Res<crate::vehicle_use::VehicleUse>>,
 ) {
     if let Some(tune) = tune.as_deref().filter(|_| view.tuned) {
         view.tune = *tune;
@@ -2603,8 +2854,10 @@ fn view_keys(
         // enters JA free-orbit stand/run mode.
         let locked = lock.as_deref().is_some_and(|lock| lock.on);
         let face_forward = view.tune.face_forward || locked;
+        // In a vehicle the mouse steers, so it never turns the camera alone.
+        let rides = vehicle.is_some_and(|vehicle| vehicle.seated.is_some());
         orbit.may_stand =
-            !kotor_rig && view.following && view.tuned && view.holstered && !face_forward;
+            !kotor_rig && !rides && view.following && view.tuned && view.holstered && !face_forward;
         settle_orbit(&mut orbit, view.free_orbit);
         view.orbit = [orbit.yaw, orbit.pitch];
         view.locked = locked;
@@ -2717,12 +2970,51 @@ type Family<'w, 's> = (
     Query<'w, 's, &'static Children>,
 );
 
-/// Real time, the player's screen as scripts set it, the camera shake of
-/// the player's own perfect block, and KOTOR's weapon sounds.
+/// Real time, the player's screen as scripts set it, the camera shakes of
+/// the player's own perfect block and of hits on the ship around the player,
+/// and KOTOR's weapon sounds.
 type Pace<'w> = (
     Res<'w, Time<Real>>,
-    (Option<Res<'w, OwnScreen>>, Option<Res<'w, ClashShake>>),
+    (
+        Option<Res<'w, OwnScreen>>,
+        Option<Res<'w, ClashShake>>,
+        Option<Res<'w, HullShake>>,
+    ),
     Option<Res<'w, WeaponSounds>>,
+);
+
+impl InScene {
+    /// Finds the models of this scene, if it has others than before.
+    fn index_models(&mut self, entry: &CellSceneEntry, models: &Query<(Entity, &SceneModel)>) {
+        let count = entry.scene.models.len();
+        if self.models.len() != count || self.rev != entry.content_rev {
+            self.models = cast::model_index(models, entry.cell, count);
+            self.rev = entry.content_rev;
+        }
+    }
+}
+
+/// The rig of the body that a seat puts on in `scene`.
+fn rig_for(
+    redress: &crate::wardrobe::Redress,
+    scene: &crate::viewer::LoadedScene,
+    base: &cast::Rig,
+) -> Arc<cast::BodyRig> {
+    let ir = &scene.models[redress.body].ir;
+    let rig = cast::BodyRig::new(ir, base, redress.hold.clone())
+        .walking(redress.gait.clone())
+        .with_acted(redress.acted.clone())
+        .wearing(redress.loose.clone())
+        .with_head_arc_v(redress.head_arc_v)
+        .holding_head(redress.head_rigid.clone());
+    Arc::new(rig)
+}
+
+/// What [`draw`] knows of the doorways (`doorways`).
+type ThroughDoorways<'w> = (
+    Option<Res<'w, crate::behind::Before>>,
+    Option<Res<'w, WallsBehind>>,
+    Option<ResMut<'w, Twins>>,
 );
 
 /// Makes the bodies of the characters in hidden scenes, a few in each frame.
@@ -2732,9 +3024,18 @@ fn prepare_hidden(
     swap: Res<SceneSwap>,
     models: Query<(Entity, &SceneModel)>,
     blasters: Option<Res<crate::blaster_view::BlasterView>>,
+    (expected, mut armory, mut wardrobe): MadeBehind,
     mut view: ResMut<View>,
     mut commands: Commands,
 ) {
+    if let Some(scenes) = scenes.as_deref()
+        && let Some(expected) = expected
+            .as_deref()
+            .filter(|expected| !expected.0.is_empty())
+    {
+        let made = (armory.as_deref_mut(), wardrobe.as_deref_mut());
+        view.equip_behind((scenes, expected), made, &models, &mut commands);
+    }
     // The frame that shows another scene has enough to do, and so do those after
     // it that make the models of the shots.
     let is_busy = swap.is_changed() || blasters.is_some_and(|blasters| blasters.is_making);
@@ -2756,9 +3057,7 @@ fn prepare_hidden(
         }
         let hidden = elsewhere.of(cell);
         let scene = &entry.scene;
-        if hidden.models.len() != scene.models.len() {
-            hidden.models = cast::model_index(&models, cell, scene.models.len());
-        }
+        hidden.index_models(entry, &models);
         let seats = &entry.bodies;
         while cast.make_ready(
             &mut hidden.cast,
@@ -2775,7 +3074,7 @@ fn prepare_hidden(
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn draw(
+pub(crate) fn draw(
     presented: Res<PresentedSnapshot>,
     (seat, mut own, mut contacts, bolt_hits): (
         Res<OwnSeat>,
@@ -2784,13 +3083,14 @@ fn draw(
         Option<Res<crate::bolt_hits::BoltHits>>,
     ),
     (mut rearms, mut retired, mut fire, mut made, mut wardrobe, mut fading): Handovers,
-    (swap, mut request, primary, origin): (
+    (swap, mut request, primary, origin, (before, walls_behind, mut twins)): (
         Res<SceneSwap>,
         ResMut<CameraRequest>,
         PrimaryScene,
         Option<Res<crate::scene::RenderOrigin>>,
+        ThroughDoorways,
     ),
-    (time, (screen, clash), kotor): Pace,
+    (time, (screen, clash, hull), kotor): Pace,
     mut view: ResMut<View>,
     (mut hitboxes, mut guns, (mut roots, mut heights, mut heads), mut eyes, mut own_remote): (
         ResMut<Hitboxes>,
@@ -2821,6 +3121,7 @@ fn draw(
             mut mod_cam_active,
             mod_rig,
             mut host_rig,
+            (vehicle, mut drawn_crafts, drawn_shots, mut cockpit, vehicle_camera),
         ),
     ): (
         ResMut<LiveBlades>,
@@ -2842,6 +3143,13 @@ fn draw(
             Option<ResMut<crate::view_mods::ModCameraActive>>,
             Option<Res<crate::view_mods::ModRigCamera>>,
             Option<ResMut<crate::combat_modes::HostCameraRig>>,
+            (
+                Option<Res<crate::vehicle_use::VehicleUse>>,
+                Option<ResMut<crate::vehicle_use::DrawnCrafts>>,
+                Option<ResMut<crate::vehicle_shots::DrawnShots>>,
+                Option<ResMut<crate::vehicle_use::Cockpit>>,
+                Option<Res<crate::vehicle_use::VehicleCamera>>,
+            ),
         ),
     ),
     mut cameras: Query<(Entity, &mut Projection), SceneCamera>,
@@ -2904,12 +3212,38 @@ fn draw(
     // host's): the view starts over from the snapshot it arrived in.
     if swap.generation != view.generation {
         let redressed = &mut wardrobe.done;
-        let blades = view.reset(&swap, primary.scenes(), redressed, &mut commands);
+        let scenes = primary.scenes();
+        // After a step through a doorway it goes on, when the bodies of the
+        // scene before are still there.
+        let step = swap.step_since(view.generation);
+        let step = step.filter(|_| view.elsewhere.stays(scenes));
+        let shown = (&mut visibility, &mut commands);
+        let blades = match step {
+            Some(step) => {
+                let before = before.as_deref().map_or(&[][..], |before| &before.0);
+                view.go_on(step, (&swap, before), scenes, redressed, shown)
+            }
+            None => view.reset(&swap, scenes, redressed, shown),
+        };
         retired.0.extend(blades);
         hitboxes.0.clear();
+        // Clothes that came for this scene while it was behind the doorway.
+        let shown = primary.cell();
+        let generation = swap.generation;
+        let late = (wardrobe.done_behind).extract_if(.., |(cell, _)| Some(*cell) == shown);
+        let late: Vec<_> = late
+            .map(|(_, redress)| crate::wardrobe::Redress {
+                generation,
+                ..redress
+            })
+            .collect();
+        wardrobe.done.extend(late);
+    }
+    if let Some(walls_behind) = walls_behind {
+        view.walls_behind.clone_from(&walls_behind);
     }
     view.elsewhere.note(primary.scenes());
-    fading.starts(swap.generation);
+    fading.starts(&swap);
     for lying in fading.left_lying.drain(..) {
         if let Leaves::Made(gone) = lying.leaves {
             commands.entity(gone.root).try_despawn();
@@ -2950,6 +3284,10 @@ fn draw(
         }
     }
     view.doors = doors.of(&presented.0, &swap).map(Cow::into_owned);
+    if let Some(way) = own.as_deref().and_then(|own| own.moved) {
+        let kept = view.history.iter_mut().chain(&mut view.own.history);
+        crate::presented_universe::follow_origin(kept, way);
+    }
     for snapshot in &presented.1 {
         if view.history.last().is_none_or(|s| s.tick < snapshot.tick) {
             if let Some(sim) = sim_blades.as_deref_mut() {
@@ -3014,14 +3352,7 @@ fn draw(
         {
             *shown = Visibility::Hidden;
         }
-        let ir = &scene.models[redress.body].ir;
-        let rig = cast::BodyRig::new(ir, &view.cast.rig, redress.hold)
-            .walking(redress.gait)
-            .with_acted(redress.acted)
-            .wearing(redress.loose)
-            .with_head_arc_v(redress.head_arc_v)
-            .holding_head(redress.head_rigid);
-        let rig = Arc::new(rig);
+        let rig = rig_for(&redress, scene, &view.cast.rig);
         let id = newest.own(seat).map(|entity| entity.id);
         retired.0.extend(
             view.cast
@@ -3045,6 +3376,9 @@ fn draw(
         (&mut hitboxes, &mut visibility),
         &mut commands,
     );
+    if let Some(twins) = twins.as_deref_mut() {
+        twins.take(&mut view.cast.twins);
+    }
     // A creature the module placed is drawn while the snapshot has it, in
     // the world or departing: one destroyed (a companion made again from
     // its template, a script's `DestroyObject`) leaves with its weapons, as
@@ -3101,6 +3435,8 @@ fn draw(
     heights.0 = view.cast.heights();
     heads.0 = view.cast.heads();
     let target = crate::sim_host::view_ms(&presented.0);
+    let around = own.as_deref();
+    view.cast.ship = around.and_then(|own| crate::ship_inside::around(own, &view.level));
     if let Some(own) = own.as_deref() {
         view.take_own(own);
     }
@@ -3136,6 +3472,12 @@ fn draw(
         view.me,
         origin.as_deref(),
     );
+    // The ships of this frame are only known after the steps. The camera stops only at ships that
+    // stand still, so it can take those of the last frame.
+    let sits = (vehicle.as_deref()).is_some_and(|vehicle| vehicle.seated.is_some());
+    view.ships = (drawn_crafts.as_deref_mut())
+        .map(std::mem::take)
+        .filter(|_| !sits);
     let shown_ms = view.render_ms;
     while view.render_ms + 1e-6 < target {
         let next = (view.render_ms + STEP_MS).min(target);
@@ -3189,6 +3531,29 @@ fn draw(
             .detach();
     }
     let own = view.own.at(view.me);
+    // The vehicles and ships at the moment of the characters.
+    let vehicle = vehicle.as_deref();
+    let seated = vehicle.and_then(|vehicle| vehicle.seated);
+    let steered = seated.filter(|seat| seat.steers).map(|seat| seat.vehicle);
+    let catalog = view.level.vehicles();
+    let mut crafts = crate::vehicle_use::drawn(catalog, (&view.history, ms), own.as_ref(), seated);
+    let missiles = crate::vehicle_shots::missiles((&view.history, ms), &mut crafts);
+    if let Some(mut drawn_shots) = drawn_shots {
+        let scene = crate::vehicle_shots::Scene {
+            level: &view.level,
+            crafts: &crafts,
+        };
+        let steered = steered.zip(own.as_ref().map(|own| own.history));
+        drawn_shots.0 = crate::vehicle_shots::drawn_shots(
+            (&view.history, ms),
+            (steered, &mut view.own_vehicle_shots),
+            &scene,
+        );
+        drawn_shots.0.extend(missiles);
+    }
+    if let Some(drawn_crafts) = drawn_crafts.as_deref_mut() {
+        drawn_crafts.0 = crafts;
+    }
     // Where the sim's blades are, for the hands that grip them to reach.
     // A body looked through its own eyes holds its held block in one pose,
     // and its hands reach for that pose's blades.
@@ -3203,8 +3568,10 @@ fn draw(
     // A watching seat (no body of its own, or down) aims at nothing.
     let watching = view.watched != view.me;
     let in_dialogue = talk_shown(view, seat.0).is_some();
+    // In a vehicle the camera stands behind it (`vehicle_use::Chase`).
     let may_first = view.camera_mode == CameraMode::First
         && !watching
+        && seated.is_none()
         && !view.fixed
         && photo.is_none()
         && !in_dialogue;
@@ -3216,7 +3583,10 @@ fn draw(
     let planning = if may_first {
         own_planning(view, (shown_ms, ms), own.as_ref(), time.delta_secs())
     } else {
-        view.first.show(&mut commands);
+        // The camera can stay inside of a vehicle (`vehicle_use::Chase::is_inside`).
+        if !view.first.sits() || seated.is_none() {
+            view.first.show(&mut commands);
+        }
         None
     };
     let planned = planning.as_ref().and_then(|planning| {
@@ -3224,8 +3594,8 @@ fn draw(
         // The eye keeps far enough from a wall that the corners of the
         // view's near plane stay out of it (`first_person_box`).
         let from = planning.eye_height / UNIT;
-        let eye = stop_short_by(
-            (&view.level, view.doors.as_deref()),
+        let eye = stop_short_through(
+            ((&view.level, view.doors.as_deref()), &view.walls_behind),
             first_person_box(view.first.near()),
             from.to_array(),
             (from + shown / UNIT).to_array(),
@@ -3240,10 +3610,11 @@ fn draw(
         .as_deref()
         .map_or(crate::settings::DismemberMode::Full, |o| o.dismemberment);
     view.cast.ragdolls.own_player = view.me;
-    // A script's screen shake turns the camera, and so does the shake of
-    // the player's own perfect block (`blade_fx::ClashShake`). A script's
-    // shake runs on the world's clock, the perfect block's on the real one,
-    // so that the perfect block's slow motion does not stretch it.
+    // A script's screen shake turns the camera, and so do the shake of
+    // the player's own perfect block (`blade_fx::ClashShake`) and that of a
+    // hit on the ship around the player (`hull_shake`). A script's shake runs
+    // on the world's clock, the other two on the real one, so that the perfect
+    // block's slow motion does not stretch them.
     let roll = crate::view_rng::mix32_salted(ms.to_bits() as u32, 0x5ac3);
     let real_s = time.elapsed().as_secs_f64();
     let real_ms = real_s * 1000.0;
@@ -3254,6 +3625,7 @@ fn draw(
             clash.filter(|_| shake_on).and_then(|clash| clash.0),
             real_ms,
         ),
+        (hull.filter(|_| shake_on).and_then(|hull| hull.0), real_ms),
     ];
     let mut shaken = (shakes.into_iter()).fold([0.0; 2], |[pitch, yaw], (shake, now)| {
         let [p, y] = shake.map_or([0.0; 2], |shake| {
@@ -3322,8 +3694,13 @@ fn draw(
     );
     // The hilts on the belts hang from the bodies as posed, a cutscene's
     // stunts too.
-    view.cast
-        .hang_hilts(ms, &mut transforms, &globals, root.iter().next());
+    view.cast.hang_hilts(
+        ms,
+        &mut transforms,
+        &globals,
+        root.iter().next(),
+        &mut commands,
+    );
     // A cutscene's next staged line is a cut, which puts every robe back on
     // its target.
     let line = staged_line(view);
@@ -3470,7 +3847,7 @@ fn draw(
     let body = view
         .me
         .filter(|_| view.camera_mode == CameraMode::First && talk.is_none())
-        .filter(|_| !watching && !view.fixed && photo.is_none())
+        .filter(|_| !watching && !view.fixed && photo.is_none() && seated.is_none())
         .and_then(|me| view.cast.drawn_body(me)?.kotor);
     // Free look turns the head alone, away from where the body faces and
     // aims (`camera_tune::Orbit::first`).
@@ -3511,16 +3888,45 @@ fn draw(
         if planned {
             return Some((eye.to_array(), angles));
         }
-        let eye = stop_short_by(
-            (&view.level, view.doors.as_deref()),
+        let eye = stop_short_through(
+            ((&view.level, view.doors.as_deref()), &view.walls_behind),
             first_person_box(view.first.near()),
             eye_height,
             (eye / UNIT).to_array(),
         );
         Some((eye.map(|x| x * UNIT), angles))
     });
-    if first.is_none() {
+    let chase = drawn_crafts.as_deref().and_then(|crafts| {
+        let seen = looked_around(at.view, view.orbit);
+        let look = crate::vehicle_use::SeatLook {
+            view: seen,
+            fov,
+            is_first: view.camera_mode == CameraMode::First,
+        };
+        let camera = vehicle_camera.as_deref();
+        crate::vehicle_use::chase(camera, vehicle, &crafts.0, &view.level, look)
+    });
+    // Nobody else has the view.
+    let is_inside = chase.as_ref().is_some_and(|chase| chase.is_inside)
+        && talk.is_none()
+        && photo.is_none()
+        && !watching
+        && !view.fixed;
+    let in_seat = view.me.filter(|_| is_inside);
+    if let Some((me, body)) = in_seat.and_then(|me| Some((me, view.cast.drawn_body(me)?.kotor?))) {
+        let drawn = first_person::Drawn {
+            place: &|entity| first_person::place(entity, &transforms, &parents),
+            hung: &|node| first_person::hung(node, &children, &scene_models),
+            scene,
+        };
+        let weapons = view.cast.weapon_roots(me);
+        view.first.sit(body, weapons, &drawn, &mut commands);
+    } else if first.is_none() {
         view.first.show(&mut commands);
+    }
+    if let Some(cockpit) = cockpit.as_mut() {
+        let inside = seated.filter(|_| is_inside).map(|seat| seat.vehicle);
+        cockpit.set_if_neq(crate::vehicle_use::Cockpit(inside));
     }
     view.own_eyes = first.is_some();
     eyes.0 = view.me.filter(|_| first.is_some());
@@ -3560,6 +3966,8 @@ fn draw(
         let looking_around = first.is_some() && free_look;
         fire.reticle_input = own.filter(|_| !looking_around).and_then(|(own, ms)| {
             let ps = own.player?;
+            // In a seat the shots spread like those of somebody who stands.
+            let ps = seated.map_or(ps, |_| sim::combat::bloom::seated(&ps));
             let now_ms = ms.max(0.0) as u64;
             let shooting = own
                 .fighter
@@ -3600,7 +4008,8 @@ fn draw(
     if !following {
         view.clear_owed();
     }
-    near.0 = view.me.filter(|_| following && view.tuned).map(|me| {
+    let near_body = following && view.tuned && chase.is_none();
+    near.0 = view.me.filter(|_| near_body).map(|me| {
         let eye = [
             at.origin[0],
             at.origin[1],
@@ -3612,14 +4021,6 @@ fn draw(
     });
     taken.0 = talk.is_some() || view.fixed || watching || minigame || photo.is_some();
     let mod_pose = mod_cam_cmd.as_deref().and_then(|c| c.0);
-    let wall_trace = |from_m: [f32; 3], to_m: [f32; 3]| {
-        stop_short(
-            (&view.level, view.doors.as_deref()),
-            from_m.map(|x| x / UNIT),
-            to_m.map(|x| x / UNIT),
-        )
-        .map(|x| x * UNIT)
-    };
     // While a combat mode is on, the camera rig places the camera: a view
     // mod's rig shot, else the game's own rig (`combat_modes::HostCameraRig`).
     // It stands at most 12 metres from the character's eyes.
@@ -3632,21 +4033,33 @@ fn draw(
     if let Some(rig) = host_rig.as_deref_mut() {
         rig.sync_first_person(first.is_some(), first_view[1]);
     }
+    let walls = CameraWalls {
+        level: (&view.level, view.doors.as_deref()),
+        behind: &view.walls_behind,
+        ships: drawn_crafts.as_deref().filter(|_| chase.is_none()),
+    };
+    let camera_trace = |from, to| walls.stop_m(from, to);
     let host_shot = if first.is_some() {
         None
     } else {
-        host_rig
-            .as_deref_mut()
-            .and_then(|rig| rig.shot(soles.to_array(), head_height_m, at.view[1], fov, wall_trace))
+        host_rig.as_deref_mut().and_then(|rig| {
+            rig.shot(
+                soles.to_array(),
+                head_height_m,
+                at.view[1],
+                fov,
+                camera_trace,
+            )
+        })
     };
     let rig_shot = mod_rig.as_deref().and_then(|rig| rig.0).or(host_shot);
     let (shot, aimed, mod_active) = place_camera(
         view,
         (photo, talk, first, watching),
         (camera_soles, fov, shaken),
-        (mod_pose, time.elapsed_secs(), rig_shot, eye_m),
+        (mod_pose, time.elapsed_secs(), rig_shot, eye_m, chase),
         origin.as_deref(),
-        wall_trace,
+        camera_trace,
         &mut transforms,
         &mut cameras,
     );
@@ -3891,6 +4304,35 @@ fn rides_head(at: &cast::Blended, ms: f64) -> bool {
 fn own_shooting(view: &View, me: SimId) -> Option<(sim::combat::specials::Shooting, f64)> {
     let (own, ms) = own_at(view, me)?;
     Some((own.fighter.as_ref()?.shooting, ms))
+}
+
+/// Nobody has a second body after a step through a doorway. Everybody has a body
+/// in the scene that comes in, and it was hidden there until the step. Somebody
+/// in a disguise has two. In the frame of the step the own one is hidden and the
+/// disguise is shown, as `Cast::disguise` does it.
+#[cfg(feature = "probes")]
+pub fn one_body_after_a_step() -> Result<String, String> {
+    use bevy::ecs::system::RunSystemOnce as _;
+    let mut world = World::new();
+    let [own, disguise, other] = [(); 3].map(|()| world.spawn(Visibility::Hidden).id());
+    let mut scene = InScene {
+        concealed: [own, other].into(),
+        ..InScene::default()
+    };
+    let step = move |mut visibility: Query<&mut Visibility>| {
+        scene.reveal(&mut visibility);
+        cast::show(&mut visibility, own, false);
+        cast::show(&mut visibility, disguise, true);
+    };
+    (world.run_system_once(step)).map_err(|error| error.to_string())?;
+    let seen = [own, disguise, other]
+        .map(|body| world.get::<Visibility>(body) == Some(&Visibility::Inherited));
+    sim::probe::check(
+        seen == [false, true, true],
+        format!(
+            "after the step the own body of somebody in a disguise, the disguise, and the body of somebody else are shown: {seen:?}"
+        ),
+    )
 }
 
 /// The probes of the camera's kick (`kjk sim probes --only "camera kick"`):
@@ -4935,6 +5377,78 @@ fn aim_framing() -> Result<String, String> {
         } else {
             wrong.join("; ")
         },
+    )
+}
+
+/// A character stands 1 m beside a ship and looks away from it, so the camera would be in the
+/// hull. Neither the camera of the default mode nor a camera that a mod puts 4 m behind the
+/// character goes in there. Without the ships both would.
+#[cfg(feature = "probes")]
+pub(crate) fn camera_at_a_hull() -> Result<String, String> {
+    const BESIDE_M: f32 = 1.0;
+    const BEHIND_M: f32 = 4.0;
+    let mut drive = vehicle_fixtures::Drive::flying()?;
+    let body = drive.body()?;
+    let catalog = drive.level().vehicles();
+    let vehicle = catalog.vehicle(body.class).ok_or("no such vehicle")?;
+    let level = ceiling_level(None).with_vehicles(std::sync::Arc::clone(catalog));
+    let mut far = 0.0;
+    while vehicle.holds([0.0, far, 0.0], 0.01) {
+        far += 0.01;
+    }
+    let middle = Vec3::new(10.0, -20.0, shoulder_aim()? * UNIT);
+    let craft = crate::vehicle_use::DrawnCraft {
+        at: middle,
+        exact: middle.as_dvec3(),
+        rot: Quat::IDENTITY,
+        ..crate::vehicle_use::DrawnCraft::around(&body)
+    };
+    let ships = DrawnCrafts([(SimId(3), craft)].into());
+    let (mut at, _) = arena_body()?;
+    at.origin = [middle.x / UNIT, (middle.y + far + BESIDE_M) / UNIT, 0.0];
+    at.view = [0.0, 90.0, 0.0];
+    let eye = [at.origin[0] * UNIT, at.origin[1] * UNIT, middle.z];
+    let damps = crate::camera_tune::Tracking::Tight.damps();
+    let behind = WallsBehind::default();
+    let cameras = |ships: Option<&DrawnCrafts>| {
+        let walls = CameraWalls {
+            level: (&level, None),
+            behind: &behind,
+            ships,
+        };
+        let mut camera = ThirdPerson::default();
+        for _ in 0..60 {
+            follow_camera(
+                &mut camera,
+                (&at, &SHOULDER_FRAMING, damps, [0.0; 2]),
+                SHOULDER_FRAMING.shoulder,
+                PROBED_FOLLOW,
+                SHOULDER_FRAME_MS,
+                &|from, to| walls.stop(from, to),
+            );
+        }
+        let own = (
+            camera.shown.map(|x| x * UNIT),
+            at.view,
+            SHOULDER_FRAMING.fov,
+        );
+        let asked = ([eye[0], eye[1] - BEHIND_M, eye[2]], at.view, 60.0);
+        let trace = |from, to| walls.stop_m(from, to);
+        let (of_a_mod, ..) =
+            session::view_rig::apply_rig_camera((own, None), asked, eye, false, trace);
+        // How far each camera is behind the character, and whether it is in the hull.
+        [own.0, of_a_mod.0].map(|place| {
+            let seen = Vec3::from_array(place) - middle;
+            (eye[1] - place[1], vehicle.holds(seen.to_array(), 0.05))
+        })
+    };
+    let (stopped, through) = (cameras(Some(&ships)), cameras(None));
+    let is_outside = |(far, is_in): (f32, bool)| !is_in && (0.5..BESIDE_M).contains(&far);
+    sim::probe::check(
+        stopped.into_iter().all(is_outside) && through.into_iter().all(|(_, is_in)| is_in),
+        format!(
+            "how many metres the default camera and the camera of a mod are behind the character, and whether they are in the hull: {stopped:?}, and without the ships {through:?}"
+        ),
     )
 }
 
@@ -6657,11 +7171,12 @@ fn place_camera(
     view: &View,
     (photo, talk, first, watching): (Option<TalkShot>, Option<TalkShot>, Option<EyeShot>, bool),
     (soles, fov, shaken): (Vec3, f32, [f32; 2]),
-    (mod_pose, clock_secs, rig_shot, eye_m): (
+    (mod_pose, clock_secs, rig_shot, eye_m, chase): (
         Option<crate::view_mods::ModCameraPose>,
         f32,
         Option<session::mod_hooks::CameraShot>,
         [f32; 3],
+        Option<crate::vehicle_use::Chase>,
     ),
     origin: Option<&crate::scene::RenderOrigin>,
     wall_trace: impl FnOnce([f32; 3], [f32; 3]) -> [f32; 3],
@@ -6690,8 +7205,21 @@ fn place_camera(
     // hides the own body. A pause does not stop the rig.
     let rig_blocked =
         photo.is_some() || talk.is_some() || view.fixed || watching || first.is_some();
-    let (shot, aim, mod_active) = match rig_shot {
-        Some(rig) if !rig_blocked => session::view_rig::apply_rig_camera(
+    let mut exact = None;
+    let (shot, aim, mod_active) = match (chase, rig_shot) {
+        // Behind the vehicle that the player's character sits in, further away
+        // than the rig of a character may stand.
+        (Some(chase), _) if !rig_blocked => {
+            let from = wall_trace(chase.pivot, chase.at);
+            exact = Some(chase.stands(from));
+            let aim = sim::target::Look {
+                from,
+                forward: sim::math::angle_vectors(chase.angles).0,
+            };
+            let shot = (from, chase.angles, chase.fov);
+            (shot, base_aim.map(|_| aim), false)
+        }
+        (_, Some(rig)) if !rig_blocked => session::view_rig::apply_rig_camera(
             (base_shot, base_aim),
             rig,
             eye_m,
@@ -6717,10 +7245,10 @@ fn place_camera(
     for (entity, mut projection) in cameras.iter_mut() {
         if let Ok(mut transform) = transforms.get_mut(entity) {
             let (forward, _, up) = sim::math::angle_vectors(angles);
-            *transform = Transform::from_translation(crate::scene::to_bevy_world(
-                Vec3::from_array(location),
-                origin,
-            ))
+            *transform = Transform::from_translation(match exact {
+                Some(at) => crate::scene::to_bevy_exact(at, origin),
+                None => crate::scene::to_bevy_world(Vec3::from_array(location), origin),
+            })
             .looking_to(
                 rotation * Vec3::from_array(forward),
                 rotation * Vec3::from_array(up),

@@ -38,7 +38,7 @@ id = "author.my_mod"         # Required: ASCII [a-z0-9._-] (normalized to lowerc
 name = "My Mod"              # Required display name
 version = "0.1.0"            # Required version string
 game = "k1"                  # Required: "k1" | "tsl" | "ja" (`ja` supports rules only)
-tier = 1                     # Optional (defaults to 1, must be 1)
+tier = 1                     # Optional (defaults to 1). 1, 2 and 3 are allowed, and the number changes nothing
 engine_api = "0.4"           # Required: "0.1", "0.2", "0.3" or "0.4"
 authors = ["Author"]         # Optional string array with the names of the makers as other players see them
 description = "..."          # Optional description
@@ -68,6 +68,7 @@ areas = false                # Required for `areas/` (engine_api 0.4)
 lighting = false             # Required for `lighting/` and `bakes/` (engine_api 0.4)
 maps = false                 # Required for `maps/` (engine_api 0.4)
 ja_assets = false            # Required for `ja/` and any Jedi Academy asset (engine_api 0.4)
+remove_vehicles = false      # Required to remove vehicles that the mod did not create
 ```
 
 Unknown keys in any section or unsupported `engine_api` / `tier` values fail validation (`kjk mod check` exit code `2`).
@@ -83,6 +84,7 @@ kjk itself provides these interfaces. A mod names them in `[requires].interfaces
 | `game.ja@1` | Jedi Academy is installed, and the profile does not turn it off. |
 | `combat.realtime@1` | The same as `game.ja@1`, because Jedi Academy combat uses Jedi Academy's animations. |
 | `combat.classic@1` | Always. |
+| `kjk.store@1`, `kjk.interop@1`, `kjk.systems@1`, `kjk.economy@1`, `kjk.world@1`, `kjk.vehicle@1`, `kjk.space@1`, `kjk.faction@1`, `kjk.interact@1`, `kjk.view_tables@1`, `kjk.view_vehicle@1` | Always. They are for the scripts and the modules of a mod, and [`tier2-spec.md`](tier2-spec.md) and [`tier3-spec.md`](tier3-spec.md) describe them. |
 
 `games = ["ja"]` means the same as `interfaces = ["game.ja@1"]`, and `"k1"` and `"tsl"` work the same way. A mod must have every game that it lists. `games = ["k1", "tsl"]` therefore never loads, because a profile is for one game. A mod that sets `ja_assets = true` requires `game.ja@1` without writing it.
 
@@ -106,6 +108,8 @@ A `[sim]` section, a `[presentation]` section or a `pause_policy` in a mod that 
 `[capabilities]` flags are informational metadata only: `kjk mod check` warns when `rules = true` with no `rules/*.toml` files or `records = true` with no `records/*.rec.toml` files. It also warns when `powers = true` with no `powers/*.toml` files, or when a mod has `powers/*.toml` files and does not set `powers = true`. It warns about `styles = true` and `styles/*.toml` files in the same way. It also warns when `assets = false` and the mod has an `override/` folder, because the game reads that folder's files whatever the flag says. Setting a flag to `false` does **not** disable rules, records, assets, or TSLPatcher execution at runtime. Legacy TSLPatcher mods are mounted using a `kind = "tsl_patch"` layer in `profiles/<name>.toml`.
 
 The four level capabilities are not informational. A mod must declare each one that its level files need, or `kjk mod check` and the game refuse the mod. Section 12 says which files need which capability.
+
+The capability `remove_vehicles` is a permission. The scripts and the modules of a mod can always remove the vehicles and the objects in space that this mod created. A mod with `remove_vehicles = true` can also remove those of other mods, of the game and of the players. Nobody can remove a vehicle while somebody is in it, or a ship that has rooms. The capability works in a mod of every `engine_api`. A kjk build older than this capability refuses a `mod.toml` that has it.
 
 ### Dependency Solver & Tie-Breaking
 
@@ -136,7 +140,7 @@ saber_bonus = 10
 - A mod may define keys only under its own ID. A key under another mod's ID fails `kjk mod check` with exit code `2`, and fails the profile when it loads.
 - A profile's `rules_override` and a rule folder that is not a mod may not set `mods.*` keys.
 - The numbers are part of the rulebook edition hash, so co-op peers with different values refuse to join each other. A profile with no such numbers keeps the edition hash it had before.
-- The engine reads a value by the mod's ID and the key. No engine code reads a mod's numbers yet. The hooks of a later version will read them.
+- A WebAssembly module of the mod gets these numbers when it loads. The list `rules` under `[wasm]` names their keys without `mods.<mod id>.`, for example `rules = ["saber_bonus"]` ([`tier3-spec.md`](tier3-spec.md)). Nothing else in kjk reads them.
 
 Jedi Academy (`ja`) supports rule-overlay mods (`--template rules`) and does not support `records/*.rec.toml` patches or `tsl_patch` layers.
 
@@ -151,6 +155,7 @@ Every `.rec.toml` file must be strictly valid TOML and target canonical record I
 - **2DA Row:** `<game>:2da/<table>/<label>` (case-insensitive; matched via the table's `label` column, or appended at a sequential row if absent)
 - **Global Override GFF:** `<game>:override/<kind>/<resref>` (GFF types such as `uti`, `utc`, `dlg`, `utp`, `utd`, `utm`, `ute`, `uts`, `utt`, `utw`, `jrl`, `gui`, ...)
 - **Module-Scoped GFF:** `<game>:mod/<module>/<kind>/<resref>` (scoped strictly to `<module>`'s resources)
+- **New content:** `<owner>:<kind>/<name>`, such as `my_mod:vehicle/my_speeder`. The owner is the ID of the mod that adds the record, or `kjk.vehicles` and `kjk.space` for the records of kjk. The kinds of vehicles are `vehicle`, `handling`, `part`, `loadout`, `shot`, `damage_type`, `guidance`, `pilot`, `gunner`, `formation`, `encounter`, `duel`, `path`, `mount`, `object` and `furniture`, and `docs/VEHICLES.md` lists their fields. The kinds of star systems are `galaxy`, `system`, `body`, `station`, `site`, `lane`, `port`, `poi`, `look`, `travel`, `good`, `market`, `economy` and `traffic`, and `docs/STAR-SYSTEMS.md` describes them. The kind `faction` is in `factions.md`, and the kind `anim` is in `animations.md`. A file with such a record starts with `schema = 1`.
 
 ### Single-Record vs Batch (`[[records]]`) Syntax
 
@@ -460,6 +465,10 @@ kjk compiles a mod folder's NWScript source when it loads the profile. It compil
 - An include (`#include "name"`) that several Tier-1 mods have is read from the mod last in the solved load order, the order the records merge in. An include that a later `tsl_patch` layer, a plain folder or the game's `override/` serves over every mod's copy is read from there.
 - The compiled scripts are part of the record digest, and so of the profile's digest.
 
+### Vehicles in scripts
+
+The line `#include "kjk_vehicles"` gives a script functions for vehicles, ships and objects in space. [`vehicle-scripts.md`](vehicle-scripts.md) explains them. The include is a part of kjk, so the mod has no file with that name. kjk does not read a mod's own file with that name.
+
 ### Row numbers in scripts (`ROW_<TABLE>_<LABEL>`)
 
 A script names a row of a merged 2DA table as `ROW_<TABLE>_<LABEL>`. The compiler writes in the row's number after every mod's records are merged. The table and the label are matched without regard to case. The number is the row's install number, the number the game's own scripts speak. In KOTOR kjk serves `spells.2da` and `feat.2da` with other numbers inside the engine, and a script still gets the install number. A name with no label after the table, such as `ROW_SPELLS_`, names no row.
@@ -524,21 +533,29 @@ Opening the profile against an actual game install additionally checks install-d
   - Prints the documents about making mods, which are in the program. Without a topic it lists them. A document of more than 16 KB prints its introduction and the list of its sections. The topic `rules` prints rules from the rulebook, by the name of a part or by words. Exits `2` when there is no such topic, section or rule.
 - `kjk mod find <kind> [<text>] --game <k1|tsl> [--module <module>] [--json]`
   - Looks up names in the player's install with the mods of the active profile ([Making a Mod](making-a-mod.md) lists the kinds). It prints at most 50 entries. Exits `2` when the game is missing or when a kind that belongs to one area has no `--module`.
-- `kjk mod new <id-or-dir> --template <template> [--kind <sword|pistol|single|double|short>] [--game <k1|tsl|ja>] [--id <id>] [--name <name>] [--no-add] [--expect-rev <rev>] [--dry-run]` ([Making a Mod](making-a-mod.md) lists the templates)
-  - Makes a new mod from a template (`studio` makes an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`). A bare mod ID, with no folder in it, makes the mod in My mods (`<kjk>/studio/projects/<id>`) and turns it on at the end of the active profile, unless `--no-add` is there. An argument with a folder in it is a folder path. `--kind` chooses the weapon of the templates `item` and `saber`. Exits `2` if the folder already exists and is non-empty, or if `--game ja` is passed with a template other than `rules` and `tier1-rules`.
+- `kjk mod new <id-or-dir> --template <template> [--kind <sword|pistol|single|double|short|merchant>] [--game <k1|tsl|ja>] [--id <id>] [--name <name>] [--author <name>] [--no-add] [--no-git] [--expect-rev <rev>] [--dry-run] [--json]` ([Making a Mod](making-a-mod.md) lists the templates and describes the folder)
+  - Makes a new mod from a template (`studio` makes an `engine_api = "0.4"` mod with `areas/` and `lighting/kinds.toml`). A bare mod ID, with no folder in it, makes the mod in My mods (`<kjk>/studio/projects/<id>`) and turns it on at the end of the active profile, unless `--no-add` is there. An argument with a folder in it is a folder path. `--kind` chooses the weapon of the templates `item` and `saber`, and `merchant` makes the character of the template `conversation` a merchant. Without `--game` the mod is for KOTOR. `--no-git` leaves out the git repository. Exits `2` if the folder already exists and is non-empty, or if `--game ja` is passed with a template other than `rules` and `tier1-rules`.
 - `kjk mod check <mod-or-profile> [--format <text|json> | --json] [--strict]`
   - Validates a mod directory / `mod.toml` or a profile `.toml` offline, compiles the mods' scripts when an install of the game is found, and verifies referenced Jedi Academy assets when Jedi Academy is found.
   - The first line of the text output names what the check found, for example `OK: my-mod v0.1.0 (KOTOR, affects saves and co-op): 2 text lines, 1 compiled script, 0 warnings.` It leaves out everything that the mod does not have. The JSON output has the fields `text_lines`, `scripts_compiled` (`null` when nothing was compiled), `ja_assets_checked` (`null` when skipped), `kotor_map_rooms_checked` (`null` when skipped), and `skipped_checks`.
   - The JSON output of a single mod has `notes`, which say what is missing before a public release: a name in `authors`, a `license` for a mod with `redistributable = true`, and a part in `CHANGELOG.md` about the version in `mod.toml`. A note is no warning, so it does not fail `--strict`. `diagnostics` has the file, the line and the code of a warning about `README.md` (`KJK-M005`).
   - The first line also counts the level files of a mod, for example `1 level file`. The JSON output has the fields `level_files` and `level_capabilities`. Profile checks also include `level_files` and `level_changes` (every area entry, map, cut, light kind, or bake replaced or removed across mods).
+  - When two mods change the same field of a record, the later mod counts. The output has a line for each such conflict, with the record, the field, both mods and their files. When the game starts, its log names the first 20 conflicts in the same way.
   - Exit `0`: validation succeeded. Any non-fatal warnings (or non-strict record conflicts) are included in the output. Skipped script, KOTOR map room, or Jedi Academy checks do not fail `--strict`.
   - Exit `2`: validation failed due to a schema, rule, record, missing path, dependency, cycle, or I/O error — or due to a conflict/warning when `--strict` is set.
+- `kjk mod drive [<dir>] [--vehicle <name>] [--msec <n>] [--format <text|json> | --json]`
+  - Drives every vehicle that the mod adds or changes over flat ground, and flies it through empty space when it has a handling record for a vacuum. It prints the top speed, the time to reach 90% of it, the speed with boost, the way to a stop and the turn rates. No game is needed. Without `<dir>` it drives the vehicles of kjk.
+- `kjk mod fight <dir> [--fight <name>] [--runs <n>] [--seconds <n>] [--format <text|json> | --json]`
+  - Plays the ship fights of the mod (records of the kind `encounter`) without a player and without the game. The ship of the players flies by itself, and its crew fires the turrets. It prints whether each fight was won, how long it took, how much of the hull was left, and when the first enemy was out of action. `--runs` is how many times each fight is played (5 by default, and every time goes differently). `--seconds` is when a fight without an end is stopped (600 by default).
+- `kjk mod audit <recording>... [--topic <topic>] [--actor <name>] [--from <mod>] [--from-tick <n>] [--to-tick <n>] [--count] [--json] [--out <file>]`
+  - Replays recordings of a game and lists every event in them ([The event log of a game](event-log.md)). It ends with exit code `1` when a recording does not replay in the same way.
+- `kjk mod schemas <dir> [--json]`
+  - Writes the file `kjk-records.schema.json` into `<dir>`. It has the fields of every kind of new content. An editor that reads JSON schemas for TOML then completes the names of the fields and marks mistakes. The command prints the line that a record file has to start with for this.
 - `kjk mod legacy-parity <source> --against <reference_dir> [--only-source] [--format <text|json> | --json]`
   - Compares two directories semantically across 2DA, GFF, TLK, ERF/MOD, RIM, SSF, and NCS payloads.
   - By default, compares the full union of files in both directories (best when comparing two overlay trees or two full game trees).
   - Pass `--only-source` when comparing a virtual overlay (such as a cached `<store>/vpatch-v2/<prefix>/<digest>/files` directory) directly against a full HoloPatcher/TSLPatcher-patched game install so untouched vanilla files in `--against` are ignored.
   - Exit `0` on full semantic parity, `2` on missing files or semantic differences.
-- `kjk mod new <id or folder> --template <template> [--kind <kind>] --game <k1|tsl|ja> [--name <name>] [--author <name>] [--no-git] [--no-add]` makes a mod that works at once ([Making a Mod](making-a-mod.md) describes the folder).
 - `kjk mod init [<dir>] [--no-git] [--json]` adds `README.md`, `CHANGELOG.md`, `.gitignore`, `.gitattributes` and an empty git repository to a mod folder. It adds only what is not there, and it does not change the files that are there. The folder can be in My mods, in the Downloads folder or in a folder of your own, and not in the library or in kjk's other folders.
 - `kjk mod pack <dir>` packs a mod folder into a `.kjkmod` archive. No mod needs it, because kjk also loads and installs the folder. The archive is `dist/<id>-<version>.kjkmod` in the mod folder, unless `--out` names another file. The same files make the same archive on every computer. It refuses a mod that has an error in `kjk mod check`. It also refuses level files and map cut references that do not fit together. The new archive replaces an older one only when it is complete. It leaves out the files of section 13, and also a `target/` folder that sits beside a `Cargo.toml` deeper in the mod, which is the build output of a Rust crate such as a mod's `wasm/` folder. When a KOTOR mod sets `redistributable = true`, `kjk mod pack` compares candidate room models, walkmeshes, and textures (in `modules/*.mod`, and loose room files when the stock install is present) against the stock install and refuses to pack if any file copies a stock game file. `kjk mod check` finds the same copies. Without an install of the mod's game, `kjk mod pack` refuses `redistributable = true` for a mod that contains `modules/*.mod` because the copy check cannot run. When a simulation-changing redistributable archive exceeds the 64 MiB co-op lobby sync limit, `kjk mod pack` warns and suggests moving `bakes/` into a separate client-only mod. A co-op host runs the same copied-room check before registering a `.kjkmod` archive in the lobby sync catalog so copied stock room files are never sent to joining players.
   - A mod with models or pictures of its own gets the converted files in its archive, and not the `.glb`, `.kjkmdl.toml`, `.png` and `.txi` files that they were made from. [Models and Pictures](models-and-pictures.md) describes this.

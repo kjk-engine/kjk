@@ -12,7 +12,7 @@
 use std::collections::BTreeMap;
 
 use bevy::prelude::Resource;
-use sim::{CellId, DEFAULT_ACTIVE_CELLS, OutOfLimits, UniverseMode, within};
+use sim::{CellId, DEFAULT_ACTIVE_CELLS, MAX_ACTIVE_CELLS, OutOfLimits, UniverseMode, within};
 
 use crate::hardware_budget::{GpuStreamingClass, HardwareBudget};
 use crate::stream_loader::CellKey;
@@ -76,7 +76,7 @@ pub struct StreamPolicyConfig {
     pub(crate) cooldown_ticks: u64,
     /// The universe's limit of simultaneously active cells
     /// (`1..=sim::MAX_ACTIVE_CELLS`).
-    pub(crate) max_active_cells: u8,
+    pub(crate) max_active_cells: u16,
     /// Whether GPU background staging (`CpuReady -> GpuStaging -> ResidentHidden`) is enabled.
     gpu_staging_enabled: bool,
 }
@@ -99,7 +99,7 @@ impl StreamPolicyConfig {
         max_speed_mps: f32,
         worst_case_sim_load_s: f32,
         cooldown_ticks: u64,
-        max_active_cells: u8,
+        max_active_cells: u16,
         gpu_staging_enabled: bool,
     ) -> Result<Self, OutOfLimits> {
         let mode = UniverseMode::multi_cell(max_active_cells)?;
@@ -130,7 +130,7 @@ impl StreamPolicyConfig {
     }
 
     /// The usual distances and times.
-    fn with(max_active_cells: u8, gpu_staging_enabled: bool) -> Result<Self, OutOfLimits> {
+    fn with(max_active_cells: u16, gpu_staging_enabled: bool) -> Result<Self, OutOfLimits> {
         Self::new(
             8.0,
             16.0,
@@ -156,6 +156,14 @@ impl StreamPolicyConfig {
             mode.max_active_cells(),
             gpu.allows_background_staging(budget),
         )
+    }
+
+    /// The policy of a host whose universe says before each tick how many cells can be
+    /// active ([`StreamPolicy::set_active_budget`]). The policy has no lower limit of its
+    /// own. The space around a ship and the room in which somebody stands count too, so an
+    /// area behind a port of a station would find no free place with a low limit.
+    pub fn for_host() -> Self {
+        Self::with(MAX_ACTIVE_CELLS, false).expect("the usual numbers are within their limits")
     }
 
     /// The same policy for a host that makes no scenes of its cells, so that no
@@ -265,6 +273,11 @@ pub struct CellResidencyRecord {
 pub struct StreamPolicy {
     config: StreamPolicyConfig,
     cells: BTreeMap<CellId, CellResidencyRecord>,
+    /// Active cells managed outside `StreamPolicy` (for example universe-owned
+    /// living space cells) that still count against `max_active_cells`.
+    living_active: usize,
+    /// Optional host-reported `max_active_cells` cap tightening `config.max_active_cells`.
+    host_max_active: Option<usize>,
     prepare_starts: u64,
     activations: u64,
     demotions: u64,
@@ -282,11 +295,20 @@ impl StreamPolicy {
         Self {
             config,
             cells: BTreeMap::new(),
+            living_active: 0,
+            host_max_active: None,
             prepare_starts: 0,
             activations: 0,
             demotions: 0,
             barrier_holds: 0,
         }
+    }
+
+    /// Reports how many active slots are held outside `StreamPolicy` (such as
+    /// universe-owned living cells) and the universe's `max_active_cells` cap.
+    pub fn set_active_budget(&mut self, living: usize, max_active: usize) {
+        self.living_active = living;
+        self.host_max_active = Some(max_active);
     }
 
     pub fn config(&self) -> &StreamPolicyConfig {
@@ -666,7 +688,11 @@ impl StreamPolicy {
         tick: u64,
         actions: &mut Vec<StreamPolicyAction>,
     ) -> bool {
-        let max_active = usize::from(self.config.max_active_cells);
+        let policy_cap = usize::from(self.config.max_active_cells);
+        let total_cap = self
+            .host_max_active
+            .map_or(policy_cap, |cap| cap.min(policy_cap));
+        let max_active = total_cap.saturating_sub(self.living_active);
         let active = self.active_cell_count();
         if active < max_active {
             return true;

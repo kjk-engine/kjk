@@ -1,0 +1,13 @@
+# KOTOR 2 with a new mod from the template `ship`, for its trial without a window (README.md).
+schema_version = 1
+name = "Trial of the shuttle"
+game = "tsl"
+
+[[layers]]
+name = "game"
+kind = "install"
+
+[[layers]]
+name = "my-ship"
+kind = "mod_folder"
+path = "my-ship"

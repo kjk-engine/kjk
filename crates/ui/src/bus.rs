@@ -80,6 +80,140 @@ pub enum BusValue {
     },
 }
 
+/// What a player in the seat of a vehicle can read about it
+/// ([`UiDataBus::populate_vehicle`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct VehicleValues<'a> {
+    /// The name of the vehicle.
+    pub name: &'a str,
+    /// The name of the seat in the vehicle's record, such as `pilot`.
+    pub seat: &'a str,
+    /// Whether the player steers.
+    pub steering: bool,
+    pub speed_m_s: f32,
+    pub top_speed_m_s: f32,
+    /// From -1 (back) to 1 (ahead).
+    pub throttle: f32,
+    pub boost: bool,
+    pub brake: bool,
+    /// Whether the flight assist is on.
+    pub assist: bool,
+    /// What is left of the hull, and how much the whole hull is. A vehicle that
+    /// cannot be damaged has none.
+    pub hull: Option<(i32, i32)>,
+    /// What is left of the shields at the front, the rear, the left and the right.
+    /// A vehicle can have the first two, or all four, or none.
+    pub shields: [Option<i32>; 4],
+    /// How many points a whole shield has.
+    pub shield_points: i32,
+    /// What is left of the stamina of a creature that the player rides, from 0
+    /// to 1. A vehicle has none.
+    pub stamina: Option<f32>,
+    /// How much of the lock of the seat's missiles is done, from 0 to 1. There is
+    /// none without a target.
+    pub lock: Option<f32>,
+    /// The name of the craft that the missiles are locked on.
+    pub target: Option<&'a str>,
+    /// How far away that craft is, in metres.
+    pub target_m: Option<f32>,
+    /// The part of that craft that the missiles fly to. There is none when they fly to the whole
+    /// craft.
+    pub target_part: Option<&'a str>,
+    /// Whether the jammer of an enemy keeps the missiles from getting locked.
+    pub jammed: bool,
+    /// How many missiles follow the vehicle.
+    pub missiles: usize,
+    /// How far away the nearest of these is, in metres.
+    pub missile_m: Option<f32>,
+    /// The 16 pips of the power as the engines, the shields, the weapons and the
+    /// other systems have them. A vehicle without parts has none.
+    pub power: Option<[u8; 4]>,
+    /// The heat of the hottest part, from 0 to 1. A part stops at 1.
+    pub heat: Option<f32>,
+    /// Whether the part of the key for special parts can be used now. There is none
+    /// without such a part.
+    pub special_ready: Option<bool>,
+    /// The same for the key for countermeasures.
+    pub countermeasures_ready: Option<bool>,
+    /// The parts of the vehicle, in the order of its hardpoints.
+    pub parts: &'a [VehiclePart],
+}
+
+/// What a player can read about one part of the vehicle ([`VehicleValues::parts`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VehiclePart {
+    pub name: String,
+    /// Whether it does its work now. A part that is broken, too hot, switched off or
+    /// without power does not.
+    pub works: bool,
+    pub on: bool,
+    /// How whole it is, from 0 to 1.
+    pub hull: f32,
+    /// From 0 to 1, where a part stops.
+    pub heat: f32,
+}
+
+impl VehicleValues<'_> {
+    /// The keys that are there only in a seat.
+    const KEYS: [&'static str; 30] = [
+        "core.vehicle.name",
+        "core.vehicle.seat",
+        "core.vehicle.steering",
+        "core.vehicle.speed_m_s",
+        "core.vehicle.speed_ratio",
+        "core.vehicle.throttle",
+        "core.vehicle.boost",
+        "core.vehicle.brake",
+        "core.vehicle.assist",
+        "core.vehicle.hull",
+        "core.vehicle.hull_ratio",
+        "core.vehicle.stamina",
+        "core.vehicle.lock",
+        "core.vehicle.target",
+        "core.vehicle.target_m",
+        "core.vehicle.target_part",
+        "core.vehicle.jammed",
+        "core.vehicle.missiles",
+        "core.vehicle.missile_m",
+        Self::POWER[0],
+        Self::POWER[1],
+        Self::POWER[2],
+        Self::POWER[3],
+        "core.vehicle.heat",
+        "core.vehicle.special_ready",
+        "core.vehicle.countermeasures_ready",
+        Self::SHIELDS[0],
+        Self::SHIELDS[1],
+        Self::SHIELDS[2],
+        Self::SHIELDS[3],
+    ];
+
+    /// The keys of the shields, in the order of [`Self::shields`].
+    const SHIELDS: [&'static str; 4] = [
+        "core.vehicle.shield_front",
+        "core.vehicle.shield_rear",
+        "core.vehicle.shield_left",
+        "core.vehicle.shield_right",
+    ];
+
+    /// The keys of the power, in the order of [`Self::power`].
+    const POWER: [&'static str; 4] = [
+        "core.vehicle.power_engines",
+        "core.vehicle.power_shields",
+        "core.vehicle.power_weapons",
+        "core.vehicle.power_systems",
+    ];
+
+    /// The most pips that one channel of the power can have.
+    const MOST_PIPS: f32 = 8.0;
+
+    /// How many parts the vehicle has. The keys of each part have its number, from 0 on,
+    /// and one of the names in [`Self::OF_PART`].
+    const PART_COUNT: &'static str = "core.vehicle.part_count";
+
+    const OF_PART: [&'static str; 6] = ["visible", "name", "works", "on", "hull", "heat"];
+}
+
 impl BusValue {
     /// Truthiness for `bind_visible`.
     pub fn as_bool(&self) -> bool {
@@ -335,6 +469,143 @@ impl UiDataBus {
             self.set_core_ref("core.saber.style", BusValue::Int(0));
             self.set_core_str("core.saber.style_name", "");
             self.remove_internal("core.saber.style_color");
+        }
+    }
+
+    /// Populates the `core.vehicle.*` keys from the vehicle that the player sits
+    /// in. On foot only `core.vehicle.seated` is there, and it is false.
+    pub fn populate_vehicle(&mut self, vehicle: Option<&VehicleValues>) {
+        self.set_core_ref("core.vehicle.seated", BusValue::Bool(vehicle.is_some()));
+        let Some(now) = vehicle else {
+            if self.values.contains_key("core.vehicle.name") {
+                for key in VehicleValues::KEYS {
+                    self.remove_internal(key);
+                }
+                self.populate_vehicle_parts(&[]);
+                self.remove_internal(VehicleValues::PART_COUNT);
+            }
+            return;
+        };
+        self.populate_vehicle_parts(now.parts);
+        self.set_core_str("core.vehicle.name", now.name);
+        self.set_core_str("core.vehicle.seat", now.seat);
+        self.set_core_ref("core.vehicle.steering", BusValue::Bool(now.steering));
+        self.set_core_ref("core.vehicle.speed_m_s", BusValue::Float(now.speed_m_s));
+        self.set_core_ref(
+            "core.vehicle.speed_ratio",
+            BusValue::Ratio(now.speed_m_s, now.top_speed_m_s.max(0.1)),
+        );
+        self.set_core_ref("core.vehicle.throttle", BusValue::Float(now.throttle));
+        self.set_core_ref("core.vehicle.boost", BusValue::Bool(now.boost));
+        self.set_core_ref("core.vehicle.brake", BusValue::Bool(now.brake));
+        self.set_core_ref("core.vehicle.assist", BusValue::Bool(now.assist));
+        if let Some((hull, whole)) = now.hull {
+            self.set_core_ref("core.vehicle.hull", BusValue::Int(i64::from(hull)));
+            self.set_core_ref(
+                "core.vehicle.hull_ratio",
+                BusValue::Ratio(hull as f32, whole.max(1) as f32),
+            );
+        } else {
+            self.remove_internal("core.vehicle.hull");
+            self.remove_internal("core.vehicle.hull_ratio");
+        }
+        for (key, points) in VehicleValues::SHIELDS.into_iter().zip(now.shields) {
+            match points {
+                Some(points) => {
+                    let whole = now.shield_points.max(1) as f32;
+                    self.set_core_ref(key, BusValue::Ratio(points as f32, whole));
+                }
+                None => self.remove_internal(key),
+            }
+        }
+        if let Some(stamina) = now.stamina {
+            self.set_core_ref("core.vehicle.stamina", BusValue::Ratio(stamina, 1.0));
+        } else {
+            self.remove_internal("core.vehicle.stamina");
+        }
+        if let Some(lock) = now.lock {
+            self.set_core_ref("core.vehicle.lock", BusValue::Ratio(lock, 1.0));
+        } else {
+            self.remove_internal("core.vehicle.lock");
+        }
+        if let Some(target) = now.target {
+            self.set_core_str("core.vehicle.target", target);
+        } else {
+            self.remove_internal("core.vehicle.target");
+        }
+        if let Some(part) = now.target_part {
+            self.set_core_str("core.vehicle.target_part", part);
+        } else {
+            self.remove_internal("core.vehicle.target_part");
+        }
+        self.set_core_ref("core.vehicle.jammed", BusValue::Bool(now.jammed));
+        let missiles = i64::try_from(now.missiles).unwrap_or(i64::MAX);
+        self.set_core_ref("core.vehicle.missiles", BusValue::Int(missiles));
+        for (key, metres) in [
+            ("core.vehicle.target_m", now.target_m),
+            ("core.vehicle.missile_m", now.missile_m),
+        ] {
+            match metres {
+                Some(metres) => self.set_core_ref(key, BusValue::Float(metres)),
+                None => self.remove_internal(key),
+            }
+        }
+        for (nth, key) in VehicleValues::POWER.into_iter().enumerate() {
+            match now.power {
+                Some(pips) => {
+                    let share = BusValue::Ratio(f32::from(pips[nth]), VehicleValues::MOST_PIPS);
+                    self.set_core_ref(key, share);
+                }
+                None => self.remove_internal(key),
+            }
+        }
+        match now.heat {
+            Some(heat) => self.set_core_ref("core.vehicle.heat", BusValue::Ratio(heat, 1.0)),
+            None => self.remove_internal("core.vehicle.heat"),
+        }
+        for (key, is_ready) in [
+            ("core.vehicle.special_ready", now.special_ready),
+            (
+                "core.vehicle.countermeasures_ready",
+                now.countermeasures_ready,
+            ),
+        ] {
+            match is_ready {
+                Some(is_ready) => self.set_core_ref(key, BusValue::Bool(is_ready)),
+                None => self.remove_internal(key),
+            }
+        }
+    }
+
+    /// Writes the keys of the parts of the vehicle, and takes away those of parts that are
+    /// no longer there.
+    fn populate_vehicle_parts(&mut self, parts: &[VehiclePart]) {
+        use std::fmt::Write as _;
+
+        let before = match self.values.get(VehicleValues::PART_COUNT) {
+            Some(BusValue::Int(count)) => usize::try_from(*count).unwrap_or(0),
+            _ => 0,
+        };
+        let count = i64::try_from(parts.len()).unwrap_or(i64::MAX);
+        self.set_core_ref(VehicleValues::PART_COUNT, BusValue::Int(count));
+        let mut key = String::with_capacity(32);
+        for nth in 0..before.max(parts.len()) {
+            for suffix in VehicleValues::OF_PART {
+                key.clear();
+                let _ = write!(key, "core.vehicle.part.{nth}.{suffix}");
+                let Some(part) = parts.get(nth) else {
+                    self.remove_internal(&key);
+                    continue;
+                };
+                match suffix {
+                    "name" => self.set_core_str(&key, &part.name),
+                    "works" => self.set_core_ref(&key, BusValue::Bool(part.works)),
+                    "on" => self.set_core_ref(&key, BusValue::Bool(part.on)),
+                    "hull" => self.set_core_ref(&key, BusValue::Ratio(part.hull, 1.0)),
+                    "heat" => self.set_core_ref(&key, BusValue::Ratio(part.heat, 1.0)),
+                    _ => self.set_core_ref(&key, BusValue::Bool(true)),
+                }
+            }
         }
     }
 
@@ -1053,6 +1324,11 @@ pub fn parse_builtin_action(spec: &str) -> Option<String> {
         }
         "hud:pause" | "hud:solo" | "hud:stealth" | "hud:minimap" | "hud:swap_weapons" => {
             Some(normalized)
+        }
+        "screen:close" | "screen:press" => Some(normalized),
+        _ if rest.starts_with("screen:press:") => {
+            let number: i32 = rest.strip_prefix("screen:press:")?.parse().ok()?;
+            Some(format!("@screen:press:{number}"))
         }
         _ if rest.starts_with("hud:lead:") => {
             let slot: u8 = rest.strip_prefix("hud:lead:")?.parse().ok()?;

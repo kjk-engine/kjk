@@ -55,13 +55,28 @@ driver: `render adapter backend=Vulkan adapter=… driver=…`.
   It has no dependencies.
 - `crates/sim_probes` (package and library `sim_probes`): the probes of
   `sim`. Only `kjk`, `game_action_hud` and the approved tests use it, and
-  only with their `probes` feature. An edit of a probe therefore compiles
+  only with their `probes` feature. The examples of `session` and
+  `vehicle_probes` use it too, as a dev-dependency. An edit of a probe therefore compiles
   `sim_probes`, `game_action_hud` and `kjk`, and not `sim`, `game` and the
   crates between them. For the same reason, `game` and the crates below it
   must not depend on `sim_probes`. When a check of the game needs a scene
   that a probe of `sim` stages, it takes the scene as an argument
   (`kjk_game::shot_fx::probes`). What the probes of several crates share is in
   `sim::probe` and `sim::trace`.
+  A check that needs a game says "skipped" and passes when the game is not
+  installed, as on CI. On a computer that has the games, use the switch
+  `--need-games`. Such a check fails then, for example because of a wrong path
+  in `.env`. `kjk sim probes` and the example `vehicles` of `vehicle_probes`
+  have this switch.
+- `crates/vehicle_probes` (package and library `vehicle_probes`): the checks of
+  vehicles and space. Only `kjk` uses it, and only with the feature `probes`.
+  `game`, `session` and the approved tests must not depend on it. An edit of
+  one of its checks compiles 3 crates again. What these checks share with the
+  checks of other crates is in `crates/vehicle_fixtures`. That crate does not
+  depend on the flight models, the AI pilots or the vehicles of kjk. An edit of
+  one of them therefore compiles 4 or 5 crates again, and not `game`.
+  `cargo run --release -p vehicle_probes --example vehicles` builds and runs
+  the checks without the game.
 - `crates/kjk_studio` (package `kjk_studio`, library `kjk_studio`): kjk
   Studio, built on `game` and `game_render`.
 - `crates/launcher` (package `launcher`, the program `kjk`) and
@@ -88,7 +103,9 @@ both `game_grass`, holds the grass of the areas and its shader.
 `crates/game_effects` holds the effects drawn over the scene and its
 characters: the glow shells, the holograms, stealth, the target's glow,
 the fights' and the Force's effects, the area's laid-out effects and the
-dismemberment's cuts. Only the two programs depend on these crates.
+dismemberment's cuts. `crates/game_space` holds the suns, planets, moons,
+rings and belts in the sky of open space, and the ships that are too far
+away for their models. Only the two programs depend on these crates.
 Neither the game, the hub nor the programs' libraries do, so an edit in a
 system compiles the system and the two programs, not the game or the hub.
 A new rendering system goes in a crate of its own when it can. It goes in

@@ -976,7 +976,7 @@ fn change_settings(changes: &[SettingsChange]) -> Result<Vec<Restore>, String> {
             restored.push(Restore::take(change.path.clone()));
             outln!("{} is put back when the game quits.", change.path.display());
         }
-        if let Some(folder) = change.path.parent() {
+        if let Some(folder) = change.path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(folder)
                 .map_err(|error| format!("{}: {error}", folder.display()))?;
         }

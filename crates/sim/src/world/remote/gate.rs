@@ -12,6 +12,7 @@ use super::super::{Avatar, Clock, Fighting, Id, Object, Player, PlayerSheet, Tal
 use crate::combat::Relation;
 use crate::combat::fighter::Life;
 use crate::combat::sheet::flags;
+use crate::kept::KeepsQueries as _;
 use crate::snapshot::SimId;
 
 /// What the gate says of a target.
@@ -39,9 +40,7 @@ pub struct Target {
 impl Target {
     /// A script keeps it from harm, or in a round it must end.
     fn protected(&self) -> bool {
-        self.who.plot
-            || self.flags & (flags::PLOT | flags::MIN_ONE_HP | flags::IMMORTAL) != 0
-            || self.talks
+        self.who.plot || self.flags & flags::KEPT != 0 || self.talks
     }
 }
 
@@ -112,6 +111,17 @@ impl<'a> Gate<'a> {
         }
     }
 
+    /// Whether a stim dart may help party member `member`. The droid helps for the party's leader.
+    /// It does not help a rival of the leader, such as the other fighter of a duel, and the rules
+    /// of a duel or a war can refuse the help of others.
+    pub fn helps(&self, member: SimId) -> bool {
+        let Some((leader, standing)) = self.leader.zip(self.rules.repute) else {
+            return true;
+        };
+        let changed = standing.adjusted();
+        !changed.parts(leader.0, member.0) && changed.lets_help(leader.0, member.0)
+    }
+
     /// Whether party member `member` fights a creature the gate protects
     /// (it targets the member, or the member it): a duel, its fighter's
     /// alone.
@@ -130,7 +140,7 @@ impl<'a> Gate<'a> {
 #[allow(clippy::type_complexity)]
 pub(crate) fn of(world: &mut World) -> Gate<'_> {
     let leader = super::credit(world);
-    let mut query = world.query::<(
+    let mut query = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Object>,

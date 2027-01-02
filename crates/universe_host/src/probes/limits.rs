@@ -2,6 +2,8 @@
 //! characters that cross while many rows wait, and a client that acts during a
 //! break.
 
+use std::fmt;
+
 use collision::UNIT;
 use net::probes::Probes;
 use net::session::cells_rows::MAX_STATE_AGE;
@@ -18,6 +20,9 @@ use super::sessions::{A, B, two_and_one};
 
 /// It needs 3 GB for its 64 clients, so it plays alone.
 pub const CROWD: Session = ("64 players who fight", crowd);
+
+/// It has as many clients as [`CROWD`], so it plays alone too.
+pub const FULL_AREA: Session = ("64 players see a full area through a doorway", full_area);
 
 /// The other sessions of this file, with their names.
 pub const SESSIONS: &[Session] = &[
@@ -51,6 +56,8 @@ fn acts_in_a_break(probes: &mut Probes) {
             let waiting = [rig.server.waiting().len(), rig.host.waiting()];
             most = [0, 1].map(|at| most[at].max(waiting[at]));
         }
+        // A lost packet makes the actions of the last round late.
+        rig.run(0.5);
         let ticks = rig.host.tick() - before;
         rig.guests[1].client.send(&Message::Action(Action::Resume));
         rig.wait_for("everybody goes on", |rig| {
@@ -152,6 +159,111 @@ fn crowd(probes: &mut Probes) {
         "8 of them get nothing for 3 seconds, and then new keyframes, because their bases have left the ring; they play on within 2.5 seconds",
         pass,
         &detail,
+    );
+}
+
+/// What the players of a session are sent.
+#[derive(Clone, Copy)]
+struct Sent {
+    /// The mean of all players and the most of one, in bytes in a second.
+    mean: u64,
+    most: u64,
+    /// How often a player is sent the state of the world in a second.
+    times: u64,
+    /// How long it takes until every player has the area, in seconds, and how many bytes the
+    /// player with the most is sent in this time.
+    begins: (f64, u64),
+}
+
+impl fmt::Display for Sent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (seconds, bytes) = self.begins;
+        write!(
+            f,
+            "{} bytes in a second and at most {} for one player, {} times in a second, and {bytes} bytes in the first {seconds:.2} s",
+            self.mean, self.most, self.times
+        )
+    }
+}
+
+/// 64 players stand in front of a doorway, and `creatures` creatures walk about in the area behind
+/// it. The doorway is open or shut.
+fn sent_at_doorway(creatures: u32, is_open: bool) -> (Sent, Rig) {
+    const SEATS: u8 = 64;
+    const SECONDS: u64 = 6;
+    /// The area runs from this tick on. All players are there before that.
+    const FROM: u64 = 1_000;
+    let mut setup = Setup::row(SEATS, conditions(20, 2, 0, 1), &[(0, 0), (creatures, FROM)]);
+    setup.portals[0].open = is_open;
+    let mut rig = Rig::new(setup, in_rows);
+    rig.gather(usize::from(SEATS));
+    let counts = |rig: &Rig| -> Vec<[u64; 2]> {
+        let of_seat = |seat| {
+            let view = rig.connection(seat);
+            view.map_or([0; 2], |view| [view.link.bytes_sent, view.stats.snapshots])
+        };
+        (0..SEATS).map(of_seat).collect()
+    };
+    let since = |rig: &Rig, before: &[[u64; 2]]| -> Vec<[u64; 2]> {
+        let both = counts(rig).into_iter().zip(before);
+        both.map(|(now, then)| [now[0] - then[0], now[1] - then[1]])
+            .collect()
+    };
+    let is_early = |rig: &Rig| rig.host.tick() + 20 < FROM;
+    assert!(is_early(&rig), "the area runs before the players are there");
+    while is_early(&rig) {
+        rig.run(0.1);
+    }
+    let before = counts(&rig);
+    let begins = match is_open {
+        true => rig.wait_for("everybody has the area", |rig| {
+            (0..SEATS).all(|seat| rig.is_live(seat, B))
+        }),
+        false => 0.0,
+    };
+    let first = since(&rig, &before).into_iter().map(|[bytes, _]| bytes);
+    let first = first.max().unwrap_or(0);
+    // The creatures come one after the other, so the rate is not even at once.
+    rig.run(3.0);
+    let before = counts(&rig);
+    rig.run(SECONDS as f64);
+    let each = since(&rig, &before);
+    let of_all = |nth: usize| each.iter().map(|counts| counts[nth]).sum::<u64>();
+    let sent = Sent {
+        mean: of_all(0) / u64::from(SEATS) / SECONDS,
+        most: each.iter().map(|counts| counts[0]).max().unwrap_or(0) / SECONDS,
+        times: of_all(1) / u64::from(SEATS) / SECONDS,
+        begins: (begins, first),
+    };
+    (sent, rig)
+}
+
+fn full_area(probes: &mut Probes) {
+    /// So many creatures are in the area. No cell can have more than the second number.
+    const CREATURES: [u32; 2] = [60, 200];
+    /// So many bytes more a player may be sent each time, without the list of the creatures that
+    /// wait. 300 of them are for the changed creatures of another cell (`cells_rows`). The others
+    /// are for the head of the cell. The list has 1 byte for each creature.
+    const MORE: u64 = 400;
+    let (shut, _) = sent_at_doorway(60, false);
+    let (some, _) = sent_at_doorway(CREATURES[0], true);
+    let (many, rig) = sent_at_doorway(CREATURES[1], true);
+    let oldest = rig.guests.iter().map(|guest| guest.seen.oldest).max();
+    let more = [some, many].map(|sent| sent.mean.saturating_sub(shut.mean));
+    let is_little = [some, many]
+        .iter()
+        .zip(more)
+        .zip(CREATURES)
+        .all(|((sent, more), creatures)| more <= (MORE + u64::from(creatures)) * sent.times);
+    rig.end(
+        probes,
+        FULL_AREA.0,
+        "each time that a player is sent the world, the area behind the doorway adds at most 400 bytes and 1 byte for each creature in it",
+        is_little && oldest <= Some(MAX_STATE_AGE),
+        &format!(
+            "with the doorway shut: {shut}; with 60 creatures behind it: {some}, which are {} more bytes in a second; with 200 creatures: {many}, which are {} more; the oldest row was {oldest:?} ticks old",
+            more[0], more[1]
+        ),
     );
 }
 

@@ -613,5 +613,5 @@ pub fn walks_or_runs_motion(ps: &MotionState) -> bool {
 pub fn creature_model(object: Option<&crate::object::Object>) -> bool {
     object
         .and_then(|o| o.facts.as_deref())
-        .is_some_and(|f| f.strike.is_some() || f.body.as_ref().is_some_and(|b| b.bulk.is_some()))
+        .is_some_and(|facts| facts.has_creature_model())
 }

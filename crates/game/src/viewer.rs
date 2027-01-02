@@ -303,6 +303,12 @@ pub struct LoadedScene {
     /// The area's sun as a mod sets it (`sun`), in place of the game's; `None`
     /// keeps the game's.
     pub sun: Option<level_data::area::Sun>,
+    /// It is the room inside of a ship, so its sun shines into it through
+    /// its windows alone (`exterior_sun`).
+    pub windowed: bool,
+    /// The place in the galaxy that its sky was made for, when it is in open space
+    /// (`space_view`). A port on a planet has only the galaxy's time in it (`port_sky`).
+    pub sky_at: Option<sim::InGalaxy>,
     /// A module's creatures, to move and animate as the sim has them.
     pub creature_views: Vec<CreatureView>,
     /// In a play scene, every character's weapon models (`weapons::arm`).
@@ -523,6 +529,7 @@ impl LoadedScene {
             dark_unlit: self.baked && self.dark_unlit,
             baked: self.baked,
             fitted: crate::light_mode::wanted_in_mode(self.lighting_mode),
+            windowed: self.windowed,
         }
     }
 }
@@ -4239,6 +4246,14 @@ impl Source for ResolverSource<'_> {
             .collect()
     }
 
+    fn mod_creatures(&self) -> Vec<String> {
+        self.0.mod_names.creatures.clone()
+    }
+
+    fn mod_scripts(&self) -> Vec<String> {
+        self.0.mod_names.scripts.clone()
+    }
+
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.find(resref, restype).is_some()
     }
@@ -4288,6 +4303,12 @@ impl Source for BaseAppearanceSource<'_> {
     }
     fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
         self.0.saber_styles()
+    }
+    fn mod_creatures(&self) -> Vec<String> {
+        self.0.mod_creatures()
+    }
+    fn mod_scripts(&self) -> Vec<String> {
+        self.0.mod_scripts()
     }
     fn exists(&self, resref: &str, restype: ResType) -> bool {
         self.0.exists(resref, restype)
@@ -5381,6 +5402,8 @@ pub fn module_scene_with(
         instance_models,
         lamps,
         sun,
+        windowed: false,
+        sky_at: None,
         creature_views,
         arms: BTreeMap::new(),
         sound: None,
@@ -6920,7 +6943,7 @@ static MODEL_CLIPS: Mutex<Option<ModelClipsCache>> = Mutex::new(None);
 /// first, `creature_clip`), `animations.2da`'s rows by number
 /// (`creature::row_clips`: a round's swings and answers among them,
 /// `acting::stance_of`), the first of each constant's names the body's
-/// chain has.
+/// chain has. The animations of mods come last (`mod_anims`).
 pub fn scripted_clips(
     cache: &mut BTreeMap<String, Option<ModelIr>>,
     resolver: &Resolver,
@@ -7004,6 +7027,14 @@ fn scripted_clips_in(
             acted.push((animation, found));
         }
     }
+    let animations = &resolver.mod_names.animations;
+    acted.extend(crate::mod_anims::clips(animations, body, |model, name| {
+        let Some(from) = cache.get_or_load(resolver, model)?.cloned() else {
+            return Ok(None);
+        };
+        let found = clip_in(cache, resolver, &from, name)?;
+        Ok(found.and_then(|found| adapt_borrowed_clip(body, &from, found, false)))
+    })?);
     Ok(acted)
 }
 

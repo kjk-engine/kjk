@@ -1,0 +1,12 @@
+version = 4
+
+[[package]]
+name = "mod_abi"
+version = "0.0.0"
+
+[[package]]
+name = "system_mod"
+version = "0.1.0"
+dependencies = [
+ "mod_abi",
+]

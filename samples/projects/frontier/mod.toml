@@ -1,0 +1,59 @@
+[mod]
+id = "frontier"
+name = "Frontier Trader (Sample Project)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 2
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "A game for one player with a ship. The player carries goods between the stars, hunts pirates for a bounty and buys a better jump drive to get farther out."
+
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1", "kjk.economy@1", "kjk.vehicle@1", "kjk.space@1", "kjk.view_tables@1"]
+
+[capabilities]
+scripts = true
+records = true
+kv = true
+ui = true
+inputs = true
+
+# The job that the player has taken, and how many jobs and bounties were paid.
+[kv]
+max_bytes = 512
+max_keys = 8
+all_peers_max_bytes = 0
+
+[scripts]
+entry = "scripts/frontier.rhai"
+priority = 0
+
+[events.subscribe]
+"screen.*" = true
+"space.travel.ended" = true
+"space.jump.exited" = true
+"vehicle.disabled" = true
+
+# The key that opens the board with the jobs.
+[inputs.board]
+name = "Job board"
+default_key = "Shift+KeyJ"
+kind = "action"
+tag = 1
+
+# The rules for a game that one player plays alone.
+[session]
+seats = 1
+guests = "nobody"
+clock = "free"
+conversations = "stop_place"
+pause = "anyone"
+defeat = "load_save"
+save_every_min = 10
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

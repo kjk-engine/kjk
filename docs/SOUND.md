@@ -87,6 +87,8 @@ the mixer starts each then. What plays when: the fight's in `COMBAT.md`,
   open doorway that leads to them.
 - **Headphones** ("Headphones" below): an optional mode that replaces the
   panning.
+- **Hulls** (`audio::HullWay`, "Ships and vehicles" below): the hull of a ship
+  muffles the sounds of vehicles that come through it.
 - **Keyframed** (`animevents.cfg`, `asset_ja::events`). Each 60 Hz view
   step, a figure's legs (`model_root`) and torso (`lower_lumbar`) whole
   frames are compared with the last step's: a keyframe plays if landed on,
@@ -285,6 +287,34 @@ The probe group is "doorways". kjk Studio shows the route and a map of a sound's
 volume on the floor
 ([guide](modding-sdk/studio/GUIDE.md#listening-to-sounds-in-a-level)).
 
+## Sounds behind a doorway into another cell
+
+A docked ship, and the area behind the port of a station, are cells of their own
+([`NET.md`](NET.md), "People behind a doorway"). While the doorway between two cells
+is there, the player hears the people of the other cell. Voices, footsteps, shots,
+blades and explosions are heard. The music and the sound objects of the other cell are
+not heard.
+
+- **Lines** (`game::sound::walls`): one part of the rays goes from the listener to the
+  opening, through the walls of the listener's cell. The other part goes from the
+  opening to the sound, through the walls of the other cell. A sound beside the
+  straight line through the opening is partly occluded. 1 m beside it, the sound is
+  fully occluded.
+- **Direction**: an occluded sound comes from the opening, as in "Doorways" above.
+- **A shut door** (`ShutDoorways`) occludes the sound completely, as a wall does. The sound is
+  quieter and more muffled then, and it comes from the door.
+- **Sounds without an owner**, such as a bolt that hits a wall, do not say in which cell they
+  are. The game takes the way on which less of the sound is occluded.
+- **The step through the doorway** (`Mixer::move_along`): all sounds and the listener move
+  into the other cell together. A sound that plays goes on, and it stays where it was
+  around the listener. The reverb changes to that of the new room as it does between
+  two rooms of an area. The music and the sound objects of the new cell begin as after a
+  change of module.
+- **Limitation**: there is no search for a route around the walls of the other cell. A sound
+  behind one of its walls is muffled as if it came through that wall.
+
+The probe is in the group "walls and distance".
+
 ## Headphones
 
 `audio::ears`. The normal mix pans sounds between two speakers. On headphones, a
@@ -330,6 +360,52 @@ In a dump, `sound.headphones` has the setting, what the device reports and
 whether the mode is on. The probe groups are "headphones" and "own loops". kjk
 Studio can play a level for a listener in both modes
 ([guide](modding-sdk/studio/GUIDE.md#listening-to-sounds-in-a-level)).
+
+## Ships and vehicles
+
+The engines, guns, hits and parts of vehicles (`game::ship_sounds`) use the same
+mixer path as all other sounds of the world. `VEHICLES.md` describes under "The
+sounds of vehicles" what they sound like and how far they are heard. This section
+says how they work together with rooms, walls and doorways.
+
+- **Three ways** (`audio::HullWay`). `Direct` is the way of every sound that is not
+  a vehicle's. `Own` is the way of the sounds of the ship that the listener is in,
+  and `Outside` is the way of all other vehicles. A sound on the last two can go
+  through the hull of the listener's ship.
+- **Hull filter** (`audio::hull`). `Mixer::set_passage` says how loud a way is and
+  above which frequency its notes become softer (`Passage`). The filter takes 12 dB
+  per octave. A change takes 250 ms. With an open passage the sound stays
+  bit-identical. The setting `sound.space` and the place of the camera choose the
+  passages (`ship_sounds::passages`).
+- **Order**. The hull filter runs inside each sound, before the filters for walls and
+  distance. The reverb therefore gets the sound as it is inside of the cabin. A sound
+  that the hull keeps out completely has no reverb either. The part of the reverb
+  that grows with distance is off for a sound that comes through a hull.
+- **Walls and doorways** (`Mixer::meets_walls`). The sounds of the listener's own ship
+  never meet the walls of the area. The sounds of other vehicles meet them only while
+  the passage from outside is open, which means that the listener is not in a ship.
+  On the ground a building therefore muffles a passing vehicle, and the vehicle can
+  be heard through an open doorway.
+- **Rooms inside of ships** are areas of their own, and their walls stand still while
+  the ship moves. The game works out where everything outside is as seen from the room
+  (`ship_inside`). The sounds from outside go through the hull, so no ray is traced
+  to them through the walls of the room.
+- **Reverb** (`ship_sounds::room_of`). Open space has none (`DRY`). A room that kjk
+  builds inside of a ship has the reverb of the type `GENERIC`. An area of the games
+  uses its own room types, also when it is the inside of a ship.
+- **Loop identity**. The loop of an engine is identified by its craft (`Hold::who`).
+  It stays the same loop at any speed, although a fast ship moves much more than 2 m
+  in a frame. Ships with the same engine start at different places in its clip.
+- **Cost**. At most 8 engines play at the same time, however many ships there are.
+  The rays to them count for the limit of 8 updated sounds in a frame. The hull
+  filter does no work while no hull is between the listener and the sound. For 8
+  engines on a PC with 4 cores, the mixer took 1.6% of one core in open space and
+  about 2.4% in a room with reverb. The hull filter made no difference that could
+  be measured.
+
+In a dump, `sound.ships` has the style, the two passages, the room type that the ship
+sets and the engines with their crafts. The engines are also in `sound.walls`. The probe
+group is "ship sounds", and "walls and distance" checks engines that pass each other.
 
 ## What scripts set (the ambience hook)
 

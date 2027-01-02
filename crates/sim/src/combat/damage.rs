@@ -422,14 +422,15 @@ pub fn apply(
         damage = damage.min(state.hp.saturating_sub(100).max(0));
     }
     state.hp = state.hp.saturating_sub(damage);
-    let falls = state.hp <= 0 && (state.alive() || (kills && state.downed()));
+    let can_fall = state.alive() || state.unconscious() || (kills && state.downed());
+    let falls = state.hp <= 0 && can_fall;
     let downed = falls && member != Member::Outsider && !kills;
     let died = falls && !downed;
     if downed {
         state.fall(now);
     } else if died {
         state.life = Life::Dead;
-        state.fallen = None;
+        (state.fallen, state.faint, state.lock) = (None, None, None);
     }
     // Attacked: a hit that harms, or a foe's that does not (a plot
     // character struck still hears of it and answers, as KOTOR's

@@ -4,8 +4,16 @@
 use super::stages::staged;
 use super::*;
 use crate::combat::sheet::SheetSimExt as _;
+use crate::hooks::Hooks;
 use crate::visitors::Visitors;
+use bevy_ecs::query::Allow;
+use bevy_ecs::schedule::ScheduleConfigs;
+use bevy_ecs::system::ScheduleSystem;
 use sim_core::CellIds;
+use sim_core::campaign::{AbsentRule, DefeatRule};
+use sim_world::craft::CraftBody;
+use sim_world::party::Pauses;
+use sim_world::{Absence, Absent, Silent};
 
 pub(super) type EntityRow = (
     &'static Id,
@@ -20,6 +28,7 @@ pub(super) type EntityRow = (
     Option<&'static PlayerSheet>,
     Option<&'static Bolt>,
     Option<&'static Benched>,
+    Option<&'static CraftBody>,
 );
 
 /// An entity's state as plain values at `time_ms`. Inlined, so that a list of
@@ -42,6 +51,7 @@ pub(super) fn entity_state(
         sheet,
         bolt,
         benched,
+        craft,
     ) = row;
     let player = player.map(|player| player.0);
     let (position, velocity) = match (&player, motion, placed, bolt) {
@@ -52,7 +62,9 @@ pub(super) fn entity_state(
             scale(bolt.0.at(time_ms), UNIT),
             scale(bolt.0.velocity, UNIT),
         ),
-        (None, None, None, None) => ([0.0; 3], [0.0; 3]),
+        (None, None, None, None) => craft.map_or(([0.0; 3], [0.0; 3]), |craft| {
+            (craft.body.pos.metres_f32(), craft.body.vel)
+        }),
     };
     EntityState {
         id: id.0,
@@ -62,6 +74,7 @@ pub(super) fn entity_state(
             (_, Some(object), _) => Kind::Object(object.kind, object.index),
             (Some(seat), None, _) => Kind::Avatar(seat),
             (None, None, Some(_)) => Kind::Missile,
+            (None, None, None) if craft.is_some() => Kind::Craft,
             (None, None, None) => Kind::Wanderer,
         },
         position,
@@ -151,6 +164,15 @@ impl SimWorld {
             None => (SimRng::new(config.seed, 0), SimRng::new(config.seed, 1)),
         };
         let campaign = underway.as_ref().map(|underway| underway.campaign);
+        // The party may have left the module in a game that had one world.
+        let is_this = |left: &&crate::snapshot::Stashed| {
+            let name = level.module().map(|module| module.name.as_str());
+            name.is_some_and(|name| left.place.module.eq_ignore_ascii_case(name))
+        };
+        let left: Vec<_> = campaign.map_or_else(Vec::new, |campaign| {
+            campaign.stash.iter().filter(is_this).cloned().collect()
+        });
+        let returns = !left.is_empty();
         let clock = campaign.map(|campaign| campaign.clock);
         let mut entities = Vec::new();
         let mut ids = NextId {
@@ -166,34 +188,11 @@ impl SimWorld {
             let [x, y, z] = config.spawn;
             let [dx, dy] = spawn_offset_m(seat, config.seats);
             let soles = [x + dx, y + dy, z];
-            let mut origin = scale(soles, 1.0 / UNIT);
-            // Standing where a landing leaves the box: an eighth of a unit
-            // above the floor (`CONTACT_GAP`), not touching it,
-            // which traces as inside it.
-            origin[2] += 0.125 - rules.movement.body.sole_z;
-            let mut player = MotionState::standing(origin, config.yaw);
-            player.maxs_z = rules.movement.body.stand_height;
-            player.eye_height = rules.movement.body.eye_height;
-            player.run_speed = rules.movement.ground.base_speed;
-            player.gravity = rules.movement.air.gravity;
-            let sheet = config.sheet;
             let Some(id) = ids.take() else {
                 break;
             };
-            entities.push(EntityState {
-                id,
-                kind: Kind::Avatar(Seat(seat)),
-                position: scale(player.origin, UNIT),
-                velocity: [0.0; 3],
-                player: Some(player),
-                retarget_ms: 0,
-                life_ms: None,
-                going: None,
-                object: None,
-                fighter: Some(Fighter::of(&sheet)),
-                sheet: Some(sheet),
-                missile: None,
-            });
+            let who = (id, Seat(seat));
+            entities.push(new_player(who, soles, config.yaw, &config.sheet, &rules));
         }
         for _ in 0..config.wanderers {
             let Some(id) = ids.take() else {
@@ -224,7 +223,10 @@ impl SimWorld {
             place: None,
             entities,
             transition: None,
-            stash: Stash::default(),
+            stash: match returns {
+                true => Stash::new(left),
+                false => Stash::default(),
+            },
             talk: Told::default(),
             goods: Arc::default(),
             area_sound: crate::snapshot::AreaSound::default(),
@@ -241,6 +243,7 @@ impl SimWorld {
             paused_by: None,
             ready: None,
             kept: Vec::new(),
+            absent: Vec::new(),
             leading: None,
             solo: false,
             minigame: None,
@@ -265,6 +268,8 @@ impl SimWorld {
             mod_nav_goals: Vec::new(),
             mod_facing_goals: Vec::new(),
             link_crossings: Vec::new(),
+            crafts: Vec::new(),
+            shots: Vec::new(),
             shared,
             authority,
             ids,
@@ -278,10 +283,13 @@ impl SimWorld {
             mod_kv: sim_world::SharedSections::new(),
             authority_kv: sim_world::SharedSections::new(),
             deferred_mod_events: Vec::new(),
+            contacts: Default::default(),
+            mod_data: Default::default(),
             seats_held: config.seats,
         };
+        let mut reconciled = None;
         let start = if level.module.is_some() {
-            crate::install::assemble(
+            let made = crate::install::assemble(
                 &start,
                 &level,
                 None,
@@ -290,8 +298,9 @@ impl SimWorld {
                 &Default::default(),
                 None,
                 &Default::default(),
-            )?
-            .0
+            )?;
+            reconciled = made.1;
+            made.0
         } else {
             start
         };
@@ -302,6 +311,9 @@ impl SimWorld {
             state.next_effect = underway.ids.effect;
             state.next = underway.first_order;
             underway.campaign.apply_to_world(&mut world.world);
+            if returns {
+                world.takes_back_module();
+            }
             // Those wait in the cells they happened in.
             world
                 .world
@@ -311,6 +323,12 @@ impl SimWorld {
         }
         let carried = world.take_scripts();
         world.enter_module(carried);
+        if let Some(report) = reconciled {
+            world.reconciled_with(report);
+        }
+        if world.level().module.is_none() {
+            world.spawn_level_crafts();
+        }
         if let Some(underway) = &underway {
             world.starts_as(underway.cell);
             // Entering a module closes the party's screens (`enter_module`).
@@ -321,6 +339,25 @@ impl SimWorld {
             state.party.restrict = party.restrict;
         }
         Ok(world)
+    }
+
+    /// This world has the objects of its module from the modules left, so the campaign lets go
+    /// of them. The scripts that wait there and that the game no longer has are dropped.
+    fn takes_back_module(&mut self) {
+        let level = self.level().clone();
+        let Some(module) = level.module() else {
+            return;
+        };
+        let mut left = self.world.resource_mut::<Module>();
+        let others = (left.stash.iter())
+            .filter(|left| !left.place.module.eq_ignore_ascii_case(&module.name))
+            .cloned()
+            .collect();
+        left.stash = Stash::new(others);
+        if let Some(library) = level.scripts() {
+            let state = &mut self.world.resource_mut::<scripts::Scripts>().state;
+            crate::reconcile::drop_stale_left_code(library, state, &module.name);
+        }
     }
 
     /// The counters of what this world makes.
@@ -396,13 +433,10 @@ impl SimWorld {
         let mut world = World::new();
         world.register_disabling_component::<Away>();
         world.init_resource::<MadeFaces>();
+        world.init_resource::<crate::kept::KeptQueries>();
         world.init_resource::<DespawnedIds>();
         world.insert_resource(super::RuleBookRes(rules));
-        let mut hooks = match level.mods() {
-            Some(mods) => mods.hooks(),
-            None => crate::hooks::Hooks::default(),
-        };
-        hooks.merge_combat_modes(level.combat_modes());
+        let mut hooks = level.make_hooks();
         let locked_odyssey = level
             .odyssey_only()
             .then(|| hooks.lock_odyssey_modes())
@@ -412,18 +446,23 @@ impl SimWorld {
         let mut mod_components =
             crate::components::ModComponentTables::new(hooks.components.clone());
         mod_components.set_lifetimes(&hooks.component_lifetimes);
+        mod_components.set_kinds(&hooks.component_kinds);
         mod_components
             .replace_from_snapshot(&snapshot.mod_components, &snapshot.authority_components);
         let needs_full_prune = !mod_components.is_empty();
         world.resource_mut::<DespawnedIds>().track = needs_full_prune;
         let mut mod_kv =
-            crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone());
+            crate::kv::ModKvStore::new(snapshot.shared.stream_seed(), hooks.kv_specs.clone())
+                .with_tables(hooks.table_specs.clone());
         mod_kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
+        mod_kv.replace_data(&snapshot.mod_data);
+        let rows_gone = mod_kv.data_mut().tables.fit();
         let deferred_mod_events =
             crate::kv::DeferredModEvents(snapshot.deferred_mod_events.clone());
         let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
         mod_settings.register_mod_ids(&hooks.mod_ids);
         install_saber_move_hooks(&mut world, &hooks);
+        world.insert_resource(Pauses(hooks.session.pause));
         world.insert_resource(hooks);
         world.insert_resource(mod_settings);
         world.insert_resource(sim_v7::ModNavGoals::from_snapshot(&snapshot.mod_nav_goals));
@@ -440,6 +479,19 @@ impl SimWorld {
         world.insert_resource(mod_components);
         world.insert_resource(mod_kv);
         world.insert_resource(deferred_mod_events);
+        world.insert_resource(super::mod_systems::RowsGone(rows_gone));
+        world.init_resource::<super::mod_systems::SystemTallies>();
+        world.init_resource::<super::craft_hooks::CraftTallies>();
+        world.init_resource::<super::mod_actors::ActorTallies>();
+        world.init_resource::<super::mod_sync::SyncTallies>();
+        world.init_resource::<super::mod_campaign::ModRequests>();
+        world.init_resource::<super::mod_factions::Worked>();
+        world.init_resource::<super::mod_screens::Sent>();
+        world.init_resource::<super::mod_factions::CraftAttacks>();
+        world.init_resource::<crate::events::EventTallies>();
+        world.init_resource::<crate::events::KeptEvents>();
+        world.init_resource::<super::craft_news::CraftNews>();
+        world.insert_resource(snapshot.contacts.clone());
         populate_resources(&mut world, snapshot, &level, &instances);
         let allow_hybrid = world
             .resource::<super::RuleBookRes>()
@@ -471,6 +523,7 @@ impl SimWorld {
         world.insert_resource(combat_level(&level));
         world.insert_resource(Static(level));
         let driving = driving_seats(snapshot);
+        let absent = absent_in(snapshot, world.resource::<Hooks>());
         let game = world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
         let classes = world
@@ -487,12 +540,15 @@ impl SimWorld {
                 &instances,
                 &snapshot.progress.careers,
                 classes.as_ref(),
-                &driving,
+                (&driving, absent),
                 &snapshot.link_crossings,
                 tsl,
                 away,
                 false,
             );
+            if let Some(state) = crafts::of(&snapshot.crafts, entity.id) {
+                crafts::put(&mut spawned, Some(state));
+            }
         }
         if odyssey_reconcile {
             modes::reconcile_odyssey_load(&mut world, snapshot.time_ms);
@@ -500,15 +556,23 @@ impl SimWorld {
         let schedule = build_schedule(&stage_plugins);
         let rows = world.query_filtered::<EntityRow, bevy_ecs::query::Allow<Away>>();
         let restore_rows = world.query_filtered::<RestoreRow, bevy_ecs::query::Allow<Away>>();
-        Ok(SimWorld {
+        let craft_rows = world.query_filtered::<crafts::CraftRow, crafts::HasCraft>();
+        let chart_rows = world.query();
+        let absent_rows = world.query_filtered::<AbsentRow, Allow<Away>>();
+        let mut world = SimWorld {
             cell_id: crate::CellId::ROOT,
             world,
             schedule,
             rows,
             restore_rows,
+            craft_rows,
+            chart_rows,
+            absent_rows,
             live_ids_scratch: Vec::new(),
             needs_full_prune,
-        })
+        };
+        world.follow_charts();
+        Ok(world)
     }
 
     /// Builder-style setter replacing the world's runtime [`rules::RuleBook`].
@@ -534,7 +598,9 @@ impl SimWorld {
         let locked_odyssey = odyssey_only.then(|| hooks.lock_odyssey_modes()).flatten();
         let descriptors = hooks.components.clone();
         let lifetimes = hooks.component_lifetimes.clone();
+        let kinds = hooks.component_kinds.clone();
         let kv_specs = hooks.kv_specs.clone();
+        let table_specs = hooks.table_specs.clone();
         let mod_settings_defaults = hooks.mod_settings.clone();
         let mod_ids = hooks.mod_ids.clone();
         {
@@ -547,6 +613,8 @@ impl SimWorld {
             active.refresh(&hooks.sim_modes);
         }
         install_saber_move_hooks(&mut self.world, &hooks);
+        let pauses = Pauses(hooks.session.pause);
+        self.world.insert_resource(pauses);
         self.world.insert_resource(hooks);
         {
             let mut settings = self.world.resource_mut::<sim_v7::ModSettings>();
@@ -559,10 +627,11 @@ impl SimWorld {
                 .resource_mut::<crate::components::ModComponentTables>();
             tables.set_descriptors(descriptors);
             tables.set_lifetimes(&lifetimes);
+            tables.set_kinds(&kinds);
         }
-        self.world
-            .resource_mut::<crate::kv::ModKvStore>()
-            .set_specs(kv_specs);
+        let mut kv = self.world.resource_mut::<crate::kv::ModKvStore>();
+        kv.set_specs(kv_specs);
+        kv.set_table_specs(table_specs);
     }
 
     /// Merges the combat mode descriptions from `registry` into the world's
@@ -570,7 +639,15 @@ impl SimWorld {
     /// any step.
     pub fn set_combat_modes(&mut self, registry: &combat_api::CombatModeRegistry) {
         let odyssey_only = self.world.resource::<Static>().0.odyssey_only();
-        let (sim_modes, locked_odyssey, descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+        let (
+            sim_modes,
+            locked_odyssey,
+            descriptors,
+            lifetimes,
+            kinds,
+            mod_settings_defaults,
+            mod_ids,
+        ) = {
             let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
             hooks.merge_combat_modes(registry);
             let locked_odyssey = odyssey_only.then(|| hooks.lock_odyssey_modes()).flatten();
@@ -579,6 +656,7 @@ impl SimWorld {
                 locked_odyssey,
                 hooks.components.clone(),
                 hooks.component_lifetimes.clone(),
+                hooks.component_kinds.clone(),
                 hooks.mod_settings.clone(),
                 hooks.mod_ids.clone(),
             )
@@ -603,6 +681,7 @@ impl SimWorld {
                 .resource_mut::<crate::components::ModComponentTables>();
             tables.set_descriptors(descriptors);
             tables.set_lifetimes(&lifetimes);
+            tables.set_kinds(&kinds);
         }
     }
 
@@ -612,12 +691,14 @@ impl SimWorld {
     /// `Save::world_with_policy`), never by `from_snapshot_with_rules`,
     /// `restore_from`, late join, resync, rollback, or replays:
     /// - Drops every mod component row whose lifetime is `area`.
+    /// - Closes the screens of mods, because no player sees one after a load.
     /// - While `rules.kotor` is replaced, ends any active pause and clears
     ///   `ModPauseState`. Real-time mode leaves any saved pause intact.
     pub fn after_save_load(&mut self) {
         self.world
             .resource_mut::<crate::components::ModComponentTables>()
             .drop_area_rows();
+        super::mod_screens::close_all(&mut self.world);
         if self
             .active_sim_modes()
             .replaced(crate::hooks::ModeCaps::RULES_KOTOR)
@@ -779,6 +860,100 @@ impl SimWorld {
         outcome.map(|val| (val, notices))
     }
 
+    /// How many events each mod received, dropped and failed at, by its index.
+    pub fn event_tallies(&self) -> &crate::events::EventTallies {
+        self.world.resource::<crate::events::EventTallies>()
+    }
+
+    /// What the code of each mod cost since the world was made, and how many events it
+    /// received, in the order of the mods.
+    pub fn mod_costs(&self) -> Vec<crate::events::ModCost> {
+        self.mod_costs_beside(&mut std::collections::BTreeSet::new())
+    }
+
+    /// As [`Self::mod_costs`], without the meters in `counted`, and adds its own to them. The
+    /// handling models of vehicles have one meter for all the cells of a universe.
+    pub(crate) fn mod_costs_beside(
+        &self,
+        counted: &mut std::collections::BTreeSet<*const sim_core::costs::Meter>,
+    ) -> Vec<crate::events::ModCost> {
+        let (hooks, tallies) = (self.hooks(), self.event_tallies());
+        let level = self.level();
+        let models = level.vehicles().costs();
+        let systems = &(self.world)
+            .resource::<super::mod_systems::SystemTallies>()
+            .0;
+        let vehicles = &(self.world)
+            .resource::<super::craft_hooks::CraftTallies>()
+            .0;
+        let characters = &(self.world).resource::<super::mod_actors::ActorTallies>().0;
+        let synced = &(self.world).resource::<super::mod_sync::SyncTallies>().mods;
+        let mods = hooks.mod_ids.iter().map(|(index, id)| {
+            let own = hooks.costs.get(index);
+            let of_models = models.iter().filter(|model| model.mod_index == *index);
+            let meters: Vec<_> = own
+                .into_iter()
+                .chain(of_models.map(|model| &model.meter))
+                .filter(|meter| counted.insert(std::sync::Arc::as_ptr(meter)))
+                .collect();
+            let mut heavy = sim_core::costs::Heavy::new();
+            for meter in &meters {
+                sim_core::costs::join_heavy(&mut heavy, meter.heavy());
+            }
+            crate::events::ModCost {
+                mod_index: *index,
+                mod_id: id.clone(),
+                cost: meters.iter().map(|meter| meter.read()).sum(),
+                heavy,
+                events: tallies
+                    .0
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(Default::default),
+                system: (systems.iter().find(|(of, _)| of == index))
+                    .map(|(_, tally)| tally.clone())
+                    .unwrap_or_else(Default::default),
+                vehicles: vehicles
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(Default::default),
+                characters: characters
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_else(Default::default),
+                synced: synced.get(index).cloned().unwrap_or_else(Default::default),
+            }
+        });
+        mods.collect()
+    }
+
+    /// Keeps every event of the following ticks for `take_mod_events`, or stops it. A host in
+    /// native code reads the events so. No filter and no limit of the mods counts for them.
+    pub fn keep_mod_events(&mut self, on: bool) {
+        self.world.resource_mut::<crate::events::KeptEvents>().0 = on.then(Vec::new);
+        self.world.resource_mut::<scripts::Scripts>().is_watched = on;
+    }
+
+    /// The events since the last call. Those of the engine in one tick come first, in the order in
+    /// which they happened, and then those of the mods. A host that keeps events should take them
+    /// every tick.
+    pub fn take_mod_events(&mut self) -> Vec<sim_core::cold_cx::DeferredModEvent> {
+        let mut kept = self.world.resource_mut::<crate::events::KeptEvents>();
+        kept.0.as_mut().map(std::mem::take).unwrap_or_else(Vec::new)
+    }
+
+    /// The rows of campaign tables that this world lost when it was made, because a table's
+    /// form had changed and the mod did not convert them: the mod, the table and how many.
+    pub fn rows_gone(&self) -> &[(String, String, u32)] {
+        &self.world.resource::<super::mod_systems::RowsGone>().0
+    }
+
+    /// The trades of mods that wait for the project's approver, by the numbers that
+    /// `Action::AnswerTrade` names.
+    pub fn held_trades(&self) -> &std::collections::BTreeMap<u64, crate::script::mods::HeldTrade> {
+        &self.script_state().mods.trades
+    }
+
     /// The world's mod hooks.
     pub fn hooks(&self) -> &crate::hooks::Hooks {
         self.world.resource::<crate::hooks::Hooks>()
@@ -866,7 +1041,7 @@ impl SimWorld {
         let same_combat_modes =
             current.same_combat_modes(level) && current.odyssey_only() == level.odyssey_only();
         let same_stage_plugins = current.same_stage_plugins(level);
-        let same_level = current.id() == level.id()
+        let same_level = (current.name(), current.digest()) == (level.name(), level.digest())
             && Arc::ptr_eq(&current.placed, &level.placed)
             && same_mods
             && same_combat_modes
@@ -885,17 +1060,16 @@ impl SimWorld {
             // from these plugins, so the restored world must too.
             self.schedule = build_schedule(&level.stage_plugins());
         }
-        if !same_mods {
-            let mut hooks = level
-                .mods()
-                .map_or_else(Default::default, |mods| mods.hooks());
-            hooks.merge_combat_modes(level.combat_modes());
+        if !same_mods || !same_stage_plugins {
+            let mut hooks = level.make_hooks();
             if level.odyssey_only() {
                 hooks.lock_odyssey_modes();
             }
             let descriptors = hooks.components.clone();
             let lifetimes = hooks.component_lifetimes.clone();
+            let kinds = hooks.component_kinds.clone();
             let kv_specs = hooks.kv_specs.clone();
+            let table_specs = hooks.table_specs.clone();
             let mut mod_settings = sim_v7::ModSettings::from_defaults(&hooks.mod_settings);
             mod_settings.register_mod_ids(&hooks.mod_ids);
             install_saber_move_hooks(&mut self.world, &hooks);
@@ -907,12 +1081,13 @@ impl SimWorld {
                     .resource_mut::<crate::components::ModComponentTables>();
                 tables.set_descriptors(descriptors);
                 tables.set_lifetimes(&lifetimes);
+                tables.set_kinds(&kinds);
             }
-            self.world
-                .resource_mut::<crate::kv::ModKvStore>()
-                .set_specs(kv_specs);
+            let mut kv = self.world.resource_mut::<crate::kv::ModKvStore>();
+            kv.set_specs(kv_specs);
+            kv.set_table_specs(table_specs);
         } else if !same_combat_modes {
-            let (descriptors, lifetimes, mod_settings_defaults, mod_ids) = {
+            let (descriptors, lifetimes, kinds, mod_settings_defaults, mod_ids) = {
                 let mut hooks = self.world.resource_mut::<crate::hooks::Hooks>();
                 hooks.merge_combat_modes(level.combat_modes());
                 if level.odyssey_only() {
@@ -921,6 +1096,7 @@ impl SimWorld {
                 (
                     hooks.components.clone(),
                     hooks.component_lifetimes.clone(),
+                    hooks.component_kinds.clone(),
                     hooks.mod_settings.clone(),
                     hooks.mod_ids.clone(),
                 )
@@ -936,6 +1112,7 @@ impl SimWorld {
                     .resource_mut::<crate::components::ModComponentTables>();
                 tables.set_descriptors(descriptors);
                 tables.set_lifetimes(&lifetimes);
+                tables.set_kinds(&kinds);
             }
         }
         self.world
@@ -947,6 +1124,9 @@ impl SimWorld {
             if !kv.is_empty() || !snapshot.mod_kv.is_empty() || !snapshot.authority_kv.is_empty() {
                 kv.replace_from_snapshot(&snapshot.mod_kv, &snapshot.authority_kv);
             }
+            if *kv.data() != snapshot.mod_data {
+                kv.replace_data(&snapshot.mod_data);
+            }
         }
         {
             let mut ev = self.world.resource_mut::<crate::kv::DeferredModEvents>();
@@ -955,6 +1135,7 @@ impl SimWorld {
                 ev.0.extend(snapshot.deferred_mod_events.iter().cloned());
             }
         }
+        *(self.world).resource_mut::<sim_world::contacts::Contacts>() = snapshot.contacts.clone();
         self.needs_full_prune = !self
             .world
             .resource::<crate::components::ModComponentTables>()
@@ -969,13 +1150,15 @@ impl SimWorld {
         let mut existing: Vec<(SimId, Entity, u8)> = self
             .restore_rows
             .iter(&self.world)
-            .map(|(ent, id, obj, bolt, wand)| {
+            .map(|(ent, id, obj, bolt, wand, craft)| {
                 let tag = if obj.is_some() {
                     2
                 } else if bolt.is_some() {
                     3
                 } else if wand.is_some() {
                     1
+                } else if craft.is_some() {
+                    4
                 } else {
                     0
                 };
@@ -998,6 +1181,7 @@ impl SimWorld {
         }
 
         let driving = driving_seats(snapshot);
+        let absent = absent_in(snapshot, self.world.resource::<Hooks>());
         let game = self.world.resource::<Static>().0.game();
         let tsl = game == crate::combat::passive::Game::Tsl;
         let allow_hybrid = self.rules().weapons.pistol.allow_saber_blaster;
@@ -1016,6 +1200,7 @@ impl SimWorld {
                 Kind::Wanderer => 1,
                 Kind::Object(..) => 2,
                 Kind::Missile => 3,
+                Kind::Craft => 4,
             };
             let matched = keep
                 .binary_search_by_key(&entity.id, |(id, ..)| *id)
@@ -1035,13 +1220,15 @@ impl SimWorld {
                 instances,
                 &snapshot.progress.careers,
                 level.scripts().map(|library| library.classes()),
-                &driving,
+                (&driving, absent),
                 &snapshot.link_crossings,
                 tsl,
                 away,
                 !allow_hybrid,
             );
+            crafts::put(&mut em, crafts::of(&snapshot.crafts, entity.id));
         }
+        self.follow_charts();
         self.world.resource_mut::<DespawnedIds>().ids.clear();
         // Only sanitize script inventory pairs when restoring a snapshot that
         // actually carries an illegal hybrid weapon pair under the active rules
@@ -1067,6 +1254,13 @@ impl SimWorld {
 
     /// The state as plain values, entities ordered by id.
     pub fn snapshot(&mut self) -> Snapshot {
+        self.snapshot_in(Vec::new())
+    }
+
+    /// [`Self::snapshot`] with the memory of an older list of entities. The list of a
+    /// large battle has several megabytes, and new memory for it in every tick costs more
+    /// time than its content.
+    pub(crate) fn snapshot_in(&mut self, mut entities: Vec<EntityState>) -> Snapshot {
         let clock = self.world.resource::<Clock>();
         let (tick, time_ms) = (clock.tick, clock.time_ms);
         let streams = self.world.resource::<Streams>();
@@ -1136,10 +1330,8 @@ impl SimWorld {
         // is made; ids are unique, so an unstable sort orders them one way.
         let mut rows: Vec<_> = self.rows.iter(&self.world).collect();
         rows.sort_unstable_by_key(|row| row.0.0);
-        let entities: Vec<EntityState> = rows
-            .into_iter()
-            .map(|row| entity_state(row, time_ms))
-            .collect();
+        entities.clear();
+        entities.extend(rows.into_iter().map(|row| entity_state(row, time_ms)));
         let (mod_components, authority_components) = {
             let tables = self
                 .world
@@ -1232,6 +1424,13 @@ impl SimWorld {
                 .world
                 .resource::<ground_nav::ActiveLinkCrossings>()
                 .to_snapshot(),
+            crafts: crafts::listed(&mut self.craft_rows, &self.world),
+            absent: absent_now(&mut self.absent_rows, &self.world),
+            shots: self
+                .world
+                .resource::<sim_world::craft::CraftShots>()
+                .0
+                .clone(),
             shared,
             authority,
             ids,
@@ -1248,6 +1447,11 @@ impl SimWorld {
             mod_kv,
             authority_kv,
             deferred_mod_events,
+            contacts: self
+                .world
+                .resource::<sim_world::contacts::Contacts>()
+                .clone(),
+            mod_data: (self.world.resource::<crate::kv::ModKvStore>().data()).clone(),
             seats_held,
         };
         snapshot.screens.transit.refused = snapshot.transit_refusal(barred);
@@ -1363,6 +1567,41 @@ fn party_ai_styles(party: &crate::script::party::Party) -> Vec<(SimId, u8)> {
         .collect()
 }
 
+/// The absent players of a snapshot. A project that wants nothing for them has them stand where
+/// they were, also when the snapshot is of another project.
+fn absent_in<'a>(snapshot: &'a Snapshot, hooks: &Hooks) -> &'a [Absent] {
+    match hooks.session.absent {
+        AbsentRule::Stays => &[],
+        _ => &snapshot.absent,
+    }
+}
+
+/// What the world knows of a character whose player is away or silent.
+pub(super) type AbsentRow = (
+    Option<&'static Avatar>,
+    Option<&'static Silent>,
+    Option<&'static Absent>,
+);
+
+fn absent_now(rows: &mut QueryState<AbsentRow, Allow<Away>>, world: &World) -> Vec<Absent> {
+    if world.resource::<Hooks>().session.absent == AbsentRule::Stays {
+        return Vec::new();
+    }
+    let mut absent: Vec<Absent> = (rows.iter(world))
+        .filter_map(|row| match row {
+            (_, _, Some(absent)) => Some(*absent),
+            (Some(avatar), Some(silent), None) => Some(Absent {
+                seat: avatar.0,
+                since_ms: silent.0,
+                is: Absence::Waits,
+            }),
+            _ => None,
+        })
+        .collect();
+    absent.sort_unstable_by_key(|absent| absent.seat);
+    absent
+}
+
 fn driving_seats(snapshot: &Snapshot) -> Vec<Seat> {
     snapshot
         .entities
@@ -1428,6 +1667,24 @@ fn populate_resources(
     world.insert_resource(crate::notice::Notices::default());
     world.insert_resource(sim_world::UniversePartyView::default());
     world.insert_resource(sim_world::PortalNeighborView::default());
+    let (gravity, medium) = level.physics();
+    world.insert_resource(sim_world::craft::CellPhysics {
+        gravity,
+        medium,
+        forces: None,
+        slows_people: false,
+    });
+    world.insert_resource(sim_world::craft::CraftShots(snapshot.shots.clone()));
+    world.insert_resource(sim_world::craft::CraftHits::default());
+    world.insert_resource(history::crafts_of(snapshot));
+    world.insert_resource(super::craft_seats::Insides::default());
+    world.insert_resource(super::craft_seats::Late::default());
+    world.insert_resource(super::craft_facts::CellPlace::default());
+    world.insert_resource(super::craft_facts::OwnShip::default());
+    world.insert_resource(super::craft_detail::SimpleCrafts::default());
+    world.insert_resource(super::craft_detail::LastPressed::default());
+    world.insert_resource(super::craft_fittings::Fittings::default());
+    world.insert_resource(super::craft_repairs::FromInside::default());
     world.insert_resource(sim_v7::classic_sim_ops());
     world.insert_resource(SeatsHeld(snapshot.seats_held));
     world.insert_resource(super::Rules(snapshot.saber_rules, snapshot.targeted_blocks));
@@ -1502,6 +1759,86 @@ fn populate_resources(
     world.insert_resource(Leaving(snapshot.departing.clone()));
 }
 
+/// A new character for a seat, whose feet are at `soles` in metres.
+fn new_player(
+    (id, seat): (SimId, Seat),
+    soles: [f32; 3],
+    yaw: f32,
+    sheet: &Sheet,
+    rules: &rules::RuleBook,
+) -> EntityState {
+    let mut origin = scale(soles, 1.0 / UNIT);
+    // Standing where a landing leaves the box: an eighth of a unit
+    // above the floor (`CONTACT_GAP`), not touching it,
+    // which traces as inside it.
+    origin[2] += 0.125 - rules.movement.body.sole_z;
+    let mut player = MotionState::standing(origin, yaw);
+    player.maxs_z = rules.movement.body.stand_height;
+    player.eye_height = rules.movement.body.eye_height;
+    player.run_speed = rules.movement.ground.base_speed;
+    player.gravity = rules.movement.air.gravity;
+    EntityState {
+        id,
+        kind: Kind::Avatar(seat),
+        position: scale(player.origin, UNIT),
+        velocity: [0.0; 3],
+        player: Some(player),
+        retarget_ms: 0,
+        life_ms: None,
+        going: None,
+        object: None,
+        fighter: Some(Fighter::of(sheet)),
+        sheet: Some(*sheet),
+        missile: None,
+    }
+}
+
+/// Makes a new character for `seat`, as a new world does for its players. There is none when the
+/// cell has no numbers left.
+pub(crate) fn add_player(
+    world: &mut World,
+    seat: Seat,
+    soles: [f32; 3],
+    yaw: f32,
+    sheet: &Sheet,
+) -> Option<SimId> {
+    let id = world.resource_mut::<NextId>().take()?;
+    let rules = Arc::clone(&world.resource::<super::RuleBookRes>().0);
+    let entity = new_player((id, seat), soles, yaw, sheet, &rules);
+    let instances = world.resource::<Module>().instances.clone();
+    let level = world.resource::<Static>().0.clone();
+    let is_tsl = level.game() == crate::combat::passive::Game::Tsl;
+    let classes = level.scripts().map(|library| library.classes());
+    let mut spawned = world.spawn(Id(id));
+    let nobody = Default::default();
+    sync_entity(
+        &mut spawned,
+        &entity,
+        &instances,
+        &nobody,
+        classes,
+        (&[], &[]),
+        &[],
+        is_tsl,
+        false,
+        false,
+    );
+    Some(id)
+}
+
+impl SimWorld {
+    /// [`add_player`] between two steps.
+    pub(crate) fn add_player(
+        &mut self,
+        seat: Seat,
+        soles: [f32; 3],
+        yaw: f32,
+        sheet: &Sheet,
+    ) -> Option<SimId> {
+        add_player(&mut self.world, seat, soles, yaw, sheet)
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_entity(
     em: &mut bevy_ecs::world::EntityWorldMut<'_>,
@@ -1509,7 +1846,7 @@ fn sync_entity(
     instances: &Instances,
     careers: &std::collections::BTreeMap<u32, crate::levels::Career>,
     classes: Option<&crate::levels::Classes>,
-    driving: &[Seat],
+    (driving, absent): (&[Seat], &[Absent]),
     link_crossings: &[(SimId, crate::walk::LinkCrossing)],
     tsl: bool,
     away: bool,
@@ -1547,10 +1884,23 @@ fn sync_entity(
                 walker.link = link_crossing;
             }
             em.insert((Player(player), Fighting(fighter), PlayerSheet(sheet)));
-            if driving.contains(&seat) {
+            let absent = absent.iter().find(|absent| absent.seat == seat).copied();
+            let is_silent = absent.is_some_and(|absent| absent.is == Absence::Waits);
+            match absent.filter(|_| !is_silent) {
+                Some(absent) => em.insert(absent),
+                None => em.remove::<Absent>(),
+            };
+            match absent.filter(|_| is_silent) {
+                Some(absent) => em.insert(Silent(absent.since_ms)),
+                None => em.remove::<Silent>(),
+            };
+            let gone = absent
+                .filter(|_| !is_silent)
+                .map(|absent| absent.is == Absence::Gone);
+            if driving.contains(&seat) || gone.is_some() {
                 em.remove::<Avatar>();
                 em.insert(Benched(seat));
-                if away {
+                if gone.unwrap_or(away) {
                     em.insert(Away);
                 } else {
                     em.remove::<Away>();
@@ -1577,6 +1927,10 @@ fn sync_entity(
             } else {
                 em.remove::<Bolt>();
             }
+        }
+        // The rest of it comes after this (`crafts::put`).
+        Kind::Craft => {
+            em.insert(crafts::bare(entity.position, entity.velocity));
         }
         Kind::Object(kind, index) => {
             let facts = instances
@@ -1666,9 +2020,9 @@ fn tick_opening_doors(clock: Res<Clock>, mut objects: Query<&mut Object>) {
     }
 }
 
-/// Parent set for the 44 stages that run while the party is running
+/// Parent set for the 56 stages that run while the party is running
 /// (`party::running`). Putting the condition on one parent set keeps
-/// once-per-tick evaluation across all 44 stages.
+/// once-per-tick evaluation across all 56 stages.
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct RunningStages;
 
@@ -1678,7 +2032,33 @@ struct RunningStages;
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct ActionCombatStages;
 
-pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Schedule {
+/// Parent set for the stages of vehicles (`craft_stages::any_craft`). A cell
+/// without a craft asks once in a tick and leaves all of them out.
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct VehicleStages;
+
+/// The stages of vehicles, in tick order.
+const VEHICLE_STAGES: [Stage; 9] = [
+    Stage::InputVehicleSeats,
+    Stage::InputVehicleControls,
+    Stage::DecideVehiclePilots,
+    Stage::MoveVehicleSteer,
+    Stage::MoveVehicles,
+    Stage::CombatVehicleWeapons,
+    Stage::HitVehicles,
+    Stage::PostVehicleSystems,
+    Stage::PostAttach,
+];
+
+/// The stages of space, in tick order. They also run in a cell without a craft,
+/// because a traveller may be on foot.
+const SPACE_STAGES: [Stage; 3] = [
+    Stage::MoveSpaceFrames,
+    Stage::PostSpaceCrossings,
+    Stage::StorySpaceTravel,
+];
+
+pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::SimPlugin>]) -> Schedule {
     use sim_world::{StageCoreSet, StageFlushSet, StagePluginSet, StageSet};
 
     let mut schedule = Schedule::default();
@@ -1692,10 +2072,15 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         Stage::ModModeSwitch,
         Stage::ModPausedActions,
         Stage::ModCombat,
-    ] {
+    ]
+    .into_iter()
+    .chain(VEHICLE_STAGES)
+    .chain(SPACE_STAGES)
+    {
         schedule.configure_sets(StageCoreSet(stage).before(StagePluginSet(stage)));
     }
-    let needs_mod_combat_flush = plugins.iter().any(|plugin| plugin.needs_mod_combat_flush());
+    let needs_mod_combat_flush =
+        sim_world::combat_stages(plugins).any(|plugin| plugin.needs_mod_combat_flush());
     if needs_mod_combat_flush {
         schedule.configure_sets(
             StagePluginSet(Stage::ModCombat).before(StageFlushSet(Stage::ModCombat)),
@@ -1728,7 +2113,8 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         }
     }
 
-    let has_action_combat = plugins.iter().any(|plugin| plugin.provides_action_combat());
+    let has_action_combat =
+        sim_world::combat_stages(plugins).any(|plugin| plugin.provides_action_combat());
 
     schedule.configure_sets(StageSet(Stage::PreStances).run_if(modes::combat_action_live));
     schedule.configure_sets(StageSet(Stage::PreFeatStyles).run_if(modes::combat_action_live));
@@ -1739,6 +2125,10 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         Stage::CombatGrapples,
     ] {
         schedule.configure_sets(StageSet(stage).in_set(ActionCombatStages));
+    }
+    schedule.configure_sets(VehicleStages.run_if(craft_stages::any_craft));
+    for stage in VEHICLE_STAGES {
+        schedule.configure_sets(StageSet(stage).in_set(VehicleStages));
     }
 
     schedule.add_systems((
@@ -1795,8 +2185,36 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
         staged(locks::refused, Stage::StoryLocksRefused),
         staged(super::shut_in::free_shut_in, Stage::StoryFreeShutIn),
         staged(bars::settle, Stage::StoryBars),
-        staged(mod_events, Stage::ModEvents),
+        staged(super::mod_systems::mod_systems, Stage::ModSystems),
+        staged(mod_events, Stage::ModEvents).run_if(has_mod_work),
         staged(mod_mirror, Stage::ModMirror),
+    ));
+
+    fn core<M>(
+        system: impl IntoScheduleConfigs<ScheduleSystem, M>,
+        stage: Stage,
+    ) -> ScheduleConfigs<ScheduleSystem> {
+        staged(system, stage).in_set(StageCoreSet(stage))
+    }
+    schedule.add_systems((
+        core(super::craft_seats::vehicle_seats, Stage::InputVehicleSeats),
+        core(craft_stages::vehicle_controls, Stage::InputVehicleControls),
+        core(
+            super::craft_pilots::vehicle_pilots,
+            Stage::DecideVehiclePilots,
+        ),
+        core(craft_stages::space_frames, Stage::MoveSpaceFrames),
+        core(super::craft_pilots::vehicle_steer, Stage::MoveVehicleSteer),
+        core(craft_stages::vehicles, Stage::MoveVehicles),
+        core(
+            super::craft_guns::vehicle_weapons,
+            Stage::CombatVehicleWeapons,
+        ),
+        core(super::craft_guns::vehicle_hits, Stage::HitVehicles),
+        core(craft_stages::vehicle_systems, Stage::PostVehicleSystems),
+        core(craft_stages::attach, Stage::PostAttach),
+        core(craft_stages::space_crossings, Stage::PostSpaceCrossings),
+        core(craft_stages::space_travel, Stage::StorySpaceTravel),
     ));
 
     for plugin in plugins {
@@ -1813,45 +2231,198 @@ pub(super) fn build_schedule(plugins: &[Arc<dyn sim_world::StagePlugin>]) -> Sch
     schedule
 }
 
-/// Authority-only lossless `ModEventBus` dispatch stage (`Stage::ModEvents`, PR 4.5).
-fn mod_events(
-    hooks: Res<crate::hooks::Hooks>,
-    seats: Res<SeatsHeld>,
-    mut pending: ResMut<crate::kv::DeferredModEvents>,
-    mut kv: ResMut<crate::kv::ModKvStore>,
-    mut tables: ResMut<crate::components::ModComponentTables>,
-    mut notices: ResMut<crate::notice::Notices>,
-) {
-    if pending.0.is_empty() {
+/// The moment that the hooks of mods get in this tick.
+pub(super) fn moment(world: &World) -> sim_core::cold_cx::Moment {
+    let clock = world.resource::<Clock>();
+    let party_view = world.get_resource::<sim_world::UniversePartyView>();
+    let area = world.resource::<super::Module>();
+    let skipped_ms = world.resource::<scripts::Scripts>().state.mods.skipped_ms;
+    sim_core::cold_cx::Moment {
+        now_ms: clock.time_ms,
+        campaign_ms: clock.time_ms.saturating_add(skipped_ms),
+        tick: clock.tick,
+        cell: party_view
+            .filter(|view| !view.entities.is_empty())
+            .map(|view| view.local_cell)
+            .or_else(|| area.place.as_ref().map(|place| place.cell))
+            .unwrap_or(crate::CellId::ROOT),
+    }
+}
+
+/// Whether [`mod_events`] has something to do in this tick. In a game without mods there is
+/// nearly never anything, and then the stage reads only what is here. Each part of the stage has
+/// its reasons to run in this list, so a new part needs its own reasons in it too.
+#[allow(clippy::type_complexity)]
+fn has_mod_work(
+    (hooks, scripts, inputs, talking): (
+        Res<Hooks>,
+        Res<scripts::Scripts>,
+        Res<Inputs>,
+        Res<Talking>,
+    ),
+    (events, news, requests, attacks, sent): (
+        Res<crate::kv::DeferredModEvents>,
+        Res<super::craft_news::CraftNews>,
+        Res<super::mod_campaign::ModRequests>,
+        Res<super::mod_factions::CraftAttacks>,
+        Res<super::mod_screens::Sent>,
+    ),
+    people: Query<&Fighting>,
+) -> bool {
+    let has_events = !scripts.told.is_empty() || !events.0.is_empty() || news.is_heard();
+    let has_hooks = !hooks.craft_parts.is_empty()
+        || !hooks.craft_planners.is_empty()
+        || !hooks.actors.is_empty()
+        || !hooks.prices.is_empty();
+    has_events
+        || has_hooks
+        || !requests.0.is_empty()
+        || super::mod_screens::has_work(&scripts, &inputs, &sent)
+        || scripts.state.mods.waits_for_somebody()
+        || !attacks.0.is_empty()
+        || super::mod_factions::has_work_with(&scripts.state, &hooks, &talking)
+        || hooks.session.defeat != DefeatRule::LoadSave
+        || (people.iter()).any(|of| of.0.lock.is_some() || of.0.faint.is_some())
+}
+
+/// Authority-only lossless `ModEventBus` dispatch stage (`Stage::ModEvents`, PR 4.5). At its end
+/// the changes happen that the hooks of the tick asked for. It runs only when there is something
+/// to do ([`has_mod_work`]).
+fn mod_events(world: &mut World) {
+    super::mod_screens::obey(world);
+    super::craft_hooks::run(world);
+    super::mod_actors::run(world);
+    tell_mods(world);
+    super::mod_prices::quote_prices(world);
+    settle_mods(world);
+    super::mod_interact::keep_up(world);
+    super::falls::defeat::defeats(world);
+}
+
+/// While a break holds, a player can still use the screen of a mod. The mod hears of it in the
+/// same step and can answer. No time passes, and nothing else that mods do on their own runs.
+pub(super) fn paused_screens(world: &mut World) {
+    if !super::mod_screens::is_used(world) {
         return;
     }
+    super::mod_screens::obey(world);
+    tell_mods(world);
+    settle_mods(world);
+}
+
+/// The mods hear the events of the tick.
+fn tell_mods(world: &mut World) {
+    let mut told = std::mem::take(&mut world.resource_mut::<scripts::Scripts>().told);
+    if world.resource::<super::craft_news::CraftNews>().is_heard() {
+        told.extend(super::craft_news::events(world));
+    }
+    if !told.is_empty() {
+        super::craft_news::queue_scripts(world, &told);
+        let moment = moment(world);
+        let mut pending = world.resource_mut::<crate::kv::DeferredModEvents>();
+        let mut pending = std::mem::take(&mut pending.0);
+        let mut kept = std::mem::take(&mut *world.resource_mut::<crate::events::KeptEvents>());
+        let hooks = world.resource::<crate::hooks::Hooks>();
+        crate::events::announce(&mut pending, hooks, &mut kept, told, moment);
+        world.resource_mut::<crate::kv::DeferredModEvents>().0 = pending;
+        *world.resource_mut::<crate::events::KeptEvents>() = kept;
+    }
+    if !(world.resource::<crate::kv::DeferredModEvents>().0).is_empty() {
+        hear_events(world);
+    }
+}
+
+/// The changes happen that the mods asked for in this tick.
+fn settle_mods(world: &mut World) {
+    super::mod_campaign::hand_out(world);
+    let requests = &world.resource::<super::mod_campaign::ModRequests>().0;
+    if !requests.is_empty() || !super::mod_campaign::late(world).is_empty() {
+        super::mod_campaign::settle(world);
+    }
+    super::mod_factions::finish(world);
+}
+
+/// Gives the events that wait to the mods.
+fn hear_events(world: &mut World) {
+    let moment = moment(world);
+    let seat_count = world.resource::<SeatsHeld>().0;
+    let players = match world
+        .resource::<crate::hooks::Hooks>()
+        .event_hooks
+        .is_empty()
+    {
+        true => std::collections::BTreeSet::new(),
+        false => players_and_vehicles(world),
+    };
+    let mut stores = super::mod_campaign::Stores::taken_from(world);
+    let mut tallies = std::mem::take(&mut *world.resource_mut::<crate::events::EventTallies>());
+    let mut kept = std::mem::take(&mut *world.resource_mut::<crate::events::KeptEvents>());
     let mut sink = crate::hooks::ModNoticeSink::new();
-    let _ = crate::events::drain_tick_events(
-        &mut pending.0,
-        &hooks,
-        &mut kv,
-        &mut tables,
-        &mut sink,
-        seats.0,
-    );
+    {
+        let world = &*world;
+        let reader = super::mod_campaign::Reader::new(vec![world]);
+        let _ = crate::events::drain_tick_events(
+            &mut stores.events,
+            world.resource::<crate::hooks::Hooks>(),
+            crate::events::Drain {
+                kv: &mut stores.kv,
+                components: &mut stores.components,
+                notices: &mut sink,
+                tallies: &mut tallies,
+                kept: &mut kept,
+                players: &players,
+                moment,
+                seat_count,
+                campaign: Some(&reader),
+                requests: &mut stores.requests,
+            },
+        );
+    }
+    stores.put_back(world);
+    *world.resource_mut::<crate::events::EventTallies>() = tallies;
+    *world.resource_mut::<crate::events::KeptEvents>() = kept;
+    let mut notices = world.resource_mut::<crate::notice::Notices>();
     for (seat, notice) in sink.drain() {
         notices.0.push((seat, crate::notice::Notice::Mod(notice)));
     }
+}
+
+/// The characters that players play, and the vehicles that they steer. A lent companion is played
+/// as well, and the character that lent it still belongs to a player.
+fn players_and_vehicles(world: &World) -> std::collections::BTreeSet<SimId> {
+    let mut players = std::collections::BTreeSet::new();
+    // The components are known as soon as the world has done a tick.
+    if let Some(mut bodies) = world.try_query_filtered::<&Id, With<Avatar>>() {
+        players.extend(bodies.iter(world).map(|id| id.0));
+    }
+    players.extend(super::lent(
+        &world.resource::<scripts::Scripts>().state.party,
+    ));
+    if let Some(mut crafts) = world.try_query::<(&Id, &sim_world::craft::Seats)>() {
+        let steered: Vec<SimId> = (crafts.iter(world))
+            .filter(|(_, seats)| {
+                let sits = |seat: &sim_world::craft::SeatState| seat.occupant;
+                (seats.0.iter().filter_map(sits)).any(|who| players.contains(&who))
+            })
+            .map(|(id, _)| id.0)
+            .collect();
+        players.extend(steered);
+    }
+    players
 }
 
 /// Authority-only deterministic mirror stage (`Stage::ModMirror`, PR 4.2):
 /// copies `AuthorityOnly` component tables into their paired `AllPeers` mirror
 /// tables on a hash-staggered `(tick + phase) % k == 0` cadence so high-churn
 /// mod state stays inside single-MTU deltas while keeping `Parts::hash() == Snapshot::hash()`.
+/// After that it counts what the mods changed in this tick ([`super::mod_sync`]).
 fn mod_mirror(
     clock: Res<Clock>,
     party: Res<party::PartyState>,
     hooks: Res<crate::hooks::Hooks>,
     mut tables: ResMut<crate::components::ModComponentTables>,
+    mut tallies: ResMut<super::mod_sync::SyncTallies>,
 ) {
-    if hooks.mirrors.is_empty() {
-        return;
-    }
     let dt_ms = u64::from(clock.msec.max(1));
     // A zero-time step copies every mirror at once, so a pause-safe action's
     // change reaches the other players before the game resumes.
@@ -1878,6 +2449,7 @@ fn mod_mirror(
             period_ticks,
         );
     }
+    super::mod_sync::count(&clock, &mut tables, &mut tallies);
 }
 
 /// Builds the immutable `Arc`-backed [`sim_world::CombatLevel`] resource from a
@@ -1890,10 +2462,9 @@ pub fn combat_level(level: &Level) -> sim_world::CombatLevel {
         placed: Arc::clone(&level.placed),
         friendly_fire: level.friendly_fire,
         game: level.game(),
-        repute: level.module.as_ref().map(|module| module.repute.clone()),
+        repute: level.repute().cloned(),
         traps: level
-            .module
-            .as_ref()
+            .script_module()
             .map_or_else(|| Arc::from([]), |module| Arc::from(&module.traps[..])),
         styles: Arc::clone(&level.styles),
         style_unlocks: Arc::clone(&level.style_unlocks),
@@ -1903,11 +2474,11 @@ pub fn combat_level(level: &Level) -> sim_world::CombatLevel {
                 .as_ref()
                 .map_or_else(Default::default, |library| library.impact_rows()),
         ),
-        force_items: level.module.as_ref().map_or_else(
+        force_items: level.script_module().map_or_else(
             || Arc::from([]),
             |module| Arc::from(&module.force_items[..]),
         ),
-        force_costs: level.module.as_ref().map_or_else(
+        force_costs: level.script_module().map_or_else(
             || Arc::from([]),
             |module| Arc::from(&module.force_costs[..]),
         ),

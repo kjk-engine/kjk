@@ -59,8 +59,10 @@ use crate::vm::{
 const COMPANIONS: usize = 12;
 /// The row's places: the main character and the companions.
 const ROW: usize = COMPANIONS + 1;
-/// The player slots.
+/// The rows of the Players panel when three players can play.
 const SLOTS: usize = 3;
+/// The rows when more players can play. Each of them is one line high.
+const MANY_SLOTS: usize = 8;
 /// KOTOR 2's small dialogue font, for the rows under the portraits and the
 /// panels' text.
 const SMALL: &str = "dialogfont10x10";
@@ -91,6 +93,7 @@ const HEADS: [(&str, &str, [i32; 4]); 3] = [
 const SLOT_TOP: i32 = 160;
 const SLOT_PITCH: i32 = 64;
 const SLOT_PORTRAIT: i32 = 56;
+const MANY_PITCH: i32 = 24;
 /// The companions' row: its left, the pitch between portraits, the top of
 /// the portraits, and their side.
 const ROW_LEFT: i32 = 78;
@@ -155,18 +158,22 @@ pub struct Lobby {
     /// The places the row needs, as the lobby told them last frame, and as
     /// the layout was shaped for.
     places: usize,
-    shaped: usize,
+    /// The rows of the Players panel (`rows`), in the same way.
+    rows: usize,
+    shaped: (usize, usize),
 }
 
 impl Lobby {
     /// The lobby, its row laid out for the places `vm`'s lobby needs, so the
     /// layout is not shaped a second time on the first frame.
     pub fn new(vm: &ViewModel) -> Lobby {
-        let places = places(Lobby::lobby(vm));
+        let lobby = Lobby::lobby(vm);
+        let (places, rows) = (places(lobby), rows(lobby));
         Lobby {
             focus: None,
             places,
-            shaped: places,
+            rows,
+            shaped: (places, rows),
         }
     }
 }
@@ -176,7 +183,8 @@ impl Default for Lobby {
         Lobby {
             focus: None,
             places: ROW_FULL,
-            shaped: ROW_FULL,
+            rows: SLOTS,
+            shaped: (ROW_FULL, SLOTS),
         }
     }
 }
@@ -190,6 +198,31 @@ fn places(lobby: Option<&LobbyView>) -> usize {
         usize::from(lobby.hero.is_some()) + lobby.companions.len()
     });
     needed.clamp(ROW_FULL, ROW)
+}
+
+/// How many rows the Players panel of `lobby` has.
+fn rows(lobby: Option<&LobbyView>) -> usize {
+    let seats = lobby.map_or(0, |lobby| lobby.slots.len());
+    if seats > SLOTS { MANY_SLOTS } else { SLOTS }
+}
+
+/// The slot that row `row` shows. In a lobby with more than three slots, the host and the player
+/// who looks at the screen come first, then the other players, and then the free slots.
+fn slot_in(lobby: &LobbyView, row: usize) -> Option<usize> {
+    if lobby.slots.len() <= SLOTS {
+        return Some(row);
+    }
+    let first = |slot: &usize| *slot == 0 || *slot == lobby.own_slot;
+    let all = 0..lobby.slots.len();
+    let is_here = |slot: &usize| lobby.slots[*slot].is_some();
+    let others = |is_wanted: bool| {
+        all.clone()
+            .filter(move |slot| !first(slot) && is_here(slot) == is_wanted)
+    };
+    (all.clone().filter(first))
+        .chain(others(true))
+        .chain(others(false))
+        .nth(row)
 }
 
 fn rect([left, top, width, height]: [i32; 4]) -> Rect {
@@ -314,8 +347,12 @@ impl Lobby {
 
     /// What choosing the row's `entry` does for the viewing player: the
     /// main character or a companion another player has is a swap; for the
-    /// host, a free companion is put in the party.
+    /// host, a free companion is put in the party. A guest who plays a
+    /// character of their own chooses nobody here.
     fn choose(lobby: &LobbyView, entry: Entry) -> Option<LobbyIntent> {
+        if lobby.own_characters && !lobby.host {
+            return None;
+        }
         let companion = match entry {
             Entry::Hero(hero) if hero.slot == lobby.own_slot => return None,
             Entry::Hero(_) => return Some(LobbyIntent::Choose(LobbyPick::Hero)),
@@ -350,6 +387,9 @@ impl Lobby {
 
     /// What the description strip says about the row's `entry`.
     fn told_of(lobby: &LobbyView, entry: Entry) -> String {
+        if lobby.own_characters && !lobby.host {
+            return strings::LOBBY_OWN_CHARACTERS.to_string();
+        }
         let companion = match entry {
             Entry::Hero(hero) => {
                 let name = fmt_odyssey::code_page(&hero.name);
@@ -399,10 +439,18 @@ impl Lobby {
         text(words)
     }
 
+    /// The player in row `row` of the Players panel.
+    fn shown(lobby: &LobbyView, row: usize) -> Option<&LobbySlotView> {
+        lobby.slots.get(slot_in(lobby, row)?)?.as_ref()
+    }
+
     /// A player slot's lines: the player, the character, its class and
     /// level, and the player's state and delay.
-    fn slot_lines(slot: Option<&LobbySlotView>) -> Vec<u8> {
+    fn slot_lines(slot: Option<&LobbySlotView>, is_one_line: bool) -> Vec<u8> {
         let Some(slot) = slot else {
+            if is_one_line {
+                return strings::bytes(strings::LOBBY_OPEN);
+            }
             return lines(&[
                 strings::bytes(strings::LOBBY_OPEN),
                 strings::bytes(strings::LOBBY_WAITING),
@@ -423,6 +471,9 @@ impl Lobby {
             parts.push(slot.class_level.clone());
         }
         parts.push(strings::bytes(&state));
+        if is_one_line {
+            return parts.join(&b", "[..]);
+        }
         lines(&parts)
     }
 
@@ -533,7 +584,28 @@ impl Screen for Lobby {
         let mut made: Vec<Copied> = (HEADS.iter())
             .map(|(tag, _, at)| ("LBL_NPC_NAME", tag.to_string(), *at, small))
             .collect();
-        for slot in 0..SLOTS as i32 {
+        for slot in 0..self.rows as i32 {
+            if self.rows > SLOTS {
+                let top = SLOT_TOP + slot * MANY_PITCH;
+                let side = MANY_PITCH - 4;
+                let words = [112, top + 3, 280, side - 2];
+                made.extend([
+                    (
+                        "LBL_NAMEBACK",
+                        format!("BTN_SLOT{slot}"),
+                        [82, top - 1, 314, MANY_PITCH - 1],
+                        None,
+                    ),
+                    (
+                        "LBL_CHAR0",
+                        format!("LBL_SLOTP{slot}"),
+                        [86, top + 1, side, side],
+                        None,
+                    ),
+                    ("LBL_NPC_NAME", format!("LBL_SLOT{slot}"), words, small),
+                ]);
+                continue;
+            }
             let top = SLOT_TOP + slot * SLOT_PITCH;
             made.extend([
                 (
@@ -620,6 +692,10 @@ impl Screen for Lobby {
         let Some(lobby) = Lobby::lobby(vm) else {
             return hidden();
         };
+        if tag == HEADS[0].0 && lobby.slots.len() > SLOTS {
+            let here = lobby.slots.iter().flatten().count();
+            return text(strings::lobby_players(here, lobby.slots.len()));
+        }
         if let Some((_, words, _)) = HEADS.iter().find(|(head, ..)| *head == tag) {
             return text(*words);
         }
@@ -627,13 +703,15 @@ impl Screen for Lobby {
             return hidden();
         }
         if let Some(slot) = index(tag, "LBL_SLOTP") {
-            let shown = lobby.slots.get(slot).and_then(Option::as_ref);
+            let shown = Lobby::shown(lobby, slot);
             return image(shown.and_then(|slot| slot.portrait.clone()));
         }
-        if let Some(slot) = index(tag, "LBL_SLOT") {
-            return text_bytes(Lobby::slot_lines(
-                lobby.slots.get(slot).and_then(Option::as_ref),
-            ));
+        if let Some(row) = index(tag, "LBL_SLOT") {
+            let (shown, is_one_line) = (Lobby::shown(lobby, row), lobby.slots.len() > SLOTS);
+            return match slot_in(lobby, row).is_some_and(|slot| slot < lobby.slots.len()) {
+                true => text_bytes(Lobby::slot_lines(shown, is_one_line)),
+                false => hidden(),
+            };
         }
         if let Some(state) = Lobby::companion_state(tag, lobby) {
             return state;
@@ -750,15 +828,15 @@ impl Screen for Lobby {
     /// The layout is shaped again when the row needs another number of
     /// places.
     fn reshapes(&mut self) -> bool {
-        let changed = self.shaped != self.places;
-        self.shaped = self.places;
-        changed
+        let needed = (self.places, self.rows);
+        std::mem::replace(&mut self.shaped, needed) != needed
     }
 
     /// The stack asks this each frame. The screen uses it to count the
     /// places its row needs.
     fn cursor_to(&mut self, vm: &ViewModel) -> Option<(&'static str, usize)> {
-        self.places = places(Lobby::lobby(vm));
+        let lobby = Lobby::lobby(vm);
+        (self.places, self.rows) = (places(lobby), rows(lobby));
         None
     }
 
@@ -776,7 +854,8 @@ impl Screen for Lobby {
         let Some(lobby) = Lobby::lobby(vm) else {
             return out.quads;
         };
-        let tag = format!("BTN_SLOT{}", lobby.own_slot);
+        let own = (0..self.rows).find(|&row| slot_in(lobby, row) == Some(lobby.own_slot));
+        let tag = format!("BTN_SLOT{}", own.unwrap_or(lobby.own_slot));
         if let Some((frame, border)) = gui
             .find(&tag)
             .and_then(|frame| Some((frame, frame.border.as_ref()?)))

@@ -10,11 +10,21 @@ description = "The checks on kjk's simulation (`kjk sim probes`), which the appr
 [dependencies]
 sim = { workspace = true, features = ["probes"] }
 bevy_ecs.workspace = true
+blake3.workspace = true
 collision.workspace = true
+faction_api.workspace = true
 fmt_odyssey.workspace = true
 rules.workspace = true
 script_ncs.workspace = true
+serde_json.workspace = true
+sim_core.workspace = true
 sim_world.workspace = true
+vehicle_api.workspace = true
+
+# The example `airlock` chooses the real-time combat stages, as the launcher
+# does.
+[dev-dependencies]
+combat_action.workspace = true
 
 [lints]
 workspace = true

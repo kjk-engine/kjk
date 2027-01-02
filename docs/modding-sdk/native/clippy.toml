@@ -1,0 +1,76 @@
+# Lints for a crate in native code that takes part in the simulation, such as a handling model or a
+# system of a project. The simulation has to give the same result on every computer. Otherwise the
+# players of a game see different worlds, and a recording does not play back.
+#
+# Copy this file into the folder of your crate, beside its Cargo.toml, and run
+#
+#     cargo clippy -- -D clippy::disallowed_methods -D clippy::disallowed_types
+#
+# Clippy then names every line that uses one of these functions and types. The functions `sqrt`,
+# `floor`, `round`, `abs`, `min` and `max` give the same result everywhere, so they are allowed.
+
+disallowed-methods = [
+  { path = "f32::sin", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::cos", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::tan", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::sin_cos", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::asin", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::acos", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::atan", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::atan2", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::sinh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::cosh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::tanh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::asinh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::acosh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::atanh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::exp", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::exp2", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::exp_m1", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::ln", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::ln_1p", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::log", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::log2", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::log10", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::powf", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::powi", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::cbrt", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::hypot", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f32::mul_add", reason = "it rounds once instead of twice, so write the multiplication and the addition" },
+  { path = "f64::sin", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::cos", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::tan", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::sin_cos", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::asin", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::acos", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::atan", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::atan2", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::sinh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::cosh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::tanh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::asinh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::acosh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::atanh", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::exp", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::exp2", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::exp_m1", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::ln", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::ln_1p", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::log", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::log2", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::log10", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::powf", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::powi", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::cbrt", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::hypot", reason = "it differs between computers, so use collision::trig or collision::libm" },
+  { path = "f64::mul_add", reason = "it rounds once instead of twice, so write the multiplication and the addition" },
+  { path = "std::time::Instant::now", reason = "the simulation counts ticks and has no clock" },
+  { path = "std::time::SystemTime::now", reason = "the simulation counts ticks and has no clock" },
+  { path = "std::thread::spawn", reason = "the order of threads differs from run to run" },
+  { path = "std::env::var", reason = "the computers of the players have other variables" },
+]
+
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "its order differs from run to run, so use BTreeMap" },
+  { path = "std::collections::HashSet", reason = "its order differs from run to run, so use BTreeSet" },
+]

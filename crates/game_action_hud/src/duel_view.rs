@@ -209,7 +209,8 @@ fn facts(presented: Res<PresentedSnapshot>, mut facts: ResMut<console::DumpFacts
         .entities
         .iter()
         .filter_map(|entity| {
-            let fighter = entity.fighter.as_ref().filter(|fighter| fighter.hp > 0)?;
+            let fighter = entity.fighter.as_ref();
+            let fighter = fighter.filter(|fighter| fighter.hp > 0 && fighter.alive())?;
             Some(fact(entity.id.0, fighter))
         })
         .collect();
@@ -341,6 +342,7 @@ impl Fight {
         let unseen =
             fighter.hidden || (fighter.effects.invisible(self.now_ms).0 && !self.sees_invisible);
         fighter.hp > 0
+            && fighter.alive()
             && !unseen
             && foe.id != player.id
             && !foe.party
@@ -448,7 +450,7 @@ fn overhead(
     };
     let me = own_me(snapshot, seat.map_or(sim::Seat(0), |seat| seat.0));
     let objects = Instances::in_snapshot(&swap.level, snapshot);
-    let standing = swap.level.module().map(|module| snapshot.standings(module));
+    let standing = snapshot.standings_in(&swap.level);
     let hostile = hostility(standing);
     let fight = Fight::of(
         snapshot,
@@ -624,7 +626,7 @@ fn warning(
         Vec::new()
     } else if let Some(swap) = swap.as_deref() {
         let objects = Instances::in_snapshot(&swap.level, snapshot);
-        let standing = swap.level.module().map(|module| snapshot.standings(module));
+        let standing = snapshot.standings_in(&swap.level);
         let hostile = hostility(standing);
         let (bodies_vec, _) = bodies_and_blows(snapshot, &objects);
         let bodies: BTreeMap<u32, Body> = bodies_vec.into_iter().map(|b| (b.id, b)).collect();

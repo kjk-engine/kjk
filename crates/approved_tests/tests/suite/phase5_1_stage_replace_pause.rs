@@ -659,6 +659,8 @@ fn pre_resolved_blows_reach_the_damage_pipeline() {
                 shield_drain: 0,
                 first_attack: false,
                 off_hand: false,
+                silent: false,
+                aimed: false,
             },
         );
         *calls.lock().expect("lock") = 0;

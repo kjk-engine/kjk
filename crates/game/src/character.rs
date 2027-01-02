@@ -814,7 +814,7 @@ fn carried(
     let worn = catalog.map_or(Vec::new(), |catalog| worn_facts(goods, catalog, me));
     let worn: Vec<(u8, &ItemFacts)> = worn.iter().map(|(slot, facts)| (*slot, facts)).collect();
     goods
-        .carried(PARTY)
+        .carried(goods.pack_of(me))
         .map(|(id, item)| {
             let off = weapon_of(assets, item);
             let facts = catalog.and_then(|catalog| fitted_facts(goods, catalog, item));
@@ -1269,7 +1269,7 @@ fn members(
                 .is_some_and(|library| {
                     library
                         .classes()
-                        .may_level(sheet.level, snapshot.progress.xp)
+                        .may_level(sheet.level, snapshot.progress.xp_of(entity.id))
                 });
         // The seat playing it, for its portrait's icon (R10).
         let seat = (0..snapshot.seats()).map(sim::Seat).find(|seat| {
@@ -1408,12 +1408,15 @@ fn upgrades(
     let Some(catalog) = catalog else {
         return Vec::new();
     };
-    let holders: Vec<u32> = [PARTY]
-        .into_iter()
-        .chain(party.iter().map(|member| member.id))
+    // Another player's character is no member whose items this player's bench
+    // changes, when each player has their own.
+    let pack = goods.pack_of(party.first().map_or(PARTY, |me| me.id));
+    let members = party.iter().map(|member| member.id);
+    let holders: Vec<u32> = std::iter::once(pack)
+        .chain(members.filter(|member| goods.pack_of(*member) == pack))
         .collect();
     let headings = assets.requirement_headings();
-    let mut fittings = Fittings::of(goods, catalog);
+    let mut fittings = Fittings::of(goods, pack, catalog);
     goods
         .items
         .iter()
@@ -1498,10 +1501,10 @@ struct Fittings<'a> {
 }
 
 impl<'a> Fittings<'a> {
-    fn of(goods: &'a Goods, catalog: &'a Catalog) -> Fittings<'a> {
+    fn of(goods: &'a Goods, pack: u32, catalog: &'a Catalog) -> Fittings<'a> {
         let carried = |wanted: fn(&ItemFacts) -> bool| {
             goods
-                .carried(PARTY)
+                .carried(pack)
                 .filter_map(|(id, held)| Some((id, goods.facts(catalog, &held.template)?)))
                 .filter(|(_, facts)| wanted(facts))
                 .collect()
@@ -1853,11 +1856,18 @@ fn show(
             (member.id, bao_dur_met, library_now, Some(&member.wearer)),
         )
     });
+    // A player can have credits of their own, whoever is on the page.
+    if let Some(character) = &mut ui.vm.character {
+        character.credits = snapshot.goods.credits(own.0);
+    }
     let library = swap.as_ref().and_then(|swap| swap.level.scripts().cloned());
     let progress = &snapshot.progress;
     if let (Some(me), Some(library)) = (ui.vm.character.as_mut(), &library) {
         let classes = library.classes();
-        me.xp = progress.xp;
+        me.xp = match party.get(viewed) {
+            Some(member) => progress.xp_of(sim::SimId(member.id)),
+            None => progress.xp,
+        };
         me.next_xp = classes.next(me.level);
         me.may_level = party
             .get(viewed)

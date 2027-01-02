@@ -25,6 +25,7 @@ use mod_abi::view::{
     ViewFrameInfo, ViewInputState, frame_flags, is_safe_mod_rel_path,
 };
 use mod_abi::view::{ViewEntity, entity_flags};
+use sim::combat::sheet::flags;
 
 pub use session::mod_hooks::{ModCameraPose, apply_mod_camera, mod_audio_clip_key};
 
@@ -613,8 +614,8 @@ fn mount_one_view_mod(
     section: &record::ViewWasmSection,
 ) -> Result<MountedViewMod, String> {
     let bytes = record::read_view_wasm_module(&solved.manifest.id, &solved.root, section)?;
-    let validated =
-        wasm_host::validate_view(&solved.manifest.id, &bytes).map_err(|f| f.to_string())?;
+    let requires = &solved.manifest.requires_interfaces;
+    let validated = session::mod_hooks::validated_view(&solved.manifest.id, &bytes, requires)?;
     let compiled = wasm_host::CompiledView::compile(host, &validated).map_err(|f| f.to_string())?;
     let config = wasm_host::ViewGuestConfig {
         mod_id: solved.manifest.id.clone(),
@@ -1629,11 +1630,11 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
     let target_entity = targeted_object
         .and_then(|num| sim::target::entity(current, num))
         .map_or(mod_abi::NO_ID, |e| e.id.0);
-    let tsl = level.is_some_and(|lvl| lvl.module().is_some_and(|m| m.game == "tsl"));
+    let tsl = level.is_some_and(|lvl| lvl.script_module().is_some_and(|m| m.game == "tsl"));
     let full_ff = level.is_some_and(|lvl| lvl.friendly_fire() == sim::combat::FriendlyFire::Full);
 
     let instances = level.map(|lvl| sim::Instances::in_snapshot(lvl, current));
-    let standing = level.and_then(|lvl| lvl.module().map(|m| current.standings(m)));
+    let standing = level.and_then(|lvl| current.standings_in(lvl));
     let own_side = sim::module::Side {
         id: own_entity,
         faction: sim::combat::sheet::factions::PLAYER,
@@ -1714,7 +1715,10 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
                     standing,
                 )
         });
+        // Somebody of another cell can only be looked at.
+        let is_guest = drawn.is_some_and(|drawn| drawn.guests.contains(&e.id.0));
         let pick = if e.id.0 == own_entity
+            || is_guest
             || door_open_or_opening
             || dead_non_revivable
             || non_usable_prop
@@ -1847,18 +1851,28 @@ pub fn build_frame_world(args: FrameWorldArgs<'_>) -> FrameWorld {
         }
         if let Some(f) = e.fighter.as_ref() {
             eflags |= entity_flags::FIGHTER;
-            if f.hp > 0 {
+            // An unconscious character lies on the ground and is no target.
+            if f.hp > 0 && f.alive() {
                 eflags |= entity_flags::ALIVE;
             }
-            if f.covert.stealth {
-                eflags |= entity_flags::STEALTH;
-            }
+            let of_sheet = sheet.map_or(0, |sheet| sheet.flags);
+            let is_beast = facts.is_some_and(|facts| facts.has_creature_model());
+            let more = [
+                (f.covert.stealth, entity_flags::STEALTH),
+                (f.unconscious(), entity_flags::UNCONSCIOUS),
+                (f.lock.is_some(), entity_flags::HELD),
+                (of_sheet & flags::KEPT != 0, entity_flags::PROTECTED),
+                (of_sheet & flags::DROID != 0, entity_flags::DROID),
+                (is_beast, entity_flags::BEAST),
+            ];
+            let more = more.iter().filter(|(is_so, _)| *is_so);
+            eflags |= more.fold(0, |all, (_, bit)| all | bit);
             let targetable = if !targetable_ids.is_empty() {
                 targetable_ids.contains(&e.id.0)
             } else {
-                f.hp > 0 && hostile
+                f.hp > 0 && f.alive() && hostile
             };
-            if targetable {
+            if targetable && !is_guest {
                 eflags |= entity_flags::TARGETABLE;
             }
         } else if targetable_ids.contains(&e.id.0) {
@@ -2043,7 +2057,7 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         held_hover,
         build_ext: true,
     });
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let mut flags = 0u32;
     if current.paused_by.is_some() {
         flags |= frame_flags::PAUSED;
@@ -2157,6 +2171,8 @@ pub fn build_frame_input(args: FrameInputArgs<'_>) -> Arc<wasm_host::ViewFrameIn
         projector,
         mode_active_mods,
         reticle_points: world.reticle_points,
+        vehicles: None,
+        screens: None,
     })
 }
 
@@ -2329,11 +2345,15 @@ pub fn sample_held_view_inputs(
     if allow_gamepad {
         if let Some(pad_map) = mod_pads {
             for (entry, chord) in &pad_map.entries {
-                if !crate::combat_modes::mod_input_active(
-                    &entry.mod_id,
-                    mode_ids,
-                    Some(active_modes),
-                ) {
+                // `pad::sample` knows in which seat the player sits, so an input of a seat is
+                // among the held ones already.
+                if entry.channel.is_some()
+                    || !crate::combat_modes::mod_input_active(
+                        &entry.mod_id,
+                        mode_ids,
+                        Some(active_modes),
+                    )
+                {
                     continue;
                 }
                 if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
@@ -2348,11 +2368,13 @@ pub fn sample_held_view_inputs(
             }
         } else {
             for (entry, _) in &map.entries {
-                if !crate::combat_modes::mod_input_active(
-                    &entry.mod_id,
-                    mode_ids,
-                    Some(active_modes),
-                ) {
+                if entry.channel.is_some()
+                    || !crate::combat_modes::mod_input_active(
+                        &entry.mod_id,
+                        mode_ids,
+                        Some(active_modes),
+                    )
+                {
                     continue;
                 }
                 if let session::mod_hooks::ResolvedModInputKind::View { tag } = entry.kind
@@ -2383,6 +2405,12 @@ pub(crate) fn step_view_mods(
         ResMut<ModWorldMarkers>,
         ResMut<ViewInputTracker>,
         Res<LastSceneCamera>,
+    ),
+    (used, crafts, joined, rules): (
+        Option<ResMut<crate::vehicle_use::VehicleUse>>,
+        Option<Res<crate::vehicle_use::DrawnCrafts>>,
+        Option<Res<crate::sim_host::OwnView>>,
+        Option<Res<crate::profile::ActiveRules>>,
     ),
     (presented, own_seat, swap, camera_taken, targeted, drawn): (
         Option<Res<crate::sim_host::PresentedSnapshot>>,
@@ -2434,6 +2462,7 @@ pub(crate) fn step_view_mods(
         mode_gen,
         active_caps,
         native_hud,
+        mut mod_screens,
     ): (
         ResMut<HudEvents>,
         ResMut<ModCursor>,
@@ -2444,8 +2473,13 @@ pub(crate) fn step_view_mods(
         Option<Res<crate::combat_modes::ModeGeneration>>,
         Option<Res<crate::combat_modes::ActiveModeCapabilities>>,
         Option<Res<crate::hud_api::NativeKotorHudRegistered>>,
+        Option<ResMut<crate::mod_screens::ModScreens>>,
     ),
 ) {
+    let mut used = used;
+    if let Some(used) = used.as_deref_mut() {
+        used.mod_camera = None;
+    }
     mod_camera.0 = None;
     mod_look_steer.0 = None;
     mod_world_markers.0.clear();
@@ -2533,7 +2567,7 @@ pub(crate) fn step_view_mods(
         viewport_w: last_cam.viewport_w,
         viewport_h: last_cam.viewport_h,
     };
-    let talking = !current.talk.conversations.is_empty();
+    let talking = current.talk.here().next().is_some();
     let held_by_mod = sample_held_view_inputs(
         mod_keys.as_deref(),
         mod_actions.as_deref(),
@@ -2665,6 +2699,29 @@ pub(crate) fn step_view_mods(
     {
         Arc::make_mut(&mut input_val).info.target_entity = id;
     }
+    let reads_screens = |mounted: &MountedViewMod| mounted.guest.reads_screens();
+    if runtime.guests.iter().any(reads_screens)
+        && let (Some(screens), Some(ui)) = (mod_screens.as_deref(), ui.as_deref())
+    {
+        let seen = crate::mod_screens::seen(screens, ui);
+        Arc::make_mut(&mut input_val).screens = Some(Arc::new(seen));
+    }
+    let reads_vehicles = |mounted: &MountedViewMod| mounted.guest.reads_vehicles();
+    if runtime.guests.iter().any(reads_vehicles)
+        && let (Some(swap), Some(seat), Some(crafts)) =
+            (swap.as_deref(), own_seat.as_deref(), crafts.as_deref())
+    {
+        let rules = rules.as_deref().map(|rules| sim::part_rules(&rules.0));
+        let seen = (
+            crafts,
+            joined.as_deref(),
+            &rules.unwrap_or_else(Default::default),
+        );
+        let shown = crate::vehicle_use::shown(current, swap, seat.0, seen);
+        let input = Arc::make_mut(&mut input_val);
+        shown.add_rows(&mut input.components, current);
+        input.vehicles = Some(Arc::new(shown));
+    }
     let input = input_val;
     let now_ms = input.info.view_ms as f64;
     let paused = (input.info.flags & frame_flags::PAUSED) != 0;
@@ -2715,6 +2772,12 @@ pub(crate) fn step_view_mods(
                 output.bus_writes,
                 &mut mounted.reported_bus_rejects,
             );
+            if let Some(screens) = mod_screens
+                .as_deref_mut()
+                .filter(|_| !output.screens.is_empty())
+            {
+                crate::mod_screens::carry_out(output.screens, &mounted.mod_id, screens, ui);
+            }
         }
 
         // 2. VFX outputs (point lights strictly capped at MAX_LIGHT_PULSES_PER_FRAME).
@@ -2955,6 +3018,10 @@ pub(crate) fn step_view_mods(
                     });
                 }
             }
+        }
+
+        if let (Some(camera), Some(used)) = (output.craft_camera, used.as_deref_mut()) {
+            used.mod_camera = Some(camera);
         }
 
         // The cursor (View ABI v3; the last mod in order wins). The host

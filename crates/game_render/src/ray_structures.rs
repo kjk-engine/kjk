@@ -97,7 +97,7 @@ use bevy::render::storage::GpuShaderBuffer;
 use bevy::render::{Extract, ExtractSchedule, MainWorld, RenderApp};
 
 use crate::material::OdysseyMaterial;
-use crate::shadow_tiles::{ModelMeshes, RayPlaced, Ready};
+use crate::shadow_tiles::{ModelMeshes, RayPlaced, Ready, is_behind};
 use crate::skin_once::{self, SkinOnce};
 use kjk_game::render_options::{RayQueries, asked};
 use kjk_game::vram_pool::StreamSlot;
@@ -1314,9 +1314,11 @@ fn gather_props(
             &GlobalTransform,
             &InheritedVisibility,
             &MeshMaterial3d<OdysseyMaterial>,
+            Option<&kjk_game::scene::CellMember>,
         ),
         Without<SkinnedMesh>,
     >,
+    scenes: Option<Res<kjk_game::scene::ActiveScenes>>,
     materials: Res<Assets<OdysseyMaterial>>,
     mut props: ResMut<RayProps>,
 ) {
@@ -1348,10 +1350,10 @@ fn gather_props(
             .to_cell_local_bevy_mat();
         let number = (model.index as u32 & 0x3ff) | PROP | if door { DOOR } else { 0 };
         for &entity in models.of(model.index) {
-            let Ok((mesh, placed, shown, material)) = meshes.get(entity) else {
+            let Ok((mesh, placed, shown, material, member)) = meshes.get(entity) else {
                 continue;
             };
-            if !shown.get() {
+            if !shown.get() || is_behind(scenes.as_deref(), member) {
                 continue;
             }
             // A mesh casts as it does into a kept tile.

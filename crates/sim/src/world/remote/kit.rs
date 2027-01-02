@@ -6,13 +6,14 @@
 //! dice. Its numbers are fixed (`rules::remote`), so a droid never shifts
 //! what the story rolls next.
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use bevy_ecs::prelude::*;
 use collision::UNIT;
 
 use super::super::{
-    Avatar, Clock, Fighting, Heals, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet, Static,
-    falls, in_party, sheet_of,
+    Avatar, Clock, Fighting, Heal, Heals, Hit, Hits, Id, Inputs, Object, Player, PlayerSheet,
+    Static, falls, in_party, sheet_of,
 };
 use super::{Remotes, gate};
 use crate::combat::damage::Source;
@@ -88,11 +89,13 @@ impl Body {
 #[derive(Default)]
 struct Deeds {
     hits: Vec<Hit>,
-    heals: Vec<(SimId, i32)>,
+    heals: Vec<Heal>,
     /// Thrown from (units), knocked down or not.
     thrown: Vec<(SimId, Vec3, bool)>,
     /// Up again with hundredths of an HP.
     revived: Vec<(SimId, i32)>,
+    /// Whom the droids help for.
+    helper: Option<SimId>,
     /// A visual effect's row shown on a body.
     marked: Vec<(SimId, u16)>,
 }
@@ -109,7 +112,7 @@ pub fn kit(world: &mut World) {
     let lost = world.resource::<falls::Lost>().0.is_some();
     let level = world.resource::<Static>().0.clone();
     let states = {
-        let mut objects = world.query::<&Object>();
+        let mut objects = world.kept::<&Object>();
         level.states(
             objects
                 .iter(world)
@@ -124,7 +127,10 @@ pub fn kit(world: &mut World) {
         let gate = gate::of(world);
         let credit = gate.leader();
         let whole_party_down = !bodies.iter().any(|body| body.party && body.alive);
-        let mut deeds = Deeds::default();
+        let mut deeds = Deeds {
+            helper: credit,
+            ..Deeds::default()
+        };
         let mut darted: Vec<SimId> = Vec::new();
         let scene = Scene {
             level: &level,
@@ -174,7 +180,7 @@ pub fn kit(world: &mut World) {
                 }
             }
             if pressed(buttons::MEDPAC, KIT_DART) && !lost && !whole_party_down {
-                let Some(at) = scene.dart(remote.at, aim, &book) else {
+                let Some(at) = scene.dart(remote.at, aim, &gate, &book) else {
                     continue;
                 };
                 let body = &bodies[at];
@@ -194,9 +200,11 @@ pub fn kit(world: &mut World) {
                         .push((body.id, body.max_hp * dart.revive_permille / 1000));
                     remote.ready_ms[KIT_DART] = now + dart.revive_cooldown_ms;
                 } else {
-                    deeds
-                        .heals
-                        .push((body.id, body.max_hp * dart.heal_permille / 1000));
+                    deeds.heals.push(Heal {
+                        by: credit.unwrap_or(body.id),
+                        to: body.id,
+                        amount: body.max_hp * dart.heal_permille / 1000,
+                    });
                     remote.ready_ms[KIT_DART] = now + dart.heal_cooldown_ms;
                 }
             }
@@ -220,7 +228,7 @@ fn aim(command: &Command) -> Vec3 {
 /// Every character, in id order.
 #[allow(clippy::type_complexity)]
 fn bodies(world: &mut World) -> Vec<Body> {
-    let mut query = world.query::<(
+    let mut query = world.kept::<(
         &Id,
         Option<&Avatar>,
         Option<&Object>,
@@ -326,17 +334,24 @@ impl Scene<'_> {
 
     /// A stim dart's party member: the one under the crosshair if it needs
     /// one, else the nearest downed, else the nearest hurt, in range and
-    /// in clear sight.
-    fn dart(&self, from: Vec3, aim: Vec3, book: &rules::RuleBook) -> Option<usize> {
+    /// in clear sight. The gate says whom the droid may help.
+    fn dart(
+        &self,
+        from: Vec3,
+        aim: Vec3,
+        gate: &gate::Gate<'_>,
+        book: &rules::RuleBook,
+    ) -> Option<usize> {
         let range = book.remote.dart.range_m;
+        let takes = |body: &Body| body.party && body.needs() && gate.helps(body.id);
         let aimed = self
             .first(from, aim, range, |_| true)
             .map(|(at, _)| at)
-            .filter(|&at| self.bodies[at].party && self.bodies[at].needs());
+            .filter(|&at| takes(&self.bodies[at]));
         aimed.or_else(|| {
             let away = |body: &Body| math::length(math::sub(body.centre(), from));
             (self.bodies.iter().enumerate())
-                .filter(|(_, body)| body.party && body.needs())
+                .filter(|(_, body)| takes(body))
                 .filter(|(_, body)| away(body) <= range)
                 .filter(|(_, body)| self.clear(from, body.centre()))
                 .min_by(|(_, a), (_, b)| {
@@ -375,10 +390,19 @@ fn apply(world: &mut World, deeds: Deeds, now: u64, tick: u64) {
     if deeds.thrown.is_empty() && deeds.revived.is_empty() && deeds.marked.is_empty() {
         return;
     }
+    let changed = &world
+        .resource::<super::super::scripts::Scripts>()
+        .state
+        .reputation;
+    if let Some(by) = deeds.helper.filter(|_| changed.allegiances.is_some()) {
+        let others = deeds.revived.iter().filter(|(to, _)| *to != by);
+        let others: Vec<_> = others.map(|(to, _)| (by, *to)).collect();
+        world.resource_mut::<sim_world::Helped>().0.extend(others);
+    }
     let anims = world.resource::<Static>().0.anims.clone();
     let book = world.resource::<super::super::RuleBookRes>().0.clone();
     let strength = book.force.push.strength * book.remote.sonic.strength;
-    let mut query = world.query::<(&Id, &mut Player, &mut Fighting)>();
+    let mut query = world.kept::<(&Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in query.iter_mut(world) {
         for (_, from, knocks) in deeds.thrown.iter().filter(|(of, ..)| *of == id.0) {
             let knockdown = knocks.then_some(book.remote.sonic.knockdown_ms);

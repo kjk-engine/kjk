@@ -41,6 +41,13 @@ const FACES: [([f32; 3], [f32; 3], [f32; 3]); 6] = [
     ([0.0, 0.0, -1.0], [0.0, -1.0, 0.0], [1.0, 0.0, 0.0]),
 ];
 
+/// For each of the [`SIDES`], its direction from the viewer, the direction that
+/// its picture's right runs along, and the direction that its picture's top runs
+/// along.
+pub fn faces() -> [[[f32; 3]; 3]; 6] {
+    FACES.map(|(facing, right, top)| [facing, right, top])
+}
+
 /// The sky's box: a model named `level` and [`SUFFIX`], whose six sides
 /// are `half` metres from its middle, each drawn with the texture `pictures`
 /// names for it (in the order of [`SIDES`]). The sides face in, are drawn

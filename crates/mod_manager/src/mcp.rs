@@ -1695,12 +1695,22 @@ const IN_PROFILE: Arg = flag(
 );
 
 /// The topics of `guide`, by their names in `kjk mod guide`.
-pub const GUIDES: [&str; 13] = [
+pub const GUIDES: [&str; 23] = [
     "skill",
     "making-a-mod",
     "templates",
     "models",
     "records",
+    "vehicles",
+    "star-systems",
+    "scripts",
+    "campaign",
+    "factions",
+    "interactions",
+    "screens",
+    "animations",
+    "vehicle-scripts",
+    "event-log",
     "rules",
     "menus",
     "menu-parts",
@@ -1737,7 +1747,7 @@ pub const FIND_KINDS: [&str; 20] = [
 ];
 
 /// The templates of `new`, by their names in `kjk mod new --template`.
-pub const TEMPLATES: [&str; 13] = [
+pub const TEMPLATES: [&str; 21] = [
     "saber",
     "item",
     "armor",
@@ -1751,6 +1761,14 @@ pub const TEMPLATES: [&str; 13] = [
     "ui",
     "music",
     "code",
+    "vehicle",
+    "rover",
+    "mount",
+    "ship",
+    "planet",
+    "encounter",
+    "script",
+    "system",
 ];
 
 /// The kinds of the templates of `new`, by their names in
@@ -1762,7 +1780,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::Guide,
         "guide",
-        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a mod on GitHub), templates (what to change first in a mod from each template of new, with the name of the template as the section), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and scripts), rules (every number of the rules), menus (colours, fonts and layouts of the menus), menu-parts (the sliders, bars and other parts of a menu's layout), features (a mod's settings, keys, combat mode, saved data and co-op, and the mods that work with kjk), code (WebAssembly), hooks (the functions of WebAssembly and their data), studio (areas, maps and light) and studio-commands (how an AI works in kjk Studio, with every command). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one.",
+        "Prints the guides for makers of mods as Markdown. The topics are: skill (the rules and the way of working for an AI), making-a-mod (from a new mod to a mod on GitHub), templates (what to change first in a mod from each template of new, with the name of the template as the section), models (models, lightsabers and pictures), records (every file of a mod without code, such as records, Force powers and texts), vehicles (vehicles, ships and animals to ride, and fights between ships), star-systems (star systems, planets, stations and travel), scripts (scripts that react to what happens in the game, with every event and function), campaign (tables in the save, trades, the clock of the game and new creatures), factions (factions with ranks, fame and infamy, duels, wars, bounties and safe zones), interactions (moves of two characters, unconscious characters, stealth and noises), screens (screens of a mod with tables and buttons), animations (animations for moves of two characters and for the seats of vehicles), vehicle-scripts (the functions for vehicles and ships in the NWScript files of KOTOR mods), event-log (how to list everything that happened in a recorded game), rules (every number of the rules), menus (colours, fonts and layouts of the menus), menu-parts (the sliders, bars and other parts of a menu's layout), features (a mod's settings, keys, combat mode, saved data and co-op, and the mods that work with kjk), code (WebAssembly), hooks (the functions of WebAssembly and their data), studio (areas, maps and light) and studio-commands (how an AI works in kjk Studio, with every command). Without a topic, the answer lists the topics. A long guide answers with its sections, and section picks one. A long section ends with a list of its other parts, and section picks one of them by its heading.",
         &[
             maybe_pick("topic", "The guide to print.", &GUIDES),
             maybe(
@@ -1802,7 +1820,7 @@ static MAKING_TOOLS: [Tool; 9] = [
     make(
         Making::New,
         "new",
-        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path. TEMPLATE.md in that folder explains the template and every file, and the guide templates prints the same text. README.md is the page of the mod for other people. Change the files with your own file tools. kjk also starts a git repository in the folder, unless the folder is in one, and it commits nothing. The templates are: saber (a lightsaber with one blade, a double-bladed one or a short one, which can also become a crossguard), item (a sword or a blaster pistol with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation, or a merchant with a shop), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in the rules, such as how fast the player runs), ui (other colours in the menus), music (other music) and code (WebAssembly that changes how the game works, which needs Rust).",
+        "Makes a small mod in My mods that works at once, adds it to the end of the player's active profile and turns it on. The answer has the folder in path. TEMPLATE.md in that folder explains the template and every file, and the guide templates prints the same text. README.md is the page of the mod for other people. Change the files with your own file tools. kjk also starts a git repository in the folder, unless the folder is in one, and it commits nothing. The templates are: saber (a lightsaber with one blade, a double-bladed one or a short one, which can also become a crossguard), item (a sword or a blaster pistol with a model, an icon and bonuses), armor (a robe with pictures of its own), look (a new look for one of the game's characters), texture (a new picture on the game's things), conversation (a character with a conversation, or a merchant with a shop), quest (a quest with a journal, a character and a reward), area (things and lights in an area), records (changes to the game's tables and files, with a Force power as the example), rules (other numbers in the rules, such as how fast the player runs), ui (other colours in the menus), music (other music), code (WebAssembly that changes how the game works, which needs Rust), vehicle (a speeder bike with its own handling), rover (a vehicle on four wheels), mount (banthas that characters can ride), ship (a small ship with parts that can be changed), planet (a star system with a planet for the galaxy map), encounter (a fight with a freely flying ship in the place of the turret fight), script (a script that reacts to what happens in the game) and system (WebAssembly that runs once a second in the whole game, which needs Rust).",
         &[
             need(
                 "id",

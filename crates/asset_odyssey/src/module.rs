@@ -83,6 +83,17 @@ pub trait Source: Sync {
     fn saber_styles(&self) -> Vec<StyleRow> {
         Vec::new()
     }
+
+    /// The templates of the creatures that the profile's mods can bring into an area
+    /// (`[encounters.<name>]` in `mod.toml`). None by default.
+    fn mod_creatures(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The scripts that the records of vehicles name. They run in every area. None by default.
+    fn mod_scripts(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// One lightsaber style a mod declares (`styles/*.toml`).

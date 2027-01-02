@@ -1,0 +1,64 @@
+# The parts that the garage sells. They have the same form as the parts of kjk, so they also fit the
+# vehicles of other mods. A part fits a hardpoint that names its kind and is not smaller.
+schema = 1
+
+# A stronger and more expensive engine for ships. It uses as much power as the ion engine of kjk.
+[[records]]
+record = "garage:part/racing_engine"
+[records.fields]
+name = "Racing engine"
+kind = "engine"
+size = 2
+mass_kg = 900
+price = 4800
+points = 200
+power_draw = 3
+[records.fields.tuning_deltas]
+accel_mul = 1.1
+top_speed_mul = 1.08
+
+# This shield has 450 points on each side. The light one of kjk has 300.
+[[records]]
+record = "garage:part/strong_shield"
+[records.fields]
+name = "Strong shield generator"
+kind = "shield"
+size = 2
+mass_kg = 600
+price = 3500
+points = 240
+power_draw = 8
+[records.fields.shield]
+points = 450
+recharge_per_s = 25
+recharge_after_ms = 4000
+
+# This gun fires every 150 ms and gets hot sooner. The light laser cannon of kjk fires every 200 ms.
+[[records]]
+record = "garage:part/quick_cannon"
+[records.fields]
+name = "Quick laser cannon"
+kind = "weapon"
+size = 1
+mass_kg = 200
+price = 2400
+points = 130
+power_draw = 3
+heat_per_s = 20
+[records.fields.gun]
+shot = "kjk.vehicles:shot/light_laser"
+interval_ms = 150
+
+# This one is small enough for a speeder bike.
+[[records]]
+record = "garage:part/street_booster"
+[records.fields]
+name = "Street booster"
+kind = "booster"
+size = 1
+mass_kg = 40
+price = 1200
+points = 80
+[records.fields.tuning_deltas]
+accel_mul = 1.15
+top_speed_add_m_s = 6.0

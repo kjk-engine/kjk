@@ -21,13 +21,13 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::schedule::ScheduleConfigs;
 use bevy_ecs::system::ScheduleSystem;
 
-pub use sim_world::stages::{Phase, Stage, StagePlugin, StageSet};
+pub use sim_world::stages::{Phase, SimPlugin, Stage, StageSet};
 
-static DEFAULT_STAGE_PLUGINS: OnceLock<Arc<[Arc<dyn StagePlugin>]>> = OnceLock::new();
+static DEFAULT_STAGE_PLUGINS: OnceLock<Arc<[Arc<dyn SimPlugin>]>> = OnceLock::new();
 
 /// Sets the default stage plugins used by levels without an explicit plugin
 /// list. Calls after the first have no effect.
-pub fn set_default_stage_plugins(plugins: impl Into<Arc<[Arc<dyn StagePlugin>]>>) {
+pub fn set_default_stage_plugins(plugins: impl Into<Arc<[Arc<dyn SimPlugin>]>>) {
     let _ = DEFAULT_STAGE_PLUGINS.set(plugins.into());
 }
 
@@ -41,7 +41,7 @@ pub fn set_default_stage_plugins(plugins: impl Into<Arc<[Arc<dyn StagePlugin>]>>
 /// `approved_tests::init_stage_plugins` or give the level its plugins with
 /// `Level::with_stage_plugins`. A build without real-time combat sets an
 /// empty list.
-pub fn default_stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
+pub fn default_stage_plugins() -> Arc<[Arc<dyn SimPlugin>]> {
     DEFAULT_STAGE_PLUGINS.get().map(Arc::clone).expect(
         "no stage plugins were chosen: call sim::set_default_stage_plugins at startup, \
          or build the level with Level::with_stage_plugins",
@@ -50,7 +50,7 @@ pub fn default_stage_plugins() -> Arc<[Arc<dyn StagePlugin>]> {
 
 /// Labels `system` with its stage set. `build_schedule()` attaches stage
 /// ordering, parent group conditions, and `on_authority` to each [`StageSet`],
-/// so both `sim` systems and external [`StagePlugin`] systems inherit the same
+/// so both `sim` systems and external [`SimPlugin`] systems inherit the same
 /// rules.
 pub(super) fn staged<M>(
     system: impl IntoScheduleConfigs<ScheduleSystem, M>,
@@ -119,7 +119,7 @@ pub fn scheduled_systems() -> Vec<ScheduledSystem> {
 /// them.
 #[cfg(feature = "probes")]
 #[allow(clippy::disallowed_types)] // Diagnostic schedule inspection only; SystemSetKey/SystemKey are not Ord.
-pub fn scheduled_systems_with(plugins: &[Arc<dyn StagePlugin>]) -> Vec<ScheduledSystem> {
+pub fn scheduled_systems_with(plugins: &[Arc<dyn SimPlugin>]) -> Vec<ScheduledSystem> {
     use std::any::{Any, TypeId};
     use std::collections::{HashMap, HashSet};
 
@@ -260,7 +260,7 @@ pub fn stage_order() -> Vec<Stage> {
 
 /// The stages of the tick schedule built with `plugins`, in the order they run.
 #[cfg(feature = "probes")]
-pub fn stage_order_with(plugins: &[Arc<dyn StagePlugin>]) -> Vec<Stage> {
+pub fn stage_order_with(plugins: &[Arc<dyn SimPlugin>]) -> Vec<Stage> {
     scheduled_systems_with(plugins)
         .into_iter()
         .flat_map(|system| system.stages)

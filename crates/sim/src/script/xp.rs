@@ -10,10 +10,14 @@
 //! challenge rating is worth at the party's level (`xptable.2da`): the
 //! engine's, no script gives it.
 
+use std::collections::BTreeMap;
+
 use crate::math::DetFloat as _;
 use script_ncs::vm::{ObjectId, Value};
+use sim_core::campaign::Belonging;
 
 use super::engine::{Bound, Engine, int, object, text};
+use super::mods::Purse;
 use super::state::State;
 use super::{Library, Out, View, items};
 use crate::combat::balance::Balance;
@@ -177,17 +181,18 @@ impl Library {
 }
 
 /// Whose XP `who`'s is: the party's for a player, a companion in the
-/// party or one available to it; else its own.
+/// party or one available to it; else its own. With experience of their own
+/// the players' characters have that of their players (`State::learner`).
 pub fn holder(view: &View, state: &State, who: ObjectId) -> u32 {
     let available = state
         .party
         .available
         .values()
         .any(|npc| npc.object == Some(who.0));
-    if available {
-        PARTY
+    if available || items::shares(view, &state.party, who) {
+        state.learner(who.0)
     } else {
-        items::holder(view, &state.party, who)
+        who.0
     }
 }
 
@@ -232,7 +237,7 @@ pub(crate) fn reward_skill_with_rules(
     view: &View,
     state: &mut State,
     out: &mut Out,
-    used: SkillXp,
+    (user, used): (ObjectId, SkillXp),
     dc: i16,
     book: &rules::RuleBook,
 ) {
@@ -241,17 +246,39 @@ pub(crate) fn reward_skill_with_rules(
         return;
     }
     let level = view
-        .thing(view.first_main_character(&state.party))
+        .thing(main_character(view, state, Some(user.0)))
         .and_then(|pc| pc.character)
         .map(|character| character.level);
     let Some(level) = level else {
         return;
     };
-    out.reward(
-        state,
-        mentor_with_rules(view, state, used.worth_with_rules(level, dc, book), book),
-    );
+    let amount = mentor_with_rules(view, state, used.worth_with_rules(level, dc, book), book);
+    out.reward(view, state, Some(user.0), amount);
     tell_pc_level(library, view, state);
+}
+
+/// The main character of the one who did something: the own character of the
+/// player who plays `by`, when each player has their own experience and it is
+/// here, or else the party's first (`View::first_main_character`).
+pub(crate) fn main_character(view: &View, state: &State, by: Option<u32>) -> ObjectId {
+    let own = by.map(|by| ObjectId(state.learner(by)));
+    own.filter(|own| view.thing(*own).is_some())
+        .unwrap_or_else(|| view.first_main_character(&state.party))
+}
+
+/// Who gets the experience for what `by` did, when it is not the same for all
+/// players: every player whose character is here and in the group of the player
+/// who has `by`. Without such a player it is everybody here.
+fn earners(view: &View, state: &State, by: Option<u32>) -> Vec<Purse> {
+    let players = || state.mods.players.values().copied();
+    let factions = &state.mods.factions;
+    let by = by.and_then(|by| players().find(|player| player.has(by)));
+    let group = by.map(|player| factions.group(player.own));
+    let is_here = |body: u32| view.thing(ObjectId(body)).is_some();
+    players()
+        .filter(|player| is_here(player.own) || is_here(player.acts))
+        .filter(|player| group.is_none_or(|group| factions.group(player.own) == group))
+        .collect()
 }
 
 /// `amount` with the first active party member's Mentor bonus added, rounded
@@ -321,7 +348,8 @@ pub(crate) fn tell_pc_level(library: &Library, view: &View, state: &mut State) {
         .and_then(|thing| thing.character)
         .map(|character| character.worn.level);
     if let (true, Some(level)) = (declared, level) {
-        let reached = library.classes().potential_level(level, state.xp(PARTY));
+        let xp = state.xp(state.first_learner());
+        let reached = library.classes().potential_level(level, xp);
         super::state::set_global(&mut state.numbers, PC_LEVEL, i32::from(reached));
     }
 }
@@ -349,8 +377,13 @@ impl State {
     /// The first seat switches to a companion: its own character's XP, the
     /// party's now, is put aside (`SWITCHED_OUT`).
     pub(crate) fn put_aside_xp(&mut self) {
-        let xp = self.xp(PARTY);
+        let xp = self.xp(self.first_learner());
         self.xp.insert(SWITCHED_OUT, xp);
+    }
+
+    /// Whose experience the first player's characters have (`learner`).
+    pub fn first_learner(&self) -> u32 {
+        self.learner(PARTY)
     }
 
     /// The first seat plays its own character again: the party's XP is the
@@ -360,7 +393,7 @@ impl State {
     /// the party's XP.
     pub(crate) fn take_back_xp(&mut self) {
         if let Some(xp) = self.xp.remove(&SWITCHED_OUT) {
-            self.xp.insert(PARTY, xp);
+            self.xp.insert(self.first_learner(), xp);
         }
     }
 
@@ -380,10 +413,11 @@ impl State {
     /// creature added by object uses its own XP rather than the party's,
     /// while a party companion restores the party's XP from `SWITCHED_OUT`.
     pub(crate) fn apply_switched_xp(&mut self, npc: u8) {
+        let first = self.first_learner();
         if let Some(own) = self.xp.get(&own_npc_xp_holder(npc)).copied() {
-            self.xp.insert(PARTY, own);
+            self.xp.insert(first, own);
         } else if let Some(stashed) = self.xp.get(&SWITCHED_OUT).copied() {
-            self.xp.insert(PARTY, stashed);
+            self.xp.insert(first, stashed);
         }
     }
 
@@ -418,28 +452,69 @@ impl State {
         now - was
     }
 
-    /// The party gains `amount`, every player told.
-    pub(crate) fn reward(&mut self, amount: i32, notices: &mut Vec<(Option<ObjectId>, Notice)>) {
-        let gained = self.give_xp(PARTY, amount);
-        if gained != 0 {
-            notices.push((None, Notice::Experience(gained)));
+    /// The party gains `amount` for what `by` did, every player told. With
+    /// experience of their own the players here gain it, each of them all of it
+    /// (`earners`). When each group has its own, their groups gain it once.
+    /// Gives the most that somebody gained.
+    pub(crate) fn reward(
+        &mut self,
+        view: &View,
+        by: Option<u32>,
+        amount: i32,
+        notices: &mut Vec<(Option<ObjectId>, Notice)>,
+    ) -> i32 {
+        if !self.has_several_learners() {
+            let gained = self.give_xp(PARTY, amount);
+            if gained != 0 {
+                notices.push((None, Notice::Experience(gained)));
+            }
+            return gained;
         }
+        let mut most = 0;
+        let mut learners: BTreeMap<u32, i32> = BTreeMap::new();
+        for player in earners(view, self, by) {
+            let learner = self.learner(player.own);
+            let gained = match learners.get(&learner) {
+                Some(gained) => *gained,
+                None => self.give_xp(learner, amount),
+            };
+            learners.insert(learner, gained);
+            if gained != 0 {
+                let body = ObjectId(player.acts);
+                notices.push((Some(body), Notice::Experience(gained)));
+            }
+            most = if gained.abs() > i32::abs(most) {
+                gained
+            } else {
+                most
+            };
+        }
+        if learners.is_empty() && self.mods.own.experience == Belonging::Group {
+            // No player is here. The first one's group gains it, as the party does.
+            most = self.give_xp(self.first_learner(), amount);
+        }
+        most
     }
 }
 
 impl Out {
-    /// The party gains `amount` (`State::reward`).
-    pub(super) fn reward(&mut self, state: &mut State, amount: i32) {
-        state.reward(amount, &mut self.notices);
+    /// The party gains `amount` (`State::reward`); how much it gained.
+    pub(super) fn reward(
+        &mut self,
+        view: &View,
+        state: &mut State,
+        by: Option<u32>,
+        amount: i32,
+    ) -> i32 {
+        state.reward(view, by, amount, &mut self.notices)
     }
 
     /// The party gains `amount` from the story (a quest's, a plot's, a
     /// script's gift to a player's character), which KOTOR's status
-    /// summary tells; a kill's or a trap's it does not.
-    pub(super) fn story_xp(&mut self, state: &mut State, amount: i32) {
-        let was = state.xp(PARTY);
-        self.reward(state, amount);
-        let gained = state.xp(PARTY) - was;
+    /// summary tells; a kill's or a trap's it does not. Every player here
+    /// gains it, when each has experience of their own.
+    pub(super) fn story_xp(&mut self, view: &View, state: &mut State, amount: i32) {
+        let gained = self.reward(view, state, None, amount);
         if gained != 0 {
             self.statuses.push(StatusKind::Xp(gained));
         }
@@ -452,19 +527,20 @@ impl Engine<'_> {
         let experience = self.library.experience();
         match bound {
             Bound::GiveXPToCreature | Bound::SetXP => {
-                let holder = holder(self.view, self.state, object(args, 0));
+                let who = object(args, 0);
+                let holder = holder(self.view, self.state, who);
                 let amount = int(args, 1);
                 let amount = match bound {
                     Bound::SetXP => amount.max(0) - self.state.xp(holder),
                     _ => amount,
                 };
-                if holder == PARTY && bound == Bound::GiveXPToCreature {
+                if self.state.is_learner(holder) && bound == Bound::GiveXPToCreature {
                     let amount = mentor_with_rules(self.view, self.state, amount, self.book);
                     // Told only when it is given a player's character.
-                    if self.is_pc(object(args, 0)) {
-                        self.out.story_xp(self.state, amount);
+                    if self.is_pc(who) {
+                        self.out.story_xp(self.view, self.state, amount);
                     } else {
-                        self.out.reward(self.state, amount);
+                        self.out.reward(self.view, self.state, None, amount);
                     }
                     tell_pc_level(self.library, self.view, self.state);
                 } else {
@@ -481,7 +557,7 @@ impl Engine<'_> {
                 let share = i64::from(xp) * i64::from(int(args, 1)) / 100;
                 let share = share.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
                 let share = mentor_with_rules(self.view, self.state, share, self.book);
-                self.out.story_xp(self.state, share);
+                self.out.story_xp(self.view, self.state, share);
                 tell_pc_level(self.library, self.view, self.state);
                 Value::Int(0)
             }

@@ -70,7 +70,7 @@ fn show(
         .zip(snapshot.body(seat).filter(|own| button_and_blade(own)))
         .and_then(|(swap, own)| {
             let objects = Instances::in_snapshot(&swap.level, snapshot);
-            let standing = swap.level.module().map(|module| snapshot.standings(module));
+            let standing = snapshot.standings_in(&swap.level);
             let hostile = hostility(standing);
             let (bodies, _) = bodies_and_blows(snapshot, &objects);
             let by_id: HashMap<u32, _> = bodies.iter().map(|body| (body.id, body)).collect();

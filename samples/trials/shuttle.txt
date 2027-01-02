@@ -1,0 +1,49 @@
+wait world
+await /launch/marks/4/ms > 0 120s
+wait 1s
+ui look to 0 0
+wait 500ms
+ui key hold forward
+await /play/soles_m/0 > 7 20s
+ui key up forward
+wait 500ms
+vehicle my_shuttle
+wait 2s
+screenshot 1-beside-the-shuttle
+dump 1-beside-the-shuttle
+seat pilot
+await /vehicles/seated/seat == 0 20s
+wait 1s
+screenshot 2-in-the-shuttle
+dump 2-in-the-shuttle
+voyage launch
+await /net/cells/entered >= 1 120s
+await /vehicles/seated/travel == null 60s
+wait 1s
+screenshot 3-in-space
+dump 3-in-space
+ui keys hold KeyE
+await /vehicles/seated == null 30s
+ui keys up KeyE
+wait 2s
+screenshot 4-in-the-room
+dump 4-in-the-room
+ui look 180 0
+wait 1s
+screenshot 5-the-other-way
+ui key hold forward
+await /play/soles_m/0 < 0.2 20s
+ui key up forward
+wait 500ms
+screenshot 6-has-walked
+dump 6-has-walked
+seat pilot
+await /vehicles/seated/seat == 0 20s
+wait 1s
+screenshot 7-in-the-seat-again
+dump 7-in-the-seat-again
+vehicle my_ship
+wait 2s
+screenshot 8-the-small-ship
+dump 8-the-small-ship
+quit

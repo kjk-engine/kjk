@@ -213,6 +213,9 @@ pub enum Wish {
     /// Its changes as there is room. This is the square of its distance from
     /// the player's point of view.
     Near(f32),
+    /// Nothing about its place, because it is a craft that the player only sees and whose body
+    /// does not go (`super::drawn`). What mods store about it always goes.
+    Drawn,
 }
 
 /// In how many sends in a row an entity's change waited, by rising id.
@@ -360,6 +363,13 @@ fn changed_rows<'a>(
             let changed = had.filter(|&had| !cell.now.same_row(at, base, had));
             let sent = match (cell.wishes[at], had, changed) {
                 (Wish::Hidden, _, _) => false,
+                (Wish::Drawn, _, Some(had))
+                    if row.cold == before[had].cold
+                        && row.mods == before[had].mods
+                        && cell.now.same_number(row.id, base) =>
+                {
+                    return Some(Pick::Drawn(had));
+                }
                 (Wish::Near(distance), None, _) => new(distance, at),
                 (Wish::Near(distance), _, Some(had)) if cell.now.same_number(row.id, base) => {
                     let age = cell.now.tick.saturating_sub(since(had));

@@ -2,6 +2,7 @@
 //! `ForceLeap` ballistic arcs, `ModNavGoals` steering helpers, and replicated
 //! paired combat choreography exchanges (`CombatExchange`, PR 5.4).
 
+use crate::kept::KeepsQueries as _;
 use crate::math::DetFloat as _;
 use std::collections::BTreeMap;
 
@@ -1106,7 +1107,7 @@ pub(crate) fn start_force_leap(
         || !tgt_f.0.alive()
         || att_f.0.force.stunned(now)
         || att_f.0.saber.floored()
-        || att_f.0.grapple.is_some()
+        || att_f.0.is_held()
     {
         return false;
     }
@@ -1588,7 +1589,7 @@ pub(crate) fn cancel_all_force_leaps(world: &mut World) {
     if leapers.is_empty() {
         return;
     }
-    let mut q = world.query::<(&super::Id, &mut Player)>();
+    let mut q = world.kept::<(&super::Id, &mut Player)>();
     for (id, mut player) in q.iter_mut(world) {
         if leapers.contains(&id.0.0) && player.0.velocity[2] > 0.0 {
             player.0.velocity[2] = 0.0;
@@ -1621,7 +1622,7 @@ pub(crate) fn on_locomotion_mode_switch(world: &mut World, entering_ground_nav: 
             std::mem::take(&mut crossings.0)
         });
 
-    let mut q = world.query::<(&super::Id, &mut Player, &mut Fighting)>();
+    let mut q = world.kept::<(&super::Id, &mut Player, &mut Fighting)>();
     for (id, mut player, mut fighting) in q.iter_mut(world) {
         let ps = &mut player.0;
         // A pushed body stops where it is. The other way to move does not

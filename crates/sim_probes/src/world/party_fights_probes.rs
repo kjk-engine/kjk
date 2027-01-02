@@ -21,6 +21,7 @@ use crate::combat::fighter::FighterSimExt as _;
 use crate::combat::sheet::factions;
 use crate::input::{Command, Seat, TickInput, buttons};
 use crate::module::{ObjectData, ObjectKind, Placement, Repute};
+pub use crate::probe::ground_nav;
 use crate::probe::{Checks, check};
 use crate::script::actions::Intent;
 use crate::script::party::Npc;
@@ -245,20 +246,6 @@ impl Run {
             crate::math::flat_distance(a.origin, b.origin)
         })
     }
-}
-
-/// The navigation mesh over the proving ground's room `ground`.
-pub(crate) fn ground_nav(ground: &crate::Level) -> collision::nav::NavMesh {
-    let [p, q, r, s] = [[-7.5, -5.5], [7.5, -5.5], [7.5, 5.5], [-7.5, 5.5]]
-        .map(|[x, y]| crate::determinism::ground_point(x, y, 0.0));
-    let mut nav = collision::nav::NavMesh::build(
-        &[[p, q, r], [p, r, s]],
-        crate::walk::CLEARANCE * collision::UNIT,
-    );
-    if let Some(level) = ground.collision().level() {
-        nav.mark(level);
-    }
-    nav
 }
 
 fn lead(id: u32) -> Option<Action> {

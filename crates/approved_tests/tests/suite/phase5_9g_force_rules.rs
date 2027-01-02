@@ -247,6 +247,8 @@ fn run_cast_global(
         embattled: &[],
         chosen: &[],
         travels: &[],
+        trips: &[],
+        universe: &Default::default(),
         pazaak: &[],
         watches: &[],
         looting: 0,
@@ -258,6 +260,7 @@ fn run_cast_global(
         floor: &floor,
         spot: &spot,
         walks: &walks,
+        asks: &|_, _| None,
         minigame: None,
         held: false,
         combat_ai_replaced: false,
@@ -265,6 +268,7 @@ fn run_cast_global(
         has_nav_links: false,
         cell_id: sim::CellId::ROOT,
         party_view: None,
+        vehicles: &sim::script::vehicles::NoVehicles,
     };
     let mut state = State::default();
     let mut report = Report::default();

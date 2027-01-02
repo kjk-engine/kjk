@@ -252,6 +252,7 @@ pub fn mode_gate_probes() -> sim::probe::Checks {
                     level: sim::Level::arena(),
                     scene: false,
                     resolver: None,
+                    step: None,
                 })
                 .insert_resource(PresentedSnapshot(
                     sim::Presented::shared(Arc::new(snap)),

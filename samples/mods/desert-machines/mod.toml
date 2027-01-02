@@ -1,0 +1,14 @@
+[mod]
+id = "desert-machines"
+name = "Desert Machines (Walker and Tram Sample)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "k1"
+tier = 1
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "A droid on four legs that a character steers from a distance, and a tram that follows its track over the Dune Sea of Tatooine."
+
+[capabilities]
+records = true

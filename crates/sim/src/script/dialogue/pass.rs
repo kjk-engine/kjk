@@ -254,9 +254,19 @@ impl Step<'_> {
             .filter(|thing| !mains.contains(&thing.id) && !party.contains(&thing.id.0))
             .filter(|thing| !self.state.uncommandable.contains(&thing.id.0))
             .filter(|thing| {
-                self.out
-                    .faction(view, thing.id)
-                    .is_some_and(|faction| repute.hostile(faction, speaker_faction))
+                self.out.faction(view, thing.id).is_some_and(|faction| {
+                    let side = |id: ObjectId, faction, party| crate::module::Side {
+                        id: id.0,
+                        faction,
+                        party,
+                    };
+                    let is_enemy = repute.hostile(faction, speaker_faction);
+                    let is_against = |main: &ObjectId| {
+                        let own = side(*main, speaker_faction, true);
+                        repute.are_enemies(side(thing.id, faction, false), own, is_enemy)
+                    };
+                    mains.is_empty() && is_enemy || mains.iter().any(is_against)
+                })
             })
             .map(|thing| thing.id)
             .collect();

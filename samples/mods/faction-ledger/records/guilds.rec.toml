@@ -1,0 +1,57 @@
+# Three guilds. The Dock Guild and the Smugglers are enemies.
+schema = 1
+
+[[records]]
+record = "faction-ledger:faction/dock_guild"
+[records.fields]
+name = "Dock Guild"
+friendly_at_fame = 300
+attack_at_infamy = 600
+default_relations = { "faction-ledger:faction/smugglers" = -800 }
+[records.fields.ranks.hand]
+rank = 0
+title = "Dock Hand"
+[records.fields.ranks.warden]
+rank = 1
+title = "Dock Warden"
+min_fame = 50
+[records.fields.ranks.master]
+rank = 2
+title = "Dock Master"
+min_fame = 200
+max_infamy = 100
+
+[[records]]
+record = "faction-ledger:faction/smugglers"
+[records.fields]
+name = "Smugglers"
+friendly_at_fame = 300
+default_relations = { "faction-ledger:faction/dock_guild" = -800 }
+[records.fields.ranks.runner]
+rank = 0
+title = "Runner"
+[records.fields.ranks.pilot]
+rank = 1
+title = "Pilot"
+min_fame = 50
+[records.fields.ranks.boss]
+rank = 2
+title = "Boss"
+min_fame = 200
+
+[[records]]
+record = "faction-ledger:faction/salvagers"
+[records.fields]
+name = "Salvagers"
+friendly_at_fame = 300
+[records.fields.ranks.picker]
+rank = 0
+title = "Picker"
+[records.fields.ranks.cutter]
+rank = 1
+title = "Cutter"
+min_fame = 50
+[records.fields.ranks.captain]
+rank = 2
+title = "Salvage Captain"
+min_fame = 200

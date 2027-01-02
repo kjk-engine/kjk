@@ -11,6 +11,7 @@ mod clip;
 mod decode;
 mod device;
 mod ears;
+mod hull;
 mod mixer;
 mod output;
 #[cfg(feature = "probes")]
@@ -24,6 +25,7 @@ pub mod wav;
 pub use clip::Clip;
 #[cfg(feature = "probes")]
 pub use ears::late_by;
+pub use hull::{HullWay, Passage};
 pub use mixer::{Bed, Bus, CAPTURE_RATE, Channel, Hideable, Holder, Mixer, Output, Sound};
 pub use spatial::{Emitter, Falloff, Listener};
 pub use stream::Stream;

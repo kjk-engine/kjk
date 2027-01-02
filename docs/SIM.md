@@ -149,48 +149,61 @@ of the host.
 | 9 | `input.restrict_seats` | `restrict_seats` | InputResolve | |
 | 10 | `input.ready_grenades` | `ready_grenades` | InputResolve | |
 | 11 | `input.opening_doors` | `tick_opening_doors` | InputResolve | |
-| 12 | `decide.faces` | `made_faces` | Decision | |
-| 13 | `decide.minds` | `minds::think` | Decision | Yes |
-| 14 | `pre.force` | `powers::force` | PreMotion | |
-| 15 | `pre.stances` | `stances::picks` | PreMotion | |
-| 16 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
-| 17 | `move.actors` | `move_actors` | Locomotion | |
-| 18 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
-| 19 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
-| 20 | `combat.pre_reset` | `modes::pre_combat_reset` | ActionCombat | |
-| 21 | `combat.mod` | `modes::mod_combat` | ActionCombat | Yes |
-| 22 | `combat.fire` | `fire` | ActionCombat | |
-| 23 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
-| 24 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
-| 25 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
-| 26 | `combat.bolts` | `fly` | ActionCombat | |
-| 27 | `hit.hurt` | `hurt` | HitResolution | |
-| 28 | `hit.objects` | `objects::objects` | HitResolution | |
-| 29 | `hit.party_combat` | `party::combat` | HitResolution | |
-| 30 | `hit.falls` | `falls::falls` | HitResolution | Yes |
-| 31 | `world.interact` | `interact` | WorldInteract | |
-| 32 | `world.party_ready` | `party::ready` | WorldInteract | |
-| 33 | `world.containers` | `containers::containers` | WorldInteract | |
-| 34 | `world.locks` | `locks::locks` | WorldInteract | Yes |
-| 35 | `world.covert` | `covert::covert` | WorldInteract | Yes |
-| 36 | `world.wander` | `wander` | WorldInteract | |
-| 37 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
-| 38 | `post.integrate` | `integrate` | PostMotion | |
-| 39 | `post.explore` | `charting::explore` | PostMotion | Yes |
-| 40 | `post.expire` | `expire` | PostMotion | |
-| 41 | `post.history` | `history::remember` | PostMotion | Yes |
-| 42 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
-| 43 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
-| 44 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
-| 45 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
-| 46 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
-| 47 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
-| 48 | `story.mod_events` | `mod_events` | ScriptAndStory | Yes |
-| 49 | `story.mod_mirror` | `mod_mirror` | ScriptAndStory | Yes |
+| 12 | `input.vehicle_seats` | `craft_seats::vehicle_seats` | InputResolve | Yes |
+| 13 | `input.vehicle_controls` | `craft_stages::vehicle_controls` | InputResolve | |
+| 14 | `decide.faces` | `made_faces` | Decision | |
+| 15 | `decide.minds` | `minds::think` | Decision | Yes |
+| 16 | `decide.vehicle_pilots` | `craft_pilots::vehicle_pilots` | Decision | Yes |
+| 17 | `pre.force` | `powers::force` | PreMotion | |
+| 18 | `pre.stances` | `stances::picks` | PreMotion | |
+| 19 | `pre.feat_styles` | `feat_styles::feat_styles` | PreMotion | |
+| 20 | `move.space_frames` | `craft_stages::space_frames` | Locomotion | |
+| 21 | `move.actors` | `move_actors` | Locomotion | |
+| 22 | `move.remote_flight` | `remote::flight::fly` | Locomotion | |
+| 23 | `move.remote_kit` | `remote::kit::kit` | Locomotion | Yes |
+| 24 | `move.vehicle_steer` | `craft_pilots::vehicle_steer` | Locomotion | |
+| 25 | `move.vehicles` | `craft_stages::vehicles` | Locomotion | |
+| 26 | `combat.pre_reset` | `modes::pre_combat_reset` | ActionCombat | |
+| 27 | `combat.mod` | `modes::mod_combat` | ActionCombat | Yes |
+| 28 | `combat.fire` | `fire` | ActionCombat | |
+| 29 | `combat.sabers` | `sabers::sabers` | ActionCombat | |
+| 30 | `combat.strikes` | `strikes::strikes` | ActionCombat | |
+| 31 | `combat.grapples` | `grapples::grapples` | ActionCombat | Yes |
+| 32 | `combat.bolts` | `fly` | ActionCombat | |
+| 33 | `combat.vehicle_weapons` | `craft_guns::vehicle_weapons` | ActionCombat | |
+| 34 | `hit.hurt` | `hurt` | HitResolution | |
+| 35 | `hit.objects` | `objects::objects` | HitResolution | |
+| 36 | `hit.party_combat` | `party::combat` | HitResolution | |
+| 37 | `hit.falls` | `falls::falls` | HitResolution | Yes |
+| 38 | `hit.vehicles` | `craft_guns::vehicle_hits` | HitResolution | |
+| 39 | `world.interact` | `interact` | WorldInteract | |
+| 40 | `world.party_ready` | `party::ready` | WorldInteract | |
+| 41 | `world.containers` | `containers::containers` | WorldInteract | |
+| 42 | `world.locks` | `locks::locks` | WorldInteract | Yes |
+| 43 | `world.covert` | `covert::covert` | WorldInteract | Yes |
+| 44 | `world.wander` | `wander` | WorldInteract | |
+| 45 | `world.spawn_wanderers` | `spawn_wanderers` | WorldInteract | Yes |
+| 46 | `post.integrate` | `integrate` | PostMotion | |
+| 47 | `post.vehicle_systems` | `craft_stages::vehicle_systems` | PostMotion | |
+| 48 | `post.attach` | `craft_stages::attach` | PostMotion | |
+| 49 | `post.space_crossings` | `craft_stages::space_crossings` | PostMotion | |
+| 50 | `post.explore` | `charting::explore` | PostMotion | Yes |
+| 51 | `post.expire` | `expire` | PostMotion | |
+| 52 | `post.history` | `history::remember` | PostMotion | Yes |
+| 53 | `story.scripts` | `scripts::scripts` | ScriptAndStory | Yes |
+| 54 | `story.scene_hold` | `scene::hold` (second run) | ScriptAndStory | Yes |
+| 55 | `story.apply` | `scripts::apply` | ScriptAndStory | Yes |
+| 56 | `story.locks_refused` | `locks::refused` | ScriptAndStory | Yes |
+| 57 | `story.free_shut_in` | `shut_in::free_shut_in` | ScriptAndStory | Yes |
+| 58 | `story.bars` | `bars::settle` | ScriptAndStory | Yes |
+| 59 | `story.space_travel` | `craft_stages::space_travel` | ScriptAndStory | Yes |
+| 60 | `story.mod_systems` | `mod_systems` | ScriptAndStory | Yes |
+| 61 | `story.mod_events` | `mod_events` | ScriptAndStory | Yes |
+| 62 | `story.mod_mirror` | `mod_mirror` | ScriptAndStory | Yes |
 
-Stage 1 always runs. Stages 5 to 48 run only while `party::running` is
+Stage 1 always runs. Stages 5 to 61 run only while `party::running` is
 true, that is while no player has paused the game. The condition
-`party::running` sits on the group of stages 5 to 48, so it is checked once
+`party::running` sits on the group of stages 5 to 61, so it is checked once
 per tick, after `party::breaks`. It must stay on the group. A script can
 pause the party in the middle of a tick, and a check before each system
 would then stop the systems after that script.
@@ -204,11 +217,59 @@ leader change, solo mode change and `[sim]` mod switch
 `SwitchWeaponsOn`), any player's AI style change for a companion that
 player may set (`Action::AiStyle`), and a mod action whose input declares
 `pause_policy = "run_zero_dt"`. No time passes in a zero-time step. Stages
-2, 4 and 49 run under `party::stepping`, which is true in every step that
+2, 4 and 62 run under `party::stepping`, which is true in every step that
 runs and in every zero-time step. Stage 3 runs under `party::zero_dt` and
-runs only in zero-time steps. The game's own combat stages, 22 to 26, also
+runs only in zero-time steps. The game's own combat stages, 28 to 32, also
 run under `modes::combat_action_live`. They are skipped while an active
 `[sim]` mod replaces `"combat.action"` (`docs/MODS.md`).
+
+The nine stages of vehicles are `input.vehicle_seats`,
+`input.vehicle_controls`, `decide.vehicle_pilots`, `move.vehicle_steer`,
+`move.vehicles`, `combat.vehicle_weapons`, `hit.vehicles`,
+`post.vehicle_systems` and `post.attach`. They also run under
+`craft_stages::any_craft`, which is true while the cell has a craft, a seat,
+somebody who is attached to a craft, or a shot of a craft. The condition sits on the group of the
+nine stages, so a cell without vehicles asks once per tick and then skips all
+of them. The three stages of space, `move.space_frames`,
+`post.space_crossings` and `story.space_travel`, do not have this condition,
+because a traveller may be on foot.
+
+The stage `story.mod_events` also runs under `state::has_mod_work`. The
+condition is true when a mod has something to hear or to do in this tick: an
+event, a request, a hook that works in every tick, an open screen of a mod, a
+trade that waits for its answer, or money that waits for a character who is
+away. It is also true while the campaign has anything about factions, while a
+move of two characters holds somebody, while somebody is unconscious, and in a
+project whose rule for a defeat is not to load a save. In a game without mods
+it is false in almost every tick, and then the stage does nothing.
+
+The core has one system in each of these twelve stages. Nine of them do
+something:
+
+- `craft_seats::vehicle_seats` puts characters into seats and lets them out.
+- `craft_stages::vehicle_controls` turns the command of the character who steers
+  into the controls of the craft.
+- `craft_pilots::vehicle_pilots` lets the AI pilots decide, each in every tenth
+  tick.
+- `craft_pilots::vehicle_steer` moves the controls of the crafts that have an AI
+  pilot. It also keeps the body of a companion in a seat still.
+- `craft_stages::vehicles` moves every craft with its handling model. A craft
+  without a handling model keeps its speed and its spin.
+- `craft_guns::vehicle_weapons` moves the shots of crafts, finds what they hit
+  first, and fires the guns whose button is held.
+- `craft_guns::vehicle_hits` takes points from the hulls and the parts that were
+  hit.
+- `craft_stages::vehicle_systems` runs the parts of each craft. The crew shares the
+  power, effects start and end, and parts get hot and cool down. The stage then works
+  out what the craft can do with the parts that work. After that, crafts dock and leave
+  their ports.
+- `craft_stages::attach` puts everything that is attached to a craft where the
+  craft is now.
+
+The systems of the three stages of space are empty and hold the place of their
+stage. `docs/VEHICLES.md` describes vehicles as a whole. The crates for vehicles and space add their own
+systems to these stages, in the set `StagePluginSet`, which runs after the
+core's system.
 
 The condition `on_authority` is checked before each authority-only system.
 The step's reason does not change during a tick, so every check in one tick
@@ -221,7 +282,7 @@ To add a system to the tick:
 1. Choose its position in the tuple in `build_schedule()` and add it there
    with `staged(system, Stage::X)`. Do not add `.run_if(on_authority)`.
 2. Add a row for `Stage::X` to the `stages!` table in
-   `crates/sim/src/world/stages.rs`, at the same position. The row names the
+   `crates/sim_world/src/stages.rs`, at the same position. The row names the
    ID, the phase and whether the system runs only on the authority.
 3. Add a row at the same position in the list `PINNED` of the approved
    tests (`crates/approved_tests/tests/suite/phase2a1_stages.rs`). The row names the
@@ -388,8 +449,96 @@ Snapshots and saves from before cell IDs were added receive deterministic cell I
 
 `Snapshot::cell_of` and `Snapshot::module_of` (and the matching methods on `SimWorld`) translate between module names and cell IDs across both the active cell and dormant cells. Script state (`script.left`), fog of war (`explored`), and the story's visited map stay keyed by module name; the cell ID is a second identifier for a module and does not replace its name.
 
+### Cells that turn and move
+Each cell of a universe has a frame (`sim_core::CellFrame`). The frame says where
+the cell's own coordinates lie. Its origin is a whole number of millimetres plus 0
+to 999 micrometres on each axis, seen from the parent cell. Its rotation is a
+fixed point quaternion (`DetQuat`). `Universe` uses only `+`, `-`, `*`, `/` and
+square roots for these, so every computer gets the same numbers.
+
+A frame can follow a craft (`FrameMotion::Anchored`). The inside of a ship is such
+a cell, and the ship itself flies in another cell. The floor of the inside stays
+level for everybody who walks in it, however the ship turns, because the
+characters are simulated in the coordinates of the inside.
+
+A portal joins two cells. `Portal::rest` has one conversion for each direction,
+with a rotation. When one of the two cells moves, `Portal::placed` works out the
+conversion of this tick from it.
+
+A dormant cell keeps its frame. When the craft that a frame follows is gone, or
+its cell is stored, the frame stays where it is.
+
+### Doorways between docked ships
+Two crafts that are docked get a doorway between their insides
+(`crates/sim/src/universe_docks.rs`). The doorway is a portal that nobody adds by
+hand. It follows from the two crafts alone, so a loaded game has the same one. It
+is closed while the port still draws the ship in, and it goes away when the ship
+leaves.
+
+### Seats inside a ship
+The inside of a ship and the ship are different cells, and the seats belong to the
+ship. A character who sits down moves from the inside to the ship's cell, and a
+character who stands up moves back (`crates/sim/src/universe_aboard.rs`). This
+happens at the start of the tick, before the cells are stepped. The places in the
+vehicle's record are right in both cells, because the middle of the inside is the
+middle of the ship.
+
+## The parts of an engine
+A program puts its simulation together with `sim_world::EngineBuilder`. Each crate
+has a function that adds what it has. `combat_builtin`, `vehicle_builtin`,
+`space_builtin` and `space_kotor` are the four crates of kjk that do this.
+
+- `plugin` names the crate and gives its version. Two players with different
+  versions cannot play together. The name starts with the name of the project,
+  such as `kjk.vehicles`. The same name cannot be added twice.
+- `several_cells` in the description of a crate says whether it works when several
+  areas are active at once. A program that wants several areas does not start with a
+  crate that does not, and the message names the crate.
+- `stages` adds systems to the stages in the table above. The same object can also give hooks
+  (`SimPlugin::hooks`). `NativeHooks` has one field for each function that a WASM module can offer,
+  so a crate can do everything that a mod can do, such as changing damage or prices, hearing events,
+  working at a fixed rate, and keeping values, tables and components in the save. The hooks run in
+  the same places and with the same limits as those of a mod.
+- A crate offers services with `NativeHooks::services`. Mods and other crates ask them by the name
+  of the interface, such as `my_crate.prices@1`. A mod that offers the same interface goes before
+  the crate. A mod does not name the interface of a crate in `[requires].interfaces`, because the
+  profile knows only the interfaces of mods. It asks `service_has` instead. A crate asks services
+  with `sim_core::services::Services`.
+- `NativeHooks::schema_version` is the version of what a crate keeps in the save. When a save has a
+  lower version, `NativeHooks::save_upgrade` converts it. A save with a higher version is refused.
+  A crate with the version 0 does not appear among the mods of a save.
+- `NativeHooks::players` is a rule that only a crate can give. It says how players in different
+  groups stand to each other, and it takes the place of the key `players` under `[session]`. It
+  knows the two characters, their groups and the area. The host asks it, and the answers travel to
+  the clients in the snapshot. When several crates have such a rule, the first one counts.
+- `combat_mode` adds a combat mode.
+- `registry` returns the registry of another API crate, such as the handling
+  models and AI pilots of `vehicle_api`, and the generators of star systems of
+  `space_api`. `sim_world` does not have to know these crates.
+
+A project outside kjk can leave out one of these crates or add its own, and it does
+not have to change a file of kjk for that. [`modding-sdk/native/README.md`](modding-sdk/native/README.md)
+explains how it makes its own game, kjk Studio and server with them.
+
+Only the programs and the crate with the checks (`vehicle_probes`) name these
+crates. The library of the game (`crates/game`) and the
+library of the editors (`crates/studio_core`) work with every engine, and also with one
+that has no vehicles and no star systems. The crate `content_catalog` makes the vehicles
+and the star systems of a level from the records of the engine and of the mods.
+
+The programs `kjk` and `kjk-studio` have two features for the crates. Both are on by
+default.
+
+- `vehicles` adds the vehicles and ships of kjk (`vehicle_builtin`).
+- `space` adds the star systems of kjk (`space_builtin`) and those of KOTOR and KOTOR 2
+  (`space_kotor`). It turns on `vehicles` too, because the traders in the star systems fly
+  the ships of kjk.
+
+The command `cargo build -p launcher --no-default-features --features combat-rtwp` builds
+kjk without both of them.
+
 ## Areas
-The files of `crates/sim/src` belong to four areas. `data/sim-areas.json`
+The files of `crates/sim/src` belong to five areas. `data/sim-areas.json`
 lists the files of each area.
 - `combat` is the combat rules. It contains `combat/` and these systems of
   `world/`: `sabers`, `strikes`, `grapples`, `powers`, `firing`, `bolts`,
@@ -401,6 +550,9 @@ lists the files of each area.
   the world systems that serve them. The combat arena and the console's
   cheats (`world/arena.rs`, `world/arena/edits.rs` and `world/cheats.rs`)
   are here too, because they make creatures from KOTOR's templates.
+- `vehicles` is vehicles and ships. It contains the files `world/crafts.rs` and
+  `world/craft_*.rs`, and the three files that join a ship with its inside
+  (`universe_aboard.rs`, `universe_docks.rs` and `universe_riders.rs`).
 - `shared` is the crate root, the world itself (`world.rs`,
   `world/state.rs`, `world/level.rs` and `world/stages.rs`), the snapshot,
   the save and replay formats, the input and the other small modules that
@@ -436,7 +588,7 @@ too. `crate::motion::HALF_WIDTH` therefore counts as a reference to
 `collision`. A path that names the crate root and then a name that
 `lib.rs` neither declares nor imports fails the test.
 
-On 2026-12-05 the counts were these:
+On 2026-12-05, before vehicles, the counts were these:
 
 | From \ to | combat | move_ja | world_kotor | shared |
 |---|---|---|---|---|
@@ -445,8 +597,8 @@ On 2026-12-05 the counts were these:
 | world_kotor | 43 | 16 | - | 70 |
 | shared | 14 | 6 | 16 | - |
 
-`data/sim-area-edges.json` pins the six counts between `combat`,
-`move_ja` and `world_kotor`. A reference into `shared` or out of it is not
+`data/sim-area-edges.json` pins the counts between `combat`, `move_ja`,
+`world_kotor` and `vehicles`. A reference into `shared` or out of it is not
 pinned. The test fails when a count is above its pin. A new reference from
 one area to another needs a reason in the pull request description, and
 the pull request raises the pin by hand. The test also fails when a count
@@ -467,6 +619,14 @@ ends with `/` names a module and every module under it. Any other entry
 names one module. `lib` is the crate root.
 
 ## Cross-platform check
+The workflow `sim-determinism` compares the results of Linux and Windows on x86-64
+with those of Linux and macOS on ARM. A pull request compares Linux on x86-64 with macOS on ARM.
+All four are compared for each push to `main`, when somebody starts the workflow by hand, and for a
+pull request with the label `cross-os`. The workflow makes the same run as below, and also the run
+of a ship (`cargo run -p vehicle_probes --example voyage`). The ship's run ends with a
+drive of 10 seconds for each of the other handling models. These are `hover`,
+`atmosphere`, `wheeled`, `walker` and `rail`.
+
 The approved test `sim_determinism` (docs/TESTS.md) runs the same run as
 `kjk sim determinism` and requires its final hash to be the one pinned in
 `bumps/SIM_HASH`: on Linux at every push to main and
@@ -478,13 +638,24 @@ determinism bug. Locally, `kjk sim determinism --expect <hash>` checks it.
 
 That run builds no level from the games' data, so the code that does is
 guarded by clippy instead: every crate that decides sim state or a level's
-digest (`sim`, `sim_core`, `collision`, `collision_odyssey`, `session`,
-`script_ncs`, `asset_odyssey`, `fmt_odyssey`) has a `clippy.toml` refusing the
+digest (`sim`, `sim_core`, `sim_world`, `collision`, `collision_odyssey`, `session`,
+`script_ncs`, `asset_odyssey`, `fmt_odyssey`, the crates `combat_*`, `vehicle_*` and
+`space_*`, and `server_port`) has a `clippy.toml` refusing the
 platform's `sin`, `cos`, `tan`, `acos`, `atan2`, `hypot`, `powf`, `exp` and
 `ln`, which round their last bits differently between C libraries. A
 level built with them had another digest on Windows than on macOS, and
 the Mac's saves were refused there. `collision::trig` is the portable
 trigonometry; `sqrt` and `+ - * /` are exact everywhere.
+
+A project that builds on kjk and has native crates of its own can copy
+[`modding-sdk/native/clippy.toml`](modding-sdk/native/clippy.toml) next to the `Cargo.toml` of each crate that decides
+sim state. `cargo clippy` then refuses the same functions there.
+
+An update of some dependencies can change a hash although no code of kjk changed.
+These are Wasmtime (docs/WASM.md, "Wasmtime"), the functions in `collision::trig` and
+`collision::libm`, and `lz4_flex`, whose sizes decide which form of a message is sent.
+After such an update, the workflow `sim-determinism` has to pass, and `kjk net probes`
+has to pass because it has the limits for the sizes of messages.
 
 ## Render reads no authority state
 Structural: outside `sim` the world, its components and `advance` do not

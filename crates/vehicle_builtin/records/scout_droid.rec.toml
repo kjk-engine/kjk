@@ -1,0 +1,30 @@
+schema = 1
+record = "kjk.vehicles:vehicle/scout_droid"
+
+# A small droid that hovers. A character steers it from a distance of at most 80 m and stays where
+# it stands. The droid of KOTOR 2's own scenes is another one, and its rules are as in the game.
+[fields]
+name = "Scout droid"
+mass_kg = 40
+hull = [{ at = [0.0, 0.0, 0.0], half = [0.28, 0.28, 0.28] }]
+# The games have no model of it, so it is drawn from these shapes.
+outside = [
+    { at = [0.0, 0.0, 0.0], half = [0.2, 0.2, 0.26], kind = "cylinder", along = "z", color = [0.42, 0.46, 0.52] },
+    { at = [0.0, 0.0, 0.0], half = [0.28, 0.28, 0.05], kind = "ring", along = "z", color = [0.6, 0.36, 0.18] },
+    { at = [0.2, 0.0, 0.08], half = [0.05, 0.08, 0.08], kind = "cylinder", color = [0.06, 0.09, 0.13] },
+    { at = [0.25, 0.0, 0.08], half = [0.01, 0.05, 0.05], kind = "cylinder", glows = true, color = [1.0, 0.35, 0.2] },
+    { at = [-0.05, 0.12, 0.28], half = [0.01, 0.01, 0.025], color = [0.3, 0.33, 0.38] },
+    { at = [0.0, 0.0, -0.28], half = [0.12, 0.12, 0.02], kind = "cylinder", along = "z", glows = true, color = [0.5, 0.74, 1.0] },
+]
+tuning = { air = "kjk.vehicles:handling/droid_hover" }
+hull_points = 60
+armour = "light"
+signature = 0.1
+
+[fields.seats.operator]
+kind = "operator"
+at = [0.25, 0.0, 0.08]
+remote_m = 80.0
+channels = ["flight"]
+camera = "chase"
+camera_at = [0.28, 0.0, 0.08]

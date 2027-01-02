@@ -1,0 +1,15 @@
+schema = 1
+record = "kjk.vehicles:pilot/regular"
+
+[fields]
+model = "fighter"
+sight_m = 6000.0
+reaction_ms = 500
+aim_error_deg = 0.8
+turn_share = 0.7
+fire_angle_deg = 2.5
+fire_range_share = 0.7
+break_m = 120.0
+break_ms = 3500
+chase_m = 450.0
+chaff_m = 600.0

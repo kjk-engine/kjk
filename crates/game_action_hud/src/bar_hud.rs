@@ -74,11 +74,12 @@ const STEALTH_ICON: &str = "i_mistealth";
 pub fn laid_kit(
     snapshot: &sim::Snapshot,
     level: &sim::Level,
-    sheets: (&sim::combat::Sheet, &sim::combat::Fighter),
+    (me, sheet, fighter): (sim::SimId, &sim::combat::Sheet, &sim::combat::Fighter),
     active: Option<&ActiveRules>,
 ) -> Option<sim::traps::LaidKit> {
     let book = active.map_or(&rules::DEFAULTS, |active| &*active.0);
-    sim::next_mine_kit(&snapshot.goods, level, sheets, snapshot.time_ms, book)
+    let kits = (&*snapshot.goods, me);
+    sim::next_mine_kit(kits, level, (sheet, fighter), snapshot.time_ms, book)
 }
 
 /// What the party has that the bar's slots show: the item each kind's
@@ -403,7 +404,7 @@ fn show_bar(
         let mine = laid_kit(
             snapshot,
             &swap.level,
-            (&sheet, fighter),
+            (entity.id, &sheet, fighter),
             active_rules.as_deref(),
         );
         let (now, devices) = with_bar(snapshot, own.0, &swap.level, |means, _| {

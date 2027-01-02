@@ -1,0 +1,32 @@
+[package]
+name = "server_port"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "The ports of a server without game files, which the server and the players' games make in the same way."
+
+# `kjk_server` hosts these ports and `game` shows them. Neither knows the other.
+[dependencies]
+asset_odyssey.workspace = true
+blake3.workspace = true
+collision.workspace = true
+content_catalog.workspace = true
+faction_api.workspace = true
+faction_builtin.workspace = true
+fmt_odyssey.workspace = true
+kjk_anim.workspace = true
+level_data.workspace = true
+net.workspace = true
+record.workspace = true
+session.workspace = true
+sim.workspace = true
+sim_core.workspace = true
+space_api.workspace = true
+universe_host.workspace = true
+vehicle_api.workspace = true
+vfs.workspace = true
+
+[lints]
+workspace = true

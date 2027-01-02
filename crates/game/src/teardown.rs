@@ -3,12 +3,24 @@
 //! rendering systems'. Each registers its teardown at the step where it
 //! runs, and the game runs every teardown of a step there, in the order
 //! the plugins registered them.
+//!
+//! **What a system remembers of a session.** The next session counts its
+//! cells, its characters and its scenes from the same numbers again, so
+//! what is left of the last one looks as if it belonged to the new one. A
+//! plugin creates such a resource with [`SessionResources`], which also
+//! empties it when the session ends. Nothing outside of a system can empty
+//! its `Local`s, so nothing of a session belongs in them, unless the system
+//! itself notices that another session began.
 
 use bevy::prelude::*;
 
 /// Where a teardown runs among the game's own steps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
+    /// The host and the client are gone, and no view is taken down yet: what
+    /// is registered with [`SessionResources`] becomes empty. A save that is
+    /// still written is on the disk before the menu lists the saves.
+    Session,
     /// First of the session's views: the warm-up stops, before the movies.
     Warmup,
     /// After the HUD's, before the blades' effects: the fights' effects.
@@ -40,6 +52,23 @@ pub fn add(app: &mut App, step: Step, teardown: Teardown) {
         .get_resource_or_init::<Teardowns>()
         .0
         .push((step, teardown));
+}
+
+/// Resources that belong to one session.
+pub trait SessionResources {
+    /// Creates the resource `T` like `App::init_resource`, and sets it to its
+    /// default again at the end of every session. Two plugins that need the
+    /// same resource can both do this.
+    fn init_session_resource<T: Resource + Default>(&mut self) -> &mut Self;
+}
+
+impl SessionResources for App {
+    fn init_session_resource<T: Resource + Default>(&mut self) -> &mut Self {
+        add(self, Step::Session, |world| {
+            world.insert_resource(T::default());
+        });
+        self.init_resource::<T>()
+    }
 }
 
 /// Runs every teardown registered for `step`, in the order of registration.

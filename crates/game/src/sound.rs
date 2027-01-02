@@ -19,7 +19,7 @@ use audio::wav::WavFile;
 use audio::{
     Bed, Bus, CAPTURE_RATE, Clip, Emitter, Holder, Listener, Mixer, Output, Sound, Stream,
 };
-pub use audio::{Channel, Falloff, Way, room};
+pub use audio::{Channel, Falloff, HullWay, Way, room};
 use bevy::prelude::*;
 use console::{AudioMarks, DumpDue, DumpFacts, GameClock, RunFolder};
 use sim::{Seat, SimId, Snapshot};
@@ -28,7 +28,9 @@ use vfs::resolver::Resolver;
 
 use crate::lifecycle_view::SceneCamera;
 use crate::scene::Headless;
+use crate::ship_sounds::{self, ShipMix, ShipSounds, SpaceSound};
 use crate::sim_host::{OwnSeat, PresentedSnapshot, Waited, shown_ms};
+use crate::teardown::SessionResources;
 use crate::viewer_ja::Files;
 
 pub mod round;
@@ -196,6 +198,8 @@ pub struct Cue {
     pub rate: f64,
     /// A sound object's, which may stand inside a wall (`walls::open_side`).
     pub object: bool,
+    /// How it comes through the hull of the ship that the listener is in.
+    pub hull: HullWay,
 }
 
 impl Cue {
@@ -212,6 +216,7 @@ impl Cue {
             gain: 1.0,
             rate: 1.0,
             object: false,
+            hull: HullWay::Direct,
         }
     }
 }
@@ -240,6 +245,8 @@ pub struct Hold {
     /// The player's own, which is where the listener is: no wall hides it, and
     /// it comes round none.
     pub own: bool,
+    /// How it comes through the hull of the ship that the listener is in.
+    pub hull: HullWay,
 }
 
 impl Hold {
@@ -254,6 +261,7 @@ impl Hold {
             rate: 1.0,
             object: false,
             own: false,
+            hull: HullWay::Direct,
         }
     }
 }
@@ -543,6 +551,7 @@ fn install_menu(app: &mut World) {
         started: Started::default(),
         one_shot: OneShotSlot::default(),
         walls: Walls::default(),
+        generation: 0,
     });
 }
 
@@ -721,6 +730,7 @@ pub fn install(app: &mut World, bank: Bank) {
         started: Started::default(),
         one_shot: OneShotSlot::default(),
         walls: Walls::default(),
+        generation: 0,
     });
     crate::ui_sounds::reset_bank(app);
 }
@@ -742,6 +752,8 @@ pub(crate) struct Mixing {
     started: Started,
     one_shot: OneShotSlot,
     walls: Walls,
+    /// The `SceneSwap::generation` of the scene that was heard last.
+    generation: u32,
 }
 
 impl Mixing {
@@ -852,6 +864,9 @@ impl Plugin for SoundPlugin {
             .init_resource::<HushAll>()
             .init_resource::<Now>()
             .init_resource::<Volumes>()
+            .init_session_resource::<ShipSounds>()
+            .init_session_resource::<ShipMix>()
+            .init_resource::<SpaceSound>()
             .init_resource::<RoomEcho>()
             .init_resource::<HeardBy>()
             .init_resource::<HeardRoom>()
@@ -859,9 +874,28 @@ impl Plugin for SoundPlugin {
             .init_resource::<Headphones>()
             .init_resource::<HeldListener>()
             // After the views have asked, in `PostUpdate`.
-            .add_systems(Last, (clock, find_ear, find_room, mix).chain().run_if(resource_exists::<Mixing>));
+            .add_systems(
+                Last,
+                (
+                    clock,
+                    find_ear,
+                    find_room,
+                    ship_sounds::play.in_set(crate::crafts_around::CraftViews),
+                    mix,
+                )
+                    .chain()
+                    .run_if(resource_exists::<Mixing>),
+            );
         install_menu(app.world_mut());
     }
+}
+
+/// Keeps the sound that started for a dump, and forgets the oldest one.
+fn note(cued: &mut std::collections::VecDeque<(f32, String)>, started: (f32, String)) {
+    if cued.len() == CUED_KEPT {
+        cued.pop_front();
+    }
+    cued.push_back(started);
 }
 
 /// The game's time the view shows, for `film`.
@@ -882,6 +916,11 @@ fn mix(
     time: Res<Time<Real>>,
     seat: Option<Res<OwnSeat>>,
     mut mixing: ResMut<Mixing>,
+    (behind, walls_behind, shut_doorways): (
+        Option<Res<crate::behind::People>>,
+        Option<Res<crate::doorway_walls::WallsBehind>>,
+        Option<Res<crate::doorways::ShutDoorways>>,
+    ),
     (mut cues, mut loops, mut beds, mut hush_all): (
         ResMut<Cues>,
         ResMut<Loops>,
@@ -895,7 +934,7 @@ fn mix(
         ResMut<Sounding>,
         ResMut<MixClock>,
     ),
-    mut heard_now: ResMut<Now>,
+    (mut heard_now, mut ships, space): (ResMut<Now>, ResMut<ShipMix>, Res<SpaceSound>),
     cameras: Query<&GlobalTransform, SceneCamera>,
     (mut facts, dump_due): (ResMut<DumpFacts>, Res<DumpDue>),
     (waited, showing): (Option<Res<Waited>>, Option<Res<crate::movie_view::Showing>>),
@@ -950,6 +989,7 @@ fn mix(
         hush.0.clear();
         hush_all.0.clear();
         heard_now.0.clear();
+        *ships = ShipMix::default();
         return;
     };
     // The mix moves to a new default device by itself. Each move is logged,
@@ -968,7 +1008,9 @@ fn mix(
         Headphones::On => true,
         Headphones::Automatic => mixer.on_headphones(),
     });
-    let kind = (held_room.0).or(room.0.map(|(_, kind)| kind));
+    let kind = (held_room.0)
+        .or(ships.room)
+        .or(room.0.map(|(_, kind)| kind));
     mixer.set_room(kind.unwrap_or(room::DRY));
     for (who, channel) in hush.0.drain(..) {
         mixer.stop(who.0, channel);
@@ -998,6 +1040,14 @@ fn mix(
             marks.0.push((now, capture.seconds()));
         }
     }
+    if let Some(swap) = &swap {
+        if let Some(step) = swap.step_since(mixing.generation) {
+            mixer.move_along(&|at| step.place_units(at), &|along| step.turn(along));
+            mixing.walls.move_along(&step);
+        }
+        mixing.generation = swap.generation;
+    }
+    let behind = |who: u32| (behind.as_ref()?.behind).get(&SimId(who)).copied();
     let current = presented.as_ref().map(|presented| presented.0.current());
     let stands = stands.0.as_ref();
     let camera = cameras.iter().next();
@@ -1043,6 +1093,10 @@ fn mix(
             rounds: floor.map(|floor| round::Rounds::new(floor, ear)),
             ear,
             eye,
+            behind: walls::Doorways {
+                open: walls_behind.as_deref(),
+                shut: shut_doorways.as_ref().map_or(&[], |shut| &shut.0),
+            },
         }
     });
     mixing.walls.enter(match (stands, &swap) {
@@ -1061,6 +1115,16 @@ fn mix(
         mixing.started.0.clear();
         mixing.one_shot.clear();
     }
+    // The sounds of ships go the same way as all others, through the hull first.
+    let ship_fact = dump_due.0.then(|| ships.fact(*space));
+    for (way, passage) in [HullWay::Own, HullWay::Outside]
+        .into_iter()
+        .zip(ships.passages)
+    {
+        mixer.set_passage(way, passage);
+    }
+    cues.0.append(&mut ships.cues);
+    loops.0.append(&mut ships.loops);
     for cue in cues.0.drain(..) {
         let Some(clip) = mixing.bank.clips.get(&cue.name) else {
             mixing.unknown.insert(cue.name);
@@ -1090,7 +1154,8 @@ fn mix(
         }
         let at = (cue.at * UNIT).to_array();
         let heard = (hearing.as_ref()).filter(|_| {
-            audio::spatial::placed(mixer.listener(), &emitter)
+            mixer.meets_walls(cue.hull)
+                && audio::spatial::placed(mixer.listener(), &emitter)
                 && audio::spatial::volume(mixer.listener(), &emitter) > 0.0
         });
         // Looked for out of earshot too: the listener may come nearer while it
@@ -1101,7 +1166,12 @@ fn mix(
             _ => at,
         };
         let falloff = cue.falloff;
-        let place = Place { at, core, falloff };
+        let place = Place {
+            at,
+            core,
+            falloff,
+            behind: cue.entity.and_then(|who| behind(who.0)),
+        };
         let reach = heard.map_or(Reach::default(), |hearing| hearing.begins(place));
         let sound = Sound {
             clip: clip.clone(),
@@ -1113,6 +1183,7 @@ fn mix(
             wall: reach.wall,
             heard_at: reach.heard_at.map(|at| at / UNIT),
             core: Vec3::from_array(core) / UNIT,
+            hull: cue.hull,
         };
         mixer.play_at(at_ms, sound);
         match mixing.asked.get_mut(stem) {
@@ -1121,10 +1192,7 @@ fn mix(
                 mixing.asked.insert(stem.to_string(), 1);
             }
         }
-        if mixing.cued.len() == CUED_KEPT {
-            mixing.cued.pop_front();
-        }
-        mixing.cued.push_back((cue.ms, cue.name));
+        note(&mut mixing.cued, (cue.ms, cue.name));
     }
     for entry in heard_now.0.drain(..) {
         let Some(clip) = mixing.bank.clips.get(&entry.name) else {
@@ -1148,11 +1216,9 @@ fn mix(
             wall: 0.0,
             heard_at: None,
             core: Vec3::ZERO,
+            hull: HullWay::Direct,
         });
-        if mixing.cued.len() == CUED_KEPT {
-            mixing.cued.pop_front();
-        }
-        mixing.cued.push_back((now as f32, entry.name));
+        note(&mut mixing.cued, (now as f32, entry.name));
     }
     // The walls before each loop held and each sound playing.
     let mut holds = std::mem::take(&mut loops.0);
@@ -1182,11 +1248,14 @@ fn mix(
             walls::Held {
                 name: &hold.name,
                 who: hold.who,
-                own: hold.own,
+                own: hold.own || !mixer.meets_walls(hold.hull),
                 place: Place {
                     at,
                     core,
                     falloff: hold.falloff,
+                    behind: (hold.who)
+                        .and_then(|who| u32::try_from(who).ok())
+                        .and_then(&behind),
                 },
                 heard,
             }
@@ -1202,6 +1271,7 @@ fn mix(
                     core: (who.and_then(|who| chest(current, SimId(who))))
                         .unwrap_or_else(|| (sound.core * UNIT).to_array()),
                     falloff: sound.emitter.falloff,
+                    behind: sound.emitter.entity.and_then(&behind),
                 },
                 reach: Reach {
                     wall: sound.wall,
@@ -1226,6 +1296,7 @@ fn mix(
             rate: hold.rate,
             wall: reach.wall,
             heard_at: reach.heard_at.map(|at| at / UNIT),
+            hull: hold.hull,
         };
         mixer.hold(&hold.name, &mixing.bank.clips[&hold.name], holder);
     }
@@ -1257,6 +1328,7 @@ fn mix(
             "started": mixer.counts().0,
             "unheard": mixer.counts().1,
             "listener": mixer.listener().origin.to_array(),
+            "ships": ship_fact,
             "ear": by.ear.map(|ear| ear.to_array()),
             "room": room.0.map(|(at, kind)| {
                 serde_json::json!({

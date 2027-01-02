@@ -19,8 +19,16 @@ use std::collections::BTreeMap;
 use super::state::State;
 use super::{Library, workbench};
 use crate::action::Action;
-use crate::inventory::{Goods, Item, ItemFacts, PARTY, Terms, Trade, multiplied, price, slots};
+use crate::inventory::{Goods, Item, ItemFacts, Terms, Trade, multiplied, price, slots};
 use crate::notice::Notice;
+
+/// An item that a player bought or sold.
+pub(crate) struct Bargain {
+    pub store: u32,
+    pub template: String,
+    pub price: i32,
+    pub is_buying: bool,
+}
 
 impl State {
     /// `player` trades with `store` from now on, on `terms` with `bonus`
@@ -31,12 +39,14 @@ impl State {
             markdown: terms.markdown.saturating_add(bonus.1),
             ..terms
         };
+        self.quotes.remove(&player);
         self.trades.insert(player, Trade { store, terms });
     }
 
     /// `player`'s trade ends, as its Leave ends it: the store's screen
     /// closes as the goods no longer list it. Whether it had one.
     pub(crate) fn end_trade(&mut self, player: u32) -> bool {
+        self.quotes.remove(&player);
         self.trades.remove(&player).is_some()
     }
 
@@ -48,8 +58,9 @@ impl State {
         library: &Library,
         player: u32,
         action: Action,
-    ) -> Result<workbench::Acquired, Notice> {
+    ) -> Result<(workbench::Acquired, Option<Bargain>), Notice> {
         let catalog = library.items();
+        let nothing = (workbench::Acquired::default(), None);
         let (store, item, buying) = match action {
             Action::Buy { store, item } => (store, item, true),
             Action::Sell { store, item } => (store, item, false),
@@ -61,9 +72,9 @@ impl State {
                 {
                     self.end_trade(player);
                 }
-                return Ok(workbench::Acquired::default());
+                return Ok(nothing);
             }
-            _ => return Ok(workbench::Acquired::default()),
+            _ => return Ok(nothing),
         };
         let terms = self
             .trades
@@ -71,10 +82,11 @@ impl State {
             .filter(|trade| trade.store == store)
             .ok_or(Notice::NoTrade)?
             .terms;
+        let pack = self.pack_of(player);
         let (from, to, open, percent) = if buying {
-            (store, PARTY, terms.sells, terms.markup)
+            (store, pack, terms.sells, terms.markup)
         } else {
-            (PARTY, store, terms.buys, terms.markdown)
+            (pack, store, terms.buys, terms.markdown)
         };
         let value = self
             .items
@@ -85,21 +97,27 @@ impl State {
                     && (buying || !offered.plot)
             })
             .and_then(|offered| self.item_facts(catalog, &offered.template))
-            .map(|facts| self.value(facts))
+            .map(|facts| (self.value(facts), facts.template.clone()))
             .ok_or(Notice::NotForSale)?;
-        let paid = price(value, percent);
-        if buying && self.gold < paid {
+        let (value, template) = value;
+        let paid = self
+            .price_in_trade(player, buying, &template, price(value, percent))
+            .ok_or(Notice::NotForSale)?;
+        let purse = self.payer(player);
+        if buying && self.gold_of(purse) < paid {
             return Err(Notice::CannotAfford);
         }
         if !self.hand_over(catalog, item, to) {
             return Err(Notice::NotForSale);
         }
-        self.gold = if buying {
-            self.gold - paid
-        } else {
-            self.gold.saturating_add(paid)
+        self.add_gold(purse, if buying { -paid } else { paid });
+        let bargain = Bargain {
+            store,
+            template,
+            price: paid,
+            is_buying: buying,
         };
-        Ok(self.pool_carried(library, PARTY))
+        Ok((self.pool_carried(library, pack), Some(bargain)))
     }
 
     /// What players see of the items in play: the gold, the items the
@@ -119,8 +137,7 @@ impl State {
         module: &str,
     ) -> Goods {
         let stores = self.trades.values().map(|trade| trade.store);
-        let whole = [PARTY]
-            .into_iter()
+        let whole = (self.packs().into_iter())
             .chain(members.iter().copied())
             .chain(stores);
         let mut items: BTreeMap<u32, &Item> = whole
@@ -160,13 +177,16 @@ impl State {
                 .iter()
                 .map(|(row, multiplier)| (*row, *multiplier))
                 .collect(),
-            known: self.known.clone(),
+            known: (*self.known).clone(),
             empty: containers
                 .iter()
                 .copied()
                 .filter(|container| self.loot(*container).next().is_none())
                 .collect(),
-            seen_templates: self.seen_templates.clone(),
+            seen_templates: (*self.seen_templates).clone(),
+            purses: self.player_purses(),
+            packs: self.player_packs(),
+            offers: self.offers(),
         }
     }
 

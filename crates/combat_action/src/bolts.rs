@@ -101,7 +101,8 @@ pub fn fly(
                     in_party(avatar, &fighting.0),
                 )
             }),
-    );
+    )
+    .with_rivals(&reputation.0);
     let mut actors: Vec<_> = actors.iter_mut().collect();
     actors.sort_by_key(|(id, ..)| id.0);
     let origins: Vec<(SimId, [f32; 3])> = actors

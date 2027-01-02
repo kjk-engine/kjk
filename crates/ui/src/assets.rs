@@ -15,7 +15,7 @@ use fmt_odyssey::CodePage;
 use fmt_odyssey::ResType;
 use fmt_odyssey::gui::Gui;
 
-use crate::layout_files;
+use crate::{layout_files, screen_files};
 use fmt_odyssey::texture::{Texture, texture_txi};
 use fmt_odyssey::tlk::Tlk;
 use fmt_odyssey::twoda::TwoDa;
@@ -34,19 +34,22 @@ pub enum Surface {
     Hud,
     /// Cinematic conversation overlay (`replaces = ["ui.dialog"]`, layout `ui/dialog.toml`).
     Dialog,
+    /// The lines about the vehicle that the player sits in (`replaces = ["ui.vehicle_hud"]`,
+    /// layout `ui/vehicle_hud.toml`).
+    VehicleHud,
+    /// What mods add to the display of a vehicle (`crate::vehicle_lines`). No mod can replace it,
+    /// so it is not in [`Self::ALL`].
+    VehicleLines,
 }
 
 impl Surface {
     /// Every replaceable built-in surface.
-    pub const ALL: [Surface; 2] = [Surface::Hud, Surface::Dialog];
+    pub const ALL: [Surface; 3] = [Surface::Hud, Surface::Dialog, Surface::VehicleHud];
 
-    /// Parses a manifest `replaces` identifier (`"ui.hud"`, `"ui.dialog"`).
+    /// Parses a manifest `replaces` identifier (`"ui.hud"`, `"ui.dialog"`,
+    /// `"ui.vehicle_hud"`).
     pub fn parse(raw: &str) -> Option<Surface> {
-        match raw {
-            "ui.hud" => Some(Surface::Hud),
-            "ui.dialog" => Some(Surface::Dialog),
-            _ => None,
-        }
+        Surface::ALL.into_iter().find(|own| own.as_str() == raw)
     }
 
     /// Canonical manifest identifier for this surface.
@@ -54,6 +57,8 @@ impl Surface {
         match self {
             Surface::Hud => "ui.hud",
             Surface::Dialog => "ui.dialog",
+            Surface::VehicleHud => "ui.vehicle_hud",
+            Surface::VehicleLines => "ui.vehicle_lines",
         }
     }
 
@@ -62,19 +67,15 @@ impl Surface {
         match self {
             Surface::Hud => "hud",
             Surface::Dialog => "dialog",
+            Surface::VehicleHud => "vehicle_hud",
+            Surface::VehicleLines => crate::vehicle_lines::LAYOUT,
         }
     }
 
-    /// Resolves a standalone layout stem (`"hud"`, `"dialog"`) back to its
-    /// [`Surface`], if any.
+    /// Resolves a standalone layout stem (`"hud"`, `"dialog"`, `"vehicle_hud"`)
+    /// back to its [`Surface`], if any.
     pub fn from_layout_name(name: &str) -> Option<Surface> {
-        if name.eq_ignore_ascii_case("hud") {
-            Some(Surface::Hud)
-        } else if name.eq_ignore_ascii_case("dialog") {
-            Some(Surface::Dialog)
-        } else {
-            None
-        }
+        (Surface::ALL.into_iter()).find(|own| name.eq_ignore_ascii_case(own.layout_name()))
     }
 }
 
@@ -1274,6 +1275,10 @@ impl GuiAssets {
         &self,
         name: &str,
     ) -> Result<(Gui, Source, Option<layout_files::Dock>), String> {
+        if let Some(id) = name.strip_prefix(screen_files::PREFIX) {
+            let gui = self.mod_screen_layout(id)?;
+            return Ok((gui, Source::Skin, None));
+        }
         if let Some(read) = layout_files::standalone_text(name) {
             let (gui, dock) = self.standalone_layout(read?)?;
             return Ok((gui, Source::Skin, dock));
@@ -1286,6 +1291,31 @@ impl GuiAssets {
         let mut gui = self.skin_layout(name)?;
         self.override_layout(name, &mut gui)?;
         Ok((gui, Source::Skin, None))
+    }
+
+    /// The screens of the mods (`ui/screens/<name>.toml`), in the order of
+    /// the mods. A file with a fault is left out, and `layout_errors` tells
+    /// of it.
+    pub fn mod_screens(&self) -> Vec<screen_files::ScreenFile> {
+        let tokens = self.tokens.as_layout_tokens();
+        let (screens, faults) = screen_files::of_layers(&self.base.mod_layers, &tokens);
+        for fault in faults {
+            self.record_layout_error(fault);
+        }
+        screens
+    }
+
+    /// The layout of the screen `id` of a mod, such as `my-mod:market`.
+    fn mod_screen_layout(&self, id: &str) -> Result<Gui, String> {
+        let (owner, name) = id.split_once(':').ok_or("the screen has no mod")?;
+        let tokens = self.tokens.as_layout_tokens();
+        let screen = screen_files::of_mod(&self.base.mod_layers, (owner, name), &tokens)?;
+        let label = format!("{owner}/{}{name}.toml", screen_files::FOLDER);
+        let gui = layout_files::standalone_gui(&label, &screen.layout, &tokens, &mut |part| {
+            self.skin_layout(part)
+        })?;
+        self.check_fonts(&label, &gui, &tokens, None)?;
+        Ok(gui)
     }
 
     /// Whether kjk's overrides of KOTOR's layouts are applied from now on.
@@ -1511,18 +1541,23 @@ impl GuiAssets {
                 }
             }
         }
-        // Enabled mod `ui/<name>.toml` override layers apply unconditionally,
-        // regardless of `ui.layout_overrides`, with per-layer error isolation
-        // and field-level conflict diagnostics. Standalone surface replacements
-        // (`layout = "..."`) are skipped cleanly by the shared resolver.
-        let (_standalone, overrides, _last_error) = self.resolve_mod_layout_layers(name, &tokens);
+        self.apply_mod_overrides(name, gui, &tokens);
+        Ok(())
+    }
+
+    /// Applies the override layers `ui/<name>.toml` of the enabled mods to `gui`. They apply
+    /// regardless of `ui.layout_overrides`, with per-layer error isolation and field-level
+    /// conflict diagnostics. Standalone surface replacements (`layout = "..."`) are skipped
+    /// cleanly by the shared resolver.
+    fn apply_mod_overrides(&self, name: &str, gui: &mut Gui, tokens: &layout_files::Tokens) {
+        let (_standalone, overrides, _last_error) = self.resolve_mod_layout_layers(name, tokens);
         if !overrides.is_empty() {
             let refs: Vec<(&str, &str, &layout_files::File)> = overrides
                 .iter()
                 .map(|(id, label, file)| (id.as_str(), label.as_str(), file))
                 .collect();
             let (conflicts, errors) =
-                layout_files::apply_parsed_mod_layers(gui, name, &refs, &tokens, &mut |part| {
+                layout_files::apply_parsed_mod_layers(gui, name, &refs, tokens, &mut |part| {
                     self.skin_layout(part)
                 });
             for conflict in conflicts {
@@ -1532,7 +1567,19 @@ impl GuiAssets {
                 self.record_layout_error(error);
             }
         }
-        Ok(())
+    }
+
+    /// The parts of the game's display of a vehicle, as the mods have changed them.
+    pub fn vehicle_lines(&self) -> Result<crate::vehicle_lines::VehicleLines, String> {
+        use crate::vehicle_lines::{LAYOUT, TEXT, VehicleLines};
+        let tokens = self.tokens.as_layout_tokens();
+        let file = layout_files::parse(LAYOUT, TEXT, &tokens)?;
+        let own = layout_files::standalone_gui(LAYOUT, &file, &tokens, &mut |part| {
+            self.skin_layout(part)
+        })?;
+        let mut gui = own.clone();
+        self.apply_mod_overrides(LAYOUT, &mut gui, &tokens);
+        Ok(VehicleLines::of(&own, gui))
     }
 
     /// Every font that the design tokens and `gui`'s controls name draws

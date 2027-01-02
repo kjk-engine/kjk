@@ -405,7 +405,7 @@ fn grade(
             .installer
             .as_ref()
             .zip(module)
-            .and_then(|(installer, module)| installer.resolver(&module).ok())
+            .and_then(|(installer, module)| installer.resolver_of_place(&module).ok())
             .and_then(|resolver| resolver.two_da("videoeffects"))
             .map(|table| {
                 (0..table.cells.len())

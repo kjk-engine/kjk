@@ -1,0 +1,130 @@
+# The galaxy. A generator fills it with star systems. The two systems in which the player begins
+# and one that is far away are written by hand.
+schema = 1
+
+[[records]]
+record = "frontier:galaxy/reach"
+[records.fields]
+name = "The Reach"
+# The planets of KOTOR 2 and the star systems of kjk are not in this game.
+replaces_others = true
+generator = "kjk.space:frontier"
+generator_version = 1
+seed = 4_207
+travel = "frontier:travel/drive"
+
+# A ship can jump 10 light years. With a better jump drive it gets farther, because the range is
+# divided by the number `jump_drive` of the drive.
+[[records]]
+record = "frontier:travel/drive"
+[records.fields]
+model = "hyperdrive"
+range_light_years = 10
+range_by_drive = 1
+light_years_per_s = 0.5
+least_s = 12
+most_s = 40
+danger_thousandths = 15
+
+# Haven, where the player begins.
+[[records]]
+record = "frontier:system/haven"
+[records.fields]
+name = "Haven"
+galaxy = "frontier:galaxy/reach"
+galaxy_km = [0, 0, 0]
+stars = ["frontier:body/haven_sun"]
+
+[[records]]
+record = "frontier:body/haven_sun"
+[records.fields]
+name = "Haven's Sun"
+kind = "star"
+radius_km = 690_000
+space_radius_km = 8_000_000
+
+[[records]]
+record = "frontier:body/haven_prime"
+[records.fields]
+name = "Haven Prime"
+kind = "planet"
+parent = "frontier:body/haven_sun"
+radius_km = 6_100
+space_radius_km = 60_000
+orbit = { radius_km = 140_000_000, period_days = 350, phase_deg = 15 }
+spin = { period_h = 26, tilt_deg = 12 }
+
+[[records]]
+record = "frontier:station/haven_dock"
+[records.fields]
+name = "Haven Dock"
+parent = "frontier:body/haven_prime"
+vehicle = "kjk.vehicles:vehicle/waystation"
+# The ship of the player waits here.
+first_ship = "frontier:vehicle/pathfinder"
+space_radius_km = 100
+orbit = { radius_km = 22_000, period_days = 0.5, phase_deg = 90 }
+
+# Forge is 8 light years away from Haven, so every ship can jump there.
+[[records]]
+record = "frontier:system/forge"
+[records.fields]
+name = "Forge"
+galaxy = "frontier:galaxy/reach"
+galaxy_km = [75_685_843_780_648, 0, 0]
+stars = ["frontier:body/forge_sun"]
+
+[[records]]
+record = "frontier:body/forge_sun"
+[records.fields]
+name = "Forge's Sun"
+kind = "star"
+radius_km = 410_000
+space_radius_km = 6_000_000
+
+[[records]]
+record = "frontier:body/anvil"
+[records.fields]
+name = "Anvil"
+kind = "planet"
+parent = "frontier:body/forge_sun"
+radius_km = 4_300
+space_radius_km = 45_000
+orbit = { radius_km = 88_000_000, period_days = 210, phase_deg = 200 }
+spin = { period_h = 40, tilt_deg = 3 }
+
+[[records]]
+record = "frontier:station/forge_yard"
+[records.fields]
+name = "Forge Yard"
+parent = "frontier:body/anvil"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 17_000, period_days = 0.4, phase_deg = 40 }
+
+# Ember is 14 light years away from Haven and 6 from Forge. A ship with the usual drive goes there
+# by way of Forge. A ship with a better drive jumps there from Haven.
+[[records]]
+record = "frontier:system/ember"
+[records.fields]
+name = "Ember"
+galaxy = "frontier:galaxy/reach"
+galaxy_km = [132_450_226_616_134, 0, 0]
+stars = ["frontier:body/ember_sun"]
+
+[[records]]
+record = "frontier:body/ember_sun"
+[records.fields]
+name = "Ember's Sun"
+kind = "star"
+radius_km = 240_000
+space_radius_km = 4_000_000
+
+[[records]]
+record = "frontier:station/ember_rest"
+[records.fields]
+name = "Ember Rest"
+parent = "frontier:body/ember_sun"
+vehicle = "kjk.vehicles:vehicle/waystation"
+space_radius_km = 100
+orbit = { radius_km = 31_000_000, period_days = 90, phase_deg = 300 }

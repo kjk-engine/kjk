@@ -1,0 +1,120 @@
+schema = 1
+
+# The mine of Peragus is built on an asteroid. KOTOR 2 shows the whole of it only in films and has no
+# model of it, so it is drawn from shapes.
+[[records]]
+record = "kjk.space:vehicle/peragus_mine"
+[records.fields]
+name = "Peragus Mining Facility"
+mass_kg = 9000000000
+hull = [
+    # The asteroid.
+    { at = [58.0, 0.0, -28.0], half = [54.0, 66.0, 42.0] },
+    { at = [-110.0, 4.0, -28.0], half = [60.0, 66.0, 44.0] },
+    { at = [-30.0, 0.0, -28.0], half = [54.0, 94.0, 62.0] },
+    { at = [-30.0, 76.0, -42.0], half = [44.0, 40.0, 34.0] },
+    { at = [10.0, -82.0, -44.0], half = [46.0, 40.0, 32.0] },
+    { at = [-26.0, 0.0, -83.0], half = [48.0, 40.0, 33.0] },
+    # The mine.
+    { at = [18.0, 0.0, 51.0], half = [66.0, 34.0, 13.0] },
+    { at = [48.0, -48.0, 50.0], half = [34.0, 24.0, 10.0] },
+    { at = [-6.0, 0.0, 78.0], half = [13.0, 13.0, 15.0] },
+    { at = [-80.0, 40.0, 50.0], half = [30.0, 12.0, 12.0] },
+    { at = [-80.0, -40.0, 50.0], half = [30.0, 12.0, 12.0] },
+    { at = [120.0, 0.0, 52.0], half = [38.0, 4.0, 4.0] },
+    { at = [166.0, 0.0, 52.0], half = [9.0, 2.0, 2.0] },
+]
+outside = [
+    # The asteroid.
+    { at = [38.0, 0.0, -28.0], half = [76.0, 100.0, 66.0], kind = "cylinder", front = [0.5, 0.45], turn_deg = [4.0, 0.0, 9.0], color = [0.3, 0.26, 0.22] },
+    { at = [-100.0, 4.0, -28.0], half = [72.0, 100.0, 66.0], kind = "cylinder", front = [0.42, 0.5], turn_deg = [176.0, 0.0, 9.0], color = [0.3, 0.26, 0.22] },
+    { at = [-34.0, 52.0, -36.0], half = [58.0, 70.0, 50.0], kind = "cylinder", front = [0.5, 0.55], turn_deg = [68.0, -10.0, 14.0], color = [0.24, 0.21, 0.18] },
+    { at = [6.0, -58.0, -38.0], half = [60.0, 74.0, 46.0], kind = "cylinder", front = [0.55, 0.5], turn_deg = [-78.0, -12.0, -10.0], color = [0.24, 0.21, 0.18] },
+    { at = [-24.0, 0.0, -72.0], half = [38.0, 66.0, 84.0], kind = "cylinder", front = [0.45, 0.5], turn_deg = [20.0, -78.0, 0.0], color = [0.24, 0.21, 0.18] },
+    { at = [-108.0, -34.0, 2.0], half = [44.0, 46.0, 38.0], kind = "cylinder", front = [0.45, 0.5], turn_deg = [205.0, 16.0, 0.0], color = [0.3, 0.26, 0.22] },
+    { at = [74.0, 34.0, -52.0], half = [42.0, 46.0, 36.0], kind = "cylinder", front = [0.5, 0.5], turn_deg = [32.0, -16.0, 20.0], color = [0.3, 0.26, 0.22] },
+    { at = [-70.0, 58.0, 14.0], half = [24.0, 34.0, 24.0], kind = "cylinder", front = [0.4, 0.4], turn_deg = [110.0, 48.0, 0.0], color = [0.24, 0.21, 0.18] },
+    # The decks of the mine, with the tower of the administration.
+    { at = [18.0, 0.0, 49.0], half = [66.0, 34.0, 11.0], color = [0.44, 0.44, 0.43] },
+    { at = [10.0, 0.0, 61.5], half = [48.0, 24.0, 2.5], color = [0.3, 0.31, 0.32] },
+    { at = [-6.0, 0.0, 74.0], half = [13.0, 13.0, 11.0], color = [0.44, 0.44, 0.43] },
+    { at = [-6.0, 0.0, 88.0], half = [10.0, 10.0, 4.0], front = [0.8, 0.7], color = [0.3, 0.31, 0.32] },
+    { at = [-6.0, 0.0, 81.0], half = [13.2, 13.2, 1.0], glows = true, color = [1.0, 0.84, 0.55] },
+    { at = [18.0, 34.0, 52.0], half = [58.0, 0.3, 0.8], glows = true, color = [1.0, 0.84, 0.55], both_sides = true },
+    # The hangar, which is open to space.
+    { at = [48.0, -48.0, 50.0], half = [34.0, 23.0, 10.0], color = [0.44, 0.44, 0.43] },
+    { at = [48.0, -71.2, 49.0], half = [24.0, 0.5, 6.0], color = [0.06, 0.06, 0.07] },
+    { at = [48.0, -71.6, 56.0], half = [25.0, 0.5, 0.7], glows = true, color = [0.55, 0.78, 1.0] },
+    { at = [48.0, -71.6, 42.4], half = [25.0, 0.5, 0.7], glows = true, color = [0.55, 0.78, 1.0] },
+    # The tanks with the fuel, and the pipes to them.
+    { at = [-80.0, 40.0, 50.0], half = [30.0, 12.0, 12.0], kind = "cylinder", color = [0.5, 0.32, 0.18], both_sides = true },
+    { at = [-80.0, 40.0, 50.0], half = [4.0, 12.5, 12.5], kind = "ring", color = [0.3, 0.31, 0.32], both_sides = true },
+    { at = [-48.0, 24.0, 47.0], half = [22.0, 2.0, 2.0], turn_deg = [-35.0, 0.0, 0.0], color = [0.3, 0.31, 0.32], both_sides = true },
+    # The arm at which the Harbinger docks.
+    { at = [120.0, 0.0, 52.0], half = [38.0, 4.0, 4.0], color = [0.44, 0.44, 0.43] },
+    { at = [166.0, 0.0, 52.0], half = [9.0, 2.0, 2.0], color = [0.3, 0.31, 0.32] },
+    { at = [122.0, 4.05, 53.0], half = [30.0, 0.1, 0.4], glows = true, color = [1.0, 0.84, 0.55], both_sides = true },
+    { at = [174.6, 0.0, 52.0], half = [0.45, 2.06, 2.06], color = [0.5, 0.32, 0.18] },
+    # The shield generators and the reactor.
+    { at = [-6.0, 0.0, 95.0], half = [5.0, 5.0, 3.5], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+    { at = [-6.0, 0.0, 96.4], half = [5.3, 5.3, 0.42], kind = "cylinder", along = "z", glows = true, color = [0.45, 0.75, 1.0] },
+    { at = [-26.0, 0.0, -116.0], half = [10.0, 10.0, 7.0], kind = "cylinder", along = "z", color = [0.36, 0.38, 0.42] },
+]
+# The story needs the station, so its hull never has less than a quarter of its points.
+hull_points = 200000
+least_hull_points = 50000
+armour = "heavy"
+shield_sides = "quadrants"
+spared = true
+sensors_m = 8000.0
+# The workshop repairs every ship that is docked.
+repairs_docked = true
+signature = 3.0
+
+[records.fields.hardpoints.dock]
+order = 0
+kinds = ["dock"]
+size = 3
+at = [175.0, 0.0, 52.25]
+half = [0.5, 0.8, 1.25]
+
+# The port leads into an airlock that the area has only in a world with flights (the folder `areas`).
+
+[records.fields.hardpoints.shield]
+name = "Shield generator"
+order = 1
+kinds = ["shield"]
+size = 4
+at = [-6.0, 0.0, 95.0]
+half = [5.0, 5.0, 3.5]
+
+[records.fields.hardpoints.reactor]
+name = "Reactor"
+order = 2
+kinds = ["reactor"]
+size = 2
+at = [-26.0, 0.0, -118.0]
+half = [10.0, 10.0, 5.0]
+
+[records.fields.loadout]
+shield = "kjk.vehicles:part/heavy_shield"
+reactor = "kjk.vehicles:part/small_reactor"
+
+# A crew member without a body repairs the parts.
+[records.fields.seats.engineer]
+order = 0
+kind = "engineer"
+at = [0.0, 0.0, 0.0]
+channels = ["repair"]
+crew_skill = 8
+locked = true
+exits = [[0.0, 0.0, 0.0]]
+
+[[records]]
+record = "kjk.space:port/peragus_mine_dock"
+[records.fields]
+station = "kjk.space:station/peragus_mine"
+hardpoint = "dock"
+site = "kjk.space:site/peragus_administration"
+at = [46.2, -78.4, 12.46]
+facing_deg = 90.0

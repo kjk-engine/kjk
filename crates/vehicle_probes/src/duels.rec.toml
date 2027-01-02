@@ -1,0 +1,144 @@
+# How well the ships of the fights in `matchups.rs` hit each other. The numbers come from the
+# 2,000 full fights of each matchup. Records for kjk's own ships and pilots are in
+# `vehicle_builtin`.
+schema = 1
+
+[[records]]
+record = "probe.fights:duel/courier_regular_fighter"
+[records.fields]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+target = "probe.fights:vehicle/fighter"
+turn_s = 27.6
+meet_s = 5.6
+keeps_s = 10000
+pass = { points = 220.00, hit = 220.0, runs = [220, 220, 220, 220, 220], lasts = [0.0, 0.0, 0.0, 0.0, 0.0] }
+held = { points = 327.58, hit = 202.1, runs = [220, 220, 220, 220, 362], lasts = [0.1, 0.1, 0.1, 0.1, 2.9] }
+late = { points = 177.51, hit = 85.4, runs = [88, 220, 220, 226, 378], lasts = [0.3, 0.1, 0.1, 0.1, 2.1] }
+duel = { points = 21.89, hit = 217.0, runs = [220, 220, 220, 242, 441], lasts = [0.0, 0.0, 0.0, 0.0, 3.5] }
+beside = { points = 0.01, hit = 60.5, runs = [61, 61, 61, 89, 220], lasts = [0.0, 0.0, 0.1, 0.1, 0.0] }
+
+[[records]]
+record = "probe.fights:duel/courier_poor_courier"
+[records.fields]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "probe.fights:pilot/poor"
+target = "kjk.vehicles:vehicle/courier"
+turn_s = 39.4
+meet_s = 9.1
+keeps_s = 48
+pass = { points = 228.78, hit = 164.6, runs = [195, 220, 220, 220, 263], lasts = [0.0, 0.3, 0.3, 0.3, 0.4] }
+open = { points = 0.85, hit = 76.1, runs = [77, 169, 220, 228, 380], lasts = [0.1, 0.7, 0.4, 0.4, 2.5] }
+held = { points = 211.36, hit = 143.5, runs = [185, 220, 220, 220, 352], lasts = [0.0, 0.1, 0.1, 0.1, 3.5] }
+late = { points = 190.88, hit = 105.1, runs = [127, 220, 220, 238, 430], lasts = [1.5, 0.2, 0.2, 0.3, 3.6] }
+duel = { points = 5.83, hit = 214.2, runs = [219, 220, 220, 220, 240], lasts = [0.0, 0.0, 0.0, 0.0, 0.0] }
+beside = { points = 0.20, hit = 130.9, runs = [131, 131, 220, 220, 221], lasts = [0.0, 0.3, 0.0, 0.0, 0.0] }
+busy = { points = 12.82, hit = 55.4, runs = [179, 220, 251, 410, 729], lasts = [0.1, 0.3, 0.4, 3.3, 6.3] }
+
+[[records]]
+record = "probe.fights:duel/freighter_regular_fighter"
+[records.fields]
+ship = "kjk.vehicles:vehicle/freighter"
+pilot = "kjk.vehicles:pilot/regular"
+target = "probe.fights:vehicle/fighter"
+turn_s = 23.4
+meet_s = 3.3
+keeps_s = 10000
+pass = { points = 249.74, hit = 25.0, runs = [53, 183, 219, 247, 305], lasts = [0.2, 1.1, 1.2, 1.2, 1.3] }
+late = { points = 434.17, hit = 25.0, runs = [115, 263, 377, 428, 509], lasts = [0.7, 1.6, 2.2, 2.2, 2.2] }
+duel = { points = 18.92, hit = 25.0, runs = [50, 122, 178, 235, 338], lasts = [0.3, 0.9, 1.1, 1.3, 1.5] }
+beside = { points = 49.93, hit = 25.0, runs = [127, 341, 418, 446, 483], lasts = [1.2, 3.1, 3.8, 3.8, 3.9] }
+
+[[records]]
+record = "probe.fights:duel/fighter_regular_courier"
+[records.fields]
+ship = "probe.fights:vehicle/fighter"
+pilot = "kjk.vehicles:pilot/regular"
+target = "kjk.vehicles:vehicle/courier"
+turn_s = 47.3
+meet_s = 2.7
+keeps_s = 3040
+pass = { points = 23.44, hit = 25.0, runs = [26, 26, 44, 61, 105], lasts = [0.0, 0.0, 0.3, 0.4, 0.7] }
+open = { points = 0.25, hit = 25.0, runs = [100, 100, 100, 100, 100], lasts = [1.3, 1.3, 1.3, 1.3, 1.3] }
+held = { points = 18.28, hit = 25.0, runs = [26, 49, 85, 124, 188], lasts = [0.0, 0.4, 0.7, 0.9, 1.6] }
+duel = { points = 0.00, hit = 25.0, runs = [150, 150, 150, 150, 150], lasts = [1.9, 1.9, 1.9, 1.9, 1.9] }
+busy = { points = 5.74, hit = 25.0, runs = [48, 127, 193, 265, 465], lasts = [0.4, 1.2, 1.5, 2.2, 4.2] }
+
+[[records]]
+record = "probe.fights:duel/fighter_regular_freighter"
+[records.fields]
+ship = "probe.fights:vehicle/fighter"
+pilot = "kjk.vehicles:pilot/regular"
+target = "kjk.vehicles:vehicle/freighter"
+turn_s = 26.7
+meet_s = 4.3
+keeps_s = 10000
+pass = { points = 71.36, hit = 25.0, runs = [26, 48, 61, 83, 138], lasts = [0.0, 0.3, 0.4, 0.6, 0.9] }
+held = { points = 67.90, hit = 25.0, runs = [65, 152, 225, 300, 424], lasts = [0.6, 1.1, 1.7, 2.2, 3.0] }
+duel = { points = 3.20, hit = 25.0, runs = [26, 35, 64, 132, 248], lasts = [0.0, 0.0, 0.6, 0.9, 1.5] }
+busy = { points = 23.82, hit = 25.0, runs = [126, 266, 404, 561, 1054], lasts = [1.3, 2.0, 3.1, 4.5, 11.1] }
+
+[[records]]
+record = "probe.fights:duel/fighter_regular_fighter"
+[records.fields]
+ship = "probe.fights:vehicle/fighter"
+pilot = "kjk.vehicles:pilot/regular"
+target = "probe.fights:vehicle/fighter"
+turn_s = 30.3
+meet_s = 4.6
+keeps_s = 8820
+pass = { points = 9.50, hit = 25.0, runs = [26, 26, 26, 44, 79], lasts = [0.0, 0.0, 0.0, 0.3, 0.5] }
+open = { points = 14.17, hit = 25.0, runs = [61, 149, 235, 340, 429], lasts = [0.9, 2.2, 4.0, 8.0, 9.7] }
+held = { points = 58.05, hit = 25.0, runs = [26, 44, 67, 99, 166], lasts = [0.0, 0.5, 0.9, 1.2, 1.5] }
+late = { points = 52.00, hit = 25.0, runs = [26, 47, 72, 109, 173], lasts = [0.0, 0.2, 0.4, 0.7, 1.1] }
+duel = { points = 0.31, hit = 25.0, runs = [26, 26, 35, 60, 126], lasts = [0.0, 0.0, 0.3, 0.2, 0.7] }
+beside = { points = 0.08, hit = 25.0, runs = [26, 26, 26, 26, 41], lasts = [0.0, 0.0, 0.0, 0.0, 0.3] }
+busy = { points = 9.55, hit = 25.0, runs = [35, 84, 136, 196, 308], lasts = [0.0, 1.2, 1.9, 2.6, 4.7] }
+
+[[records]]
+record = "probe.fights:duel/fighter_poor_courier"
+[records.fields]
+ship = "probe.fights:vehicle/fighter"
+pilot = "probe.fights:pilot/poor"
+target = "kjk.vehicles:vehicle/courier"
+turn_s = 45.0
+meet_s = 3.4
+keeps_s = 844
+pass = { points = 29.22, hit = 25.0, runs = [26, 26, 40, 57, 102], lasts = [0.0, 0.0, 0.4, 0.3, 0.8] }
+held = { points = 14.66, hit = 25.0, runs = [26, 30, 51, 81, 136], lasts = [0.0, 0.0, 0.4, 0.8, 1.2] }
+duel = { points = 0.00, hit = 25.0, runs = [26, 26, 26, 42, 67], lasts = [0.0, 0.0, 0.0, 0.4, 0.6] }
+busy = { points = 3.92, hit = 25.0, runs = [30, 64, 112, 172, 318], lasts = [0.0, 1.0, 1.4, 2.1, 4.2] }
+
+[[records]]
+record = "probe.fights:duel/fighter_poor_fighter"
+[records.fields]
+ship = "probe.fights:vehicle/fighter"
+pilot = "probe.fights:pilot/poor"
+target = "probe.fights:vehicle/fighter"
+turn_s = 34.2
+meet_s = 4.9
+keeps_s = 10000
+pass = { points = 7.88, hit = 25.0, runs = [26, 26, 26, 49, 74], lasts = [0.0, 0.0, 0.0, 0.2, 0.5] }
+held = { points = 51.43, hit = 25.0, runs = [26, 26, 46, 69, 126], lasts = [0.0, 0.0, 0.6, 0.9, 1.3] }
+late = { points = 29.52, hit = 25.0, runs = [26, 26, 50, 79, 131], lasts = [0.0, 0.0, 0.2, 0.4, 0.8] }
+duel = { points = 0.23, hit = 25.0, runs = [26, 26, 26, 50, 96], lasts = [0.0, 0.0, 0.0, 0.2, 0.6] }
+beside = { points = 0.06, hit = 25.0, runs = [26, 26, 26, 26, 40], lasts = [0.0, 0.0, 0.0, 0.0, 0.2] }
+busy = { points = 6.90, hit = 25.0, runs = [31, 64, 109, 157, 259], lasts = [0.0, 1.3, 1.9, 2.8, 4.5] }
+
+[[records]]
+record = "probe.fights:duel/courier_regular_courier_poor"
+[records.fields]
+ship = "kjk.vehicles:vehicle/courier"
+pilot = "kjk.vehicles:pilot/regular"
+target = "kjk.vehicles:vehicle/courier"
+against = "probe.fights:pilot/poor"
+turn_s = 39.6
+meet_s = 9.0
+keeps_s = 48
+pass = { points = 231.25, hit = 150.8, runs = [196, 220, 220, 221, 280], lasts = [0.0, 0.4, 0.4, 0.4, 2.8] }
+open = { points = 1.22, hit = 81.1, runs = [82, 209, 220, 229, 377], lasts = [0.1, 0.2, 0.3, 0.3, 2.7] }
+held = { points = 232.49, hit = 119.8, runs = [197, 220, 220, 220, 405], lasts = [0.1, 0.1, 0.1, 0.1, 3.7] }
+late = { points = 203.81, hit = 88.3, runs = [155, 220, 220, 260, 490], lasts = [1.0, 0.2, 0.2, 0.3, 3.7] }
+duel = { points = 5.69, hit = 211.9, runs = [219, 220, 220, 220, 243], lasts = [0.0, 0.0, 0.0, 0.0, 0.0] }
+beside = { points = 0.23, hit = 150.3, runs = [151, 176, 220, 220, 222], lasts = [0.0, 0.7, 0.0, 0.0, 0.0] }
+busy = { points = 14.77, hit = 50.6, runs = [191, 220, 275, 459, 806], lasts = [0.0, 0.2, 0.4, 3.3, 6.5] }

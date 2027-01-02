@@ -99,6 +99,76 @@ pub fn with_force_points(mut sheet: sim::combat::Sheet, points: Option<u16>) -> 
     sheet
 }
 
+/// What the first player and the party have from the beginning of a stage (`--global`,
+/// `--quest`, `--gold`, `--xp`, `--item` and `--equip`).
+#[derive(Clone, Copy, Default)]
+pub struct Outfit<'a> {
+    pub globals: &'a [(String, i32)],
+    pub quests: &'a [(String, i32)],
+    pub gold: Option<i32>,
+    pub xp: Option<i32>,
+    pub items: &'a [(String, u16)],
+    pub equip: &'a [String],
+}
+
+impl Outfit<'_> {
+    /// Gives all of it to the first player of `world`, who has a character with the `sheet`.
+    ///
+    /// On an arena the player also carries every item of the game (`arena::gear`), and has a
+    /// lightsaber in hand unless the sheet has a blaster (`--class soldier@ROW`) or `equip` names
+    /// a weapon. Of an item that `items` or `equip` names, the player has as many as they say.
+    pub fn put_on(
+        self,
+        world: &mut sim::SimWorld,
+        sheet: &sim::combat::Sheet,
+    ) -> Result<(), String> {
+        use sim::inventory::slots::{LEFT_WEAPON, RIGHT_WEAPON};
+        set_globals(world, self.globals);
+        set_quests(world, self.quests);
+        if self.gold.is_some() || self.xp.is_some() {
+            let mut state = world.script_state().clone();
+            if let Some(gold) = self.gold {
+                state.gold = gold;
+            }
+            if let Some(xp) = self.xp {
+                state.xp.insert(sim::inventory::PARTY, xp);
+            }
+            world.set_script_state(state);
+        }
+        give_items(world, self.items)?;
+        let is_gun = |weapon: &sim::combat::Weapon| {
+            matches!(weapon.delivery, sim::combat::Delivery::Blaster(_))
+        };
+        let is_arena = world.level().arena_rules().is_some();
+        if let Some(library) = world.level().scripts().cloned()
+            && is_arena
+        {
+            let named: Vec<&str> = (self.items.iter().map(|(name, _)| name))
+                .chain(self.equip)
+                .map(String::as_str)
+                .collect();
+            give_items(world, &crate::arena::gear(&library, &named))?;
+            // The guns `--class soldier@ROW,ROW` names, drawn in hand
+            // (`Library::gun_of_row`).
+            let guns: Vec<(&str, u8)> = (sheet.weapons.iter())
+                .zip([RIGHT_WEAPON, LEFT_WEAPON])
+                .filter_map(|(weapon, slot)| {
+                    let row = weapon.filter(is_gun)?.base_item;
+                    Some((library.gun_of_row(row)?, slot))
+                })
+                .collect();
+            if !guns.is_empty() {
+                world.wear_new_items(sim::Seat(0), &guns)?;
+            }
+        }
+        let armed = wear(world, self.equip)?;
+        if is_arena && !armed && !sheet.weapons[0].as_ref().is_some_and(is_gun) {
+            world.wear_new_items(sim::Seat(0), &crate::arena::sabers(sheet))?;
+        }
+        Ok(())
+    }
+}
+
 /// Items of the templates given made in the party's inventory of
 /// `world`'s scripts, as a script's `CreateItemOnObject` makes them.
 pub fn give_items(world: &mut sim::SimWorld, items: &[(String, u16)]) -> Result<(), String> {

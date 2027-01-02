@@ -122,7 +122,17 @@ pub(crate) struct Start {
     /// `end_m01ab`, dark `lev_m40ac`: the combat lights' test beds), or
     /// `sandbox`, the same in the Star Forge's partly lit hall (the main
     /// menu options' Debug), with a terminal that edits the character, or
-    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in.
+    /// `ja:LEVEL`, a Jedi Academy level such as `ja:t1_sour`, to walk in, or
+    /// `rooms:SHIP`, the rooms inside of a ship such as `rooms:freighter`. `rooms:freighter@90`
+    /// turns the ship by 90 degrees, so that the star shines through other windows. Or it is
+    /// `port:PLANET`, the port on a planet such as `port:dantooine`. `port:dantooine@18` shows it at 18
+    /// o'clock there, when the star goes down. Or it is `sky:BODY`, a planet, a moon, a star or a
+    /// belt seen from space, such as `sky:grand_ammar`. `sky:grand_ammar@5@120` shows it from a
+    /// distance of 5 radii and 120 degrees away from the middle of its day side. Or it is
+    /// `wreck:SHIP`, a ship such as `wreck:freighter` that breaks up after 10 seconds.
+    /// `ship:SHIP`, a ship such as `ship:leviathan` from outside.
+    /// `fleet:BODY`, 64 ships and a station in front of a planet, such as `fleet:grand_ammar@5`.
+    /// A third `@` with a number changes how many ships are there beside the first one.
     /// `kjk play`'s is `course` when it is left out
     #[arg(long)]
     pub(crate) stage: Option<String>,
@@ -491,6 +501,12 @@ pub(crate) fn run(
     };
     let arena = stage == "arena"
         || stage == "floors"
+        || stage == "space"
+        || stage.starts_with(kjk_game::stage::ROOMS)
+        || stage.starts_with(kjk_game::stage::SKY)
+        || stage.starts_with(kjk_game::stage::WRECK)
+        || stage.starts_with(kjk_game::stage::FLEET)
+        || stage.starts_with(kjk_game::stage::SHIP)
         || stage == kjk_game::arena::SANDBOX
         || stage.starts_with("arena:")
         || stage.starts_with("arena@");
@@ -578,6 +594,20 @@ pub(crate) fn run(
         combat_modes: crate::builtin_combat_modes(),
         force_stand_in: false,
     };
+    // The flags for scripts and for the start of the world need the plain stage.
+    let flies = kjk_game::own_host::has_travel(options.stage)
+        && options.replay.is_none()
+        && options.moves.is_none()
+        && options.aim.is_none()
+        && options.at.is_none()
+        && options.talk.is_none()
+        && options.hostile.is_empty()
+        && options.allies.is_empty()
+        && options.bodies.is_empty()
+        && options.followers.is_empty()
+        && options.party.is_empty()
+        && options.scripts.is_empty()
+        && audit_log.is_none();
     kjk_game::screens::open_screens(installs::game_of_module_for(
         &discover(),
         options.stage,
@@ -591,12 +621,66 @@ pub(crate) fn run(
         run_profile,
         run_bake,
         || {
-            play::load(&discover(), &options).map(|mut loaded| {
+            if flies {
+                return fly(&options);
+            }
+            // The log of the animations reads the world of a game without flight.
+            let loaded = match audit_log {
+                Some(_) => play::load(&discover(), &options),
+                None => {
+                    let has_settings = !headless;
+                    kjk_game::campaign_host::play_alone(
+                        &discover(),
+                        options,
+                        None,
+                        has_settings,
+                        &|_| {},
+                    )
+                }
+            };
+            loaded.map(|mut loaded| {
                 loaded.view.audit_log = audit_log;
                 loaded
             })
         },
     )
+}
+
+/// The space stage with a host of its own, so that its ships can leave it
+/// (`kjk_game::own_host`).
+fn fly(options: &play::Options<'_>) -> Result<play::Loaded, String> {
+    use kjk_game::own_host::{Joins, Spec};
+    let spec = Spec {
+        joins: Joins::Nobody,
+        sheet: options.sheet,
+        conditions: crate::netem_conditions(None)?,
+        profile: options.profile.as_ref(),
+        combat_modes: &options.combat_modes,
+        status: &|_| {},
+    };
+    let made = match options.made {
+        Some(persona::Made::Quick {
+            class,
+            portrait,
+            name,
+        }) => Some((class, portrait, name)),
+        _ => None,
+    };
+    let view = kjk_game::OwnView {
+        sim_blades: options.sim_blades,
+        trace: options.trace,
+        made,
+        outfit: by_hand::Outfit {
+            globals: options.globals,
+            quests: options.quests,
+            gold: options.gold,
+            xp: options.xp,
+            items: options.items,
+            equip: options.equip,
+        },
+        bake: options.bake.clone(),
+    };
+    kjk_game::own_host_session(&discover(), &spec, view, &|_| {})
 }
 
 /// The recording in the file at `path`.

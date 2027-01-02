@@ -40,7 +40,7 @@ impl ModSource {
     pub fn manifest(&self) -> Result<ModManifest, String> {
         let raw = self.read_file("mod.toml", 1024 * 1024)?;
         let src = String::from_utf8(raw).map_err(|_| "mod.toml is not valid UTF-8".to_string())?;
-        ModManifest::from_toml(&src)
+        ModManifest::with_lines(&src)
     }
 
     /// Reads a relative file inside this mod source enforcing `max_bytes`.

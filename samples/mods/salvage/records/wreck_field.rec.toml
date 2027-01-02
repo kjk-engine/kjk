@@ -1,0 +1,26 @@
+schema = 1
+
+# The place where the objects are. They come back two days after the last visit.
+[[records]]
+record = "salvage:poi/wreck_field"
+[records.fields]
+name = "Halvane Wreck Field"
+parent = "kjk.space:body/halvane_prime"
+what = "wreck"
+orbit = { radius_km = 45_000, period_days = 1.5, phase_deg = 200 }
+again_h = 48
+
+[records.fields.objects.cargo]
+object = "salvage:object/cargo"
+count = 6
+spread_m = 1_500
+
+[records.fields.objects.mines]
+object = "salvage:object/mine"
+count = 8
+spread_m = 1_800
+
+[records.fields.objects.rocks]
+object = "salvage:object/rock"
+count = 7
+spread_m = 2_500

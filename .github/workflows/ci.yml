@@ -64,6 +64,8 @@ jobs:
       run_bevy_shader_tests: ${{ steps.classify.outputs.run_bevy_shader_tests }}
       run_cargo_deny: ${{ steps.classify.outputs.run_cargo_deny }}
       run_relay_signal: ${{ steps.classify.outputs.run_relay_signal }}
+      run_vehicle_checks: ${{ steps.classify.outputs.run_vehicle_checks }}
+      run_modding_checks: ${{ steps.classify.outputs.run_modding_checks }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -188,6 +190,66 @@ jobs:
           keep-test-bins: "true"
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  # The checks of vehicles and space, and of the sample projects and the examples for people who
+  # make mods. They run beside `tests`, and only when something that they use has changed
+  # (`ci-scope.py`). This job saves no cache.
+  vehicles:
+    name: vehicles and space (ubuntu-latest)
+    needs: scope
+    if: >-
+      github.event.action != 'closed' &&
+      (needs.scope.outputs.run_vehicle_checks == 'true' || needs.scope.outputs.run_modding_checks == 'true')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # target-cache.py diffs against target/.cache-sha.
+          fetch-depth: 0
+
+      - name: Toolchain
+        run: rustup toolchain install
+
+      - name: Restore target cache
+        uses: ./.github/actions/rust-target-restore
+        with:
+          key: tests
+
+      - name: Linux packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq mold pkg-config libasound2-dev
+
+      # All programs in one build, together with the crate of the approved tests. Cargo then uses
+      # the features of that crate for the others too, and the crates in the cache fit. A `cargo
+      # run` of one program would compile the simulation again.
+      - name: build
+        run: >-
+          cargo build --profile ci-test
+          -p approved_tests -p vehicle_probes -p settlers_host -p space_lab
+          --features vehicle_probes/mods,settlers_host/checks
+          --example vehicles --example projects --example guide --example settle
+          --bin settlers-server --bin space_lab
+
+      # The group `dunes` checks nothing here, because KOTOR is not installed.
+      - name: vehicle probes
+        if: needs.scope.outputs.run_vehicle_checks == 'true'
+        run: target/ci-test/examples/vehicles
+
+      - name: space lab
+        if: needs.scope.outputs.run_vehicle_checks == 'true'
+        run: target/ci-test/space_lab
+
+      # The four sample projects (samples/projects), without files of a game. The first program
+      # plays three of them. Settlers has a server program of its own, and its check starts three
+      # processes of it.
+      - name: sample projects
+        run: |
+          target/ci-test/examples/projects
+          target/ci-test/examples/settle
+
+      # The blocks of code in the documents for people who make mods (docs/modding-sdk,
+      # docs/VEHICLES.md, docs/STAR-SYSTEMS.md, docs/WASM.md).
+      - name: examples in the modding guide
+        run: target/ci-test/examples/guide
+
   clippy:
     name: clippy (ubuntu-latest)
     needs: scope
@@ -258,25 +320,27 @@ jobs:
         run: cargo clippy -p launcher --bins --no-default-features -- -D warnings
 
       # The default build (`checks`, `combat-action`, `combat-rtwp`, `editor_tools`,
-      # `relay`, `steam`, `wasm-mods`, without `probes`).
+      # `relay`, `script-mods`, `space`, `steam`, `vehicles`, `wasm-mods`, without `probes`).
       - name: clippy (default features)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
         run: cargo clippy -p launcher --bins -- -D warnings
 
       # The kjk of kjk Studio's package: the game with WASM mods
-      # (`wasm-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
+      # and scripts (`wasm-mods`, `script-mods`), real-time and Classic combat (`combat-action`, `combat-rtwp`),
+      # the vehicles and the star systems of kjk (`vehicles`, `space`),
       # FSR (`fsr`), join-code relay (`relay`), and the four verbs that kjk Studio
       # runs (`editor_tools`).
       - name: clippy (SDK package's kjk)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
-        run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,combat-action,combat-rtwp,editor_tools,fsr,relay -- -D warnings
+        run: cargo clippy -p launcher --bins --no-default-features --features wasm-mods,script-mods,combat-action,combat-rtwp,space,vehicles,editor_tools,fsr,relay -- -D warnings
 
-      # Classic-only build without real-time combat (`combat-action`). Passes
+      # Classic-only build without real-time combat (`combat-action`) and without the
+      # vehicles and the star systems of kjk (`vehicles`, `space`). Passes
       # `-- -D warnings` like the steps above so rustc flags match and Cargo
       # reuses the cached Bevy/workspace clippy-driver fingerprints.
       - name: clippy (Classic-only)
         if: needs.scope.outputs.run_clippy == 'true' && needs.scope.outputs.run_launcher_matrix == 'true'
-        run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,wasm-mods -- -D warnings
+        run: cargo clippy -p launcher --bins --no-default-features --features combat-rtwp,script-mods,wasm-mods -- -D warnings
 
       - name: Save target cache
         if: github.ref == 'refs/heads/main' && github.event_name == 'push'
@@ -324,7 +388,7 @@ jobs:
       # (`compile_error!` in crates/kjk/src/lib.rs), so the DLSS build turns
       # on both.
       - name: build (DLSS)
-        run: cargo build --profile ci-smoke -p launcher --no-default-features --features dlss,combat-action,combat-rtwp
+        run: cargo build --profile ci-smoke -p launcher --no-default-features --features dlss,combat-action,combat-rtwp,space,vehicles
 
       - name: kjk --help (DLSS)
         run: ./target/ci-smoke/kjk --help

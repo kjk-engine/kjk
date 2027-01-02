@@ -430,6 +430,9 @@ pub struct Targets {
     all: Vec<Body>,
     outside: Vec<Body>,
     party: Vec<SimId>,
+    /// What the shots of a member of the party meet who can do damage to others of it, by rising
+    /// number. Those are the bodies outside of the party and these others.
+    rivals: Vec<(SimId, Vec<Body>)>,
     friendly_fire: FriendlyFire,
 }
 
@@ -456,6 +459,7 @@ impl Targets {
             all: Vec::new(),
             outside: Vec::new(),
             party: Vec::new(),
+            rivals: Vec::new(),
             friendly_fire,
         };
         for (id, body, party) in actors {
@@ -475,19 +479,50 @@ impl Targets {
         targets
     }
 
+    /// The same when members of the party can do damage to each other, because their crews fight
+    /// for a ship or because a mod parts them.
+    pub fn with_rivals(mut self, adjusted: &Adjustments) -> Targets {
+        if !adjusted.splits_party() {
+            return self;
+        }
+        self.rivals = (adjusted.parted().into_iter())
+            .map(|who| {
+                let is_met = |body: &&Body| {
+                    let id = body.entity & !BODY;
+                    self.party.binary_search(&SimId(id)).is_err() || adjusted.parts(who, id)
+                };
+                (
+                    SimId(who),
+                    self.all.iter().filter(is_met).copied().collect(),
+                )
+            })
+            .collect();
+        self
+    }
+
+    /// What the shots of `shooter` meet when it can do damage to others of the party.
+    fn parted(&self, shooter: SimId) -> Option<&[Body]> {
+        let at = self.rivals.binary_search_by_key(&shooter, |(id, _)| *id);
+        Some(&self.rivals[at.ok()?].1)
+    }
+
     /// Whether `shooter`'s shots may meet `target`'s body or blade.
     #[inline]
     pub fn meets(&self, shooter: SimId, target: SimId) -> bool {
-        !(self.friendly_fire == FriendlyFire::Off
-            && self.party.binary_search(&shooter).is_ok()
-            && self.party.binary_search(&target).is_ok())
+        let both = [shooter, target];
+        let of_party = (both.iter()).all(|id| self.party.binary_search(id).is_ok());
+        let are_rivals = || {
+            let met = self.parted(shooter).unwrap_or(&[]);
+            met.iter().any(|body| body.entity & !BODY == target.0)
+        };
+        self.friendly_fire != FriendlyFire::Off || !of_party || are_rivals()
     }
 
     /// The bodies `shooter`'s shots meet.
     #[inline]
     pub fn met_by(&self, shooter: SimId) -> &[Body] {
         if self.friendly_fire == FriendlyFire::Off && self.party.binary_search(&shooter).is_ok() {
-            &self.outside
+            self.parted(shooter).unwrap_or(&self.outside)
         } else {
             &self.all
         }

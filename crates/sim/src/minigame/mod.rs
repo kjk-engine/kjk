@@ -8,6 +8,7 @@
 
 pub mod course;
 mod rules;
+mod stand_in;
 
 pub(crate) use course::play_into;
 pub use course::{
@@ -15,6 +16,7 @@ pub use course::{
     Raised, Still, Voice,
 };
 pub use rules::{Bank, Follower, Hook, Hooks, Kind, Obstacle, Path, Rules, targets};
+pub use stand_in::{Score, ShipFight};
 
 /// The object id of the minigame's thing `n` (the player, the enemies, then
 /// the obstacles) in run 0: a block of its own beside the module's and the

@@ -1,0 +1,91 @@
+# The garage: the parts for the vehicle in which the player sits, with their places and prices. The
+# script `scripts/garage.rhai` fills the table (docs/modding-sdk/screens.md).
+frame = [800, 600]
+
+[screen]
+title = "Garage"
+# Alone, the game stops while the screen is open. In co-op it goes on for everybody.
+pause_policy = "single_player_only"
+# The key of `[inputs.garage]` in `mod.toml` opens the screen.
+open_input = "garage"
+
+[root]
+like = "optionsmain"
+
+[[control]]
+tag = "LBL_TITLE"
+part = "optionsmain:LBL_TITLE"
+
+[[control]]
+tag = "LBL_BAR1"
+part = "optionsmain:LBL_BAR1"
+
+[[control]]
+tag = "LBL_BAR2"
+part = "optionsmain:LBL_BAR2"
+
+[[control]]
+tag = "LBL_NAME"
+part = "optsound:LBL_MUSIC"
+left = 105
+top = 103
+width = 220
+align = "left middle"
+text = "Part"
+
+[[control]]
+tag = "LBL_PLACE"
+part = "optsound:LBL_MUSIC"
+left = 335
+top = 103
+width = 130
+align = "left middle"
+text = "Goes to"
+
+[[control]]
+tag = "LBL_PRICE"
+part = "optsound:LBL_MUSIC"
+left = 461
+top = 103
+width = 100
+align = "right middle"
+text = "Price"
+
+[[control]]
+tag = "LB_GOODS"
+part = "saveload:LB_GAMES"
+left = 78
+top = 126
+width = 640
+height = 290
+component = "list_table"
+options = { table = "goods", columns = [{ width = 13 }, { width = 8 }, { width = 5, align = "right" }, { width = 6, align = "right" }] }
+move_to = { down = "BTN_BUY" }
+
+[[control]]
+tag = "LBL_SAID"
+part = "optsound:LBL_MUSIC"
+left = 78
+top = 430
+width = 640
+bind_text = "mod:garage:said"
+
+[[control]]
+tag = "BTN_BUY"
+part = "optionsmain:BTN_BACK"
+left = 78
+top = 500
+width = 200
+text = "Buy and fit"
+on_press = "@screen:press"
+move_to = { up = "LB_GOODS", right = "BTN_BACK" }
+
+[[control]]
+tag = "BTN_BACK"
+part = "optionsmain:BTN_BACK"
+left = 567
+top = 500
+width = 150
+text = "Close"
+on_press = "@screen:close"
+move_to = { up = "LB_GOODS", left = "BTN_BUY" }

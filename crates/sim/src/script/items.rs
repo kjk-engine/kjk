@@ -96,17 +96,28 @@ fn in_slots(fitted: &[String]) -> &[String] {
 /// container, which takes the party's inventory. Its last script switches
 /// back and empties the container into `GetFirstPC()`, which returns the
 /// items to the party's inventory.
-pub fn holder(view: &View, table: &super::party::Party, target: ObjectId) -> u32 {
+///
+/// With items of their own the players' characters carry those of their
+/// players (`State::pack_of`).
+pub fn holder(view: &View, state: &State, target: ObjectId) -> u32 {
+    if shares(view, &state.party, target) {
+        state.pack_of(target.0)
+    } else {
+        target.0
+    }
+}
+
+/// Whether `target` shares what the party has (`holder`).
+pub fn shares(view: &View, table: &super::party::Party, target: ObjectId) -> bool {
     if view.is_main_character(table, target) {
-        return PARTY;
+        return true;
     }
     let waiting = table.switched_body().is_some() && view.party.first() == Some(&target);
-    let party = !waiting
+    !waiting
         && view
             .thing(target)
             .and_then(|thing| thing.character)
-            .is_some_and(|character| character.party);
-    if party { PARTY } else { target.0 }
+            .is_some_and(|character| character.party)
 }
 
 /// The `spells.2da` row an item of `facts` casts when a character of race
@@ -137,7 +148,7 @@ pub(crate) fn may_upgrade(
         Some(held) if held.slot.is_some() => {
             may_dress(view, state, seat, body, ObjectId(held.holder))
         }
-        Some(held) if held.holder == PARTY => Ok(()),
+        Some(held) if held.holder == state.pack_of(body.0) => Ok(()),
         _ => Err(Notice::CannotUpgrade),
     }
 }
@@ -388,7 +399,7 @@ impl State {
     ///
     /// `None`, and the stack as it was, when the part cannot be numbered
     /// (`take_item_id`).
-    fn part_of(&mut self, item: ObjectId, count: u16) -> Option<ObjectId> {
+    pub(super) fn part_of(&mut self, item: ObjectId, count: u16) -> Option<ObjectId> {
         let Some(from) = self
             .items
             .get(&item.0)
@@ -408,18 +419,18 @@ impl State {
         Some(ObjectId(id))
     }
 
-    /// Record a datapad template as previously carried by `PARTY`.
+    /// Record a datapad template as previously carried by the players.
     fn record_seen(&mut self, holder: u32, slot: Option<u8>, datapad: bool, template: &str) {
-        if datapad && holder == PARTY && slot.is_none() {
+        if datapad && slot.is_none() && self.is_pack(holder) {
             self.seen_templates.insert(template.to_ascii_lowercase());
         }
     }
 
-    /// Seed `seen_templates` from datapads currently carried by `PARTY`.
+    /// Seed `seen_templates` from datapads the players carry now.
     pub(crate) fn record_party_seen_templates(&mut self, catalog: &Catalog) {
-        let templates: Vec<String> = self
-            .items
-            .held_by(PARTY)
+        let packs = self.packs();
+        let templates: Vec<String> = (packs.into_iter())
+            .flat_map(|holder| self.items.held_by(holder))
             .filter(|(_, item)| item.slot.is_none())
             .filter(|(_, item)| {
                 self.item_facts(catalog, &item.template)
@@ -745,7 +756,7 @@ impl State {
         row: u16,
     ) -> Option<u32> {
         let race = view.thing(who)?.character?.race;
-        let item = self.casting(catalog, holder(view, &self.party, who), who, row)?;
+        let item = self.casting(catalog, holder(view, self, who), who, row)?;
         let facts = self.item_facts(catalog, &self.items.get(&item)?.template)?;
         facts.fits(race).then_some(item)
     }
@@ -822,7 +833,7 @@ impl State {
         let facts = self
             .item_facts(catalog, &held.template)
             .ok_or(Notice::CannotUse)?;
-        let carried = held.holder == holder(view, &self.party, who) && held.slot.is_none();
+        let carried = held.holder == holder(view, self, who) && held.slot.is_none();
         let worn = held.holder == who.0 && held.slot.is_some();
         let hands_locked = super::row_hands_locked(Some(library), view.appearance(who));
         let row = spell_for(library, facts, race, target == who)
@@ -833,6 +844,7 @@ impl State {
         let pressed =
             target == who && crate::combat::items::use_of(row).is_some_and(|known| !known.thrown());
         let shield = facts.shield;
+        let template = held.template.clone();
         // A kind a button takes leaves the goods as its use lands
         // (`combat::items::press`); any other now.
         if library.impact(row).is_none() || (!pressed && !self.spend(catalog, out, item)) {
@@ -848,6 +860,11 @@ impl State {
             out.changes.push(Change::UseItem { who, row });
             return Ok(None);
         }
+        out.told.push(crate::events::Told::new(
+            sim_core::events::topics::ITEM_USED,
+            [Some(who.0), Some(target.0)],
+            &[("item", &template)],
+        ));
         out.changes.push(Change::ItemCast { who, row });
         Ok(Some(Cast {
             caster: who,
@@ -892,10 +909,11 @@ impl State {
             .clone();
         let fitted = target.upgrades;
         let in_slots = target.fitted.clone();
+        let pack = self.pack_with(target);
         let part = self
             .items
             .get(&upgrade)
-            .filter(|part| part.holder == PARTY && part.slot.is_none() && upgrade != item)
+            .filter(|part| part.holder == pack && part.slot.is_none() && upgrade != item)
             .and_then(|part| self.item_facts(catalog, &part.template))
             .ok_or(refused.clone())?
             .clone();
@@ -911,7 +929,7 @@ impl State {
                 .crystal_of(&facts.template)
                 .map(|crystal| crystal.template.clone());
             if let Some(had) = had {
-                self.part_back(catalog, &had)?;
+                self.part_back(catalog, &had, pack)?;
             }
             self.refit(out, item, |held| held.template = colour);
             if other_kind {
@@ -979,6 +997,7 @@ impl State {
         row: u8,
     ) -> Result<(), Notice> {
         let held = self.items.get(&item).ok_or(Notice::CannotUpgrade)?;
+        let pack = self.pack_with(held);
         let facts = self
             .item_facts(catalog, &held.template)
             .ok_or(Notice::CannotUpgrade)?;
@@ -989,7 +1008,7 @@ impl State {
                 .filter(|_| held.upgrades & bit != 0)
                 .map(|upgrade| upgrade.template.clone())
                 .ok_or(Notice::CannotUpgrade)?;
-            self.part_back(catalog, &template)?;
+            self.part_back(catalog, &template, pack)?;
             self.refit(out, item, |held| held.upgrades &= !bit);
         } else {
             let slot = usize::from(row);
@@ -999,7 +1018,7 @@ impl State {
                 .filter(|template| !template.is_empty())
                 .cloned()
                 .ok_or(Notice::CannotUpgrade)?;
-            self.part_back(catalog, &template)?;
+            self.part_back(catalog, &template, pack)?;
             self.refit(out, item, |held| held.fitted[slot].clear());
         }
         Ok(())
@@ -1009,9 +1028,9 @@ impl State {
     /// party. Nothing comes back of a template that is not known. Refused
     /// when it cannot be numbered (`take_item_id`), so it comes before the
     /// change to the item.
-    fn part_back(&mut self, catalog: &Catalog, template: &str) -> Result<(), Notice> {
+    fn part_back(&mut self, catalog: &Catalog, template: &str, pack: u32) -> Result<(), Notice> {
         let known = self.item_facts(catalog, &key(template)).is_some();
-        let made = self.make_item(catalog, template, PARTY, 1, None);
+        let made = self.make_item(catalog, template, pack, 1, None);
         if known && made.is_none() {
             return Err(Notice::CannotUpgrade);
         }
@@ -1061,6 +1080,7 @@ impl State {
             return Ok(());
         }
         let held = self.items.get(&item).ok_or(Notice::CannotUpgrade)?;
+        let pack = self.pack_with(held);
         let facts = self
             .item_facts(catalog, &held.template)
             .ok_or(Notice::CannotUpgrade)?;
@@ -1069,10 +1089,20 @@ impl State {
             let wears = passive::may_equip(&wearer.feats, &now.needs)
                 && properties::may_wear(&now.limits, wearer).is_ok();
             if !wears {
-                self.stow(catalog, out, ObjectId(item), PARTY);
+                self.stow(catalog, out, ObjectId(item), pack);
             }
         }
         Ok(())
+    }
+
+    /// Who carries what comes out of `item` and gives what goes into it: the
+    /// one who carries it, or the party or the player of the one who wears
+    /// it (`pack_of`).
+    fn pack_with(&self, item: &Item) -> u32 {
+        match item.slot {
+            None if self.is_pack(item.holder) => item.holder,
+            _ => self.pack_of(item.holder),
+        }
     }
 
     /// Worn `item` to the party if its wearer may no longer hold it where
@@ -1096,8 +1126,9 @@ impl State {
             .item_facts(catalog, &template)
             .filter(|facts| facts.slots & 1 << slots::rules(slot) != 0)
             .map(|facts| facts.weapon);
+        let pack = self.pack_of(holder);
         let Some(weapon) = taken else {
-            self.stow(catalog, out, ObjectId(item), PARTY);
+            self.stow(catalog, out, ObjectId(item), pack);
             return;
         };
         let Some(&[right, left]) = slots::SETS.iter().find(|set| set.contains(&slot)) else {
@@ -1111,13 +1142,13 @@ impl State {
                 .zip(weapon)
                 .is_some_and(|(right, left)| pairs(&right, &left));
             if !paired {
-                self.stow(catalog, out, ObjectId(item), PARTY);
+                self.stow(catalog, out, ObjectId(item), pack);
             }
         } else if let Some(off) = self.held_weapon(catalog, holder, left)
             && !weapon.is_some_and(|right| pairs(&right, &off))
             && let Some(off) = self.in_slot(holder, left)
         {
-            self.stow(catalog, out, off, PARTY);
+            self.stow(catalog, out, off, pack);
         }
     }
 
@@ -1140,7 +1171,7 @@ impl State {
         let carried = self
             .items
             .get(&item)
-            .is_some_and(|held| held.holder == PARTY && held.slot.is_none());
+            .is_some_and(|held| self.is_pack(held.holder) && held.slot.is_none());
         if !carried {
             return item;
         }
@@ -1174,29 +1205,37 @@ impl State {
         container: u32,
         item: u32,
         count: Option<u16>,
+        who: u32,
     ) -> workbench::Acquired {
         if self.loot(container).any(|(id, _)| id == item)
             && let Some(part) = self.part_of(ObjectId(item), count.unwrap_or(0))
         {
-            self.hand_stack(library.items(), part.0);
+            self.hand_stack(library.items(), part.0, who);
         }
-        self.pool_carried(library, PARTY)
+        self.pool_carried(library, self.pack_of(who))
     }
 
     /// A take all: everything `container` holds that may be taken
     /// (`loot`), as `take_item` takes each. Whether anything went, and
     /// what the pools gained.
-    pub fn take_rest(&mut self, library: &Library, container: u32) -> (bool, workbench::Acquired) {
+    pub fn take_rest(
+        &mut self,
+        library: &Library,
+        container: u32,
+        who: u32,
+    ) -> (bool, workbench::Acquired) {
         let rest: Vec<u32> = self.loot(container).map(|(id, _)| id).collect();
         for &item in &rest {
-            self.hand_stack(library.items(), item);
+            self.hand_stack(library.items(), item, who);
         }
-        (!rest.is_empty(), self.pool_carried(library, PARTY))
+        let gained = self.pool_carried(library, self.pack_of(who));
+        (!rest.is_empty(), gained)
     }
 
-    /// `item`'s whole stack to the party: credits as its gold, the rest
-    /// joining its stacks (`hand_over`).
-    pub(crate) fn hand_stack(&mut self, catalog: &Catalog, item: u32) {
+    /// `item`'s whole stack to the party: credits as the gold that `who`, a
+    /// character of the party, spends (`payer`), the rest joining the
+    /// stacks of the party or of its player (`pack_of`, `hand_over`).
+    pub(crate) fn hand_stack(&mut self, catalog: &Catalog, item: u32, who: u32) {
         let Some(held) = self.items.get(&item) else {
             return;
         };
@@ -1205,11 +1244,12 @@ impl State {
             .item_facts(catalog, &held.template)
             .is_some_and(|facts| facts.base_item == CREDITS);
         if credits {
-            self.gold = self.gold.saturating_add(i32::from(stack));
+            self.add_gold(self.payer(who), i32::from(stack));
             self.items.remove(&item);
         } else {
+            let pack = self.pack_of(who);
             for _ in 0..stack.max(1) {
-                if !self.hand_over(catalog, item, PARTY) {
+                if !self.hand_over(catalog, item, pack) {
                     break;
                 }
             }
@@ -1254,7 +1294,7 @@ impl State {
     }
 
     /// Moves any off-hand weapon that violates `inventory::pairs_with_rules`
-    /// under `book` back into its holder's pack (or `PARTY` for `party_holders`),
+    /// under `book` back into its holder's pack (`pack_of` for `party_holders`),
     /// returning the affected holder object IDs. Called on save/snapshot load
     /// when a mod such as `saber-blaster-stance` has been disabled.
     pub fn sanitize_weapon_pairs(
@@ -1282,7 +1322,7 @@ impl State {
                     && let Some(off_id) = self.in_slot(holder, left_slot)
                 {
                     let dest = if holder == PARTY || party_holders.contains(&holder) {
-                        PARTY
+                        self.pack_of(holder)
                     } else {
                         holder
                     };
@@ -1355,13 +1395,14 @@ impl State {
         {
             return Err(Notice::Line(properties::refusals::LOCKED_SLOT));
         }
+        let pack = self.pack_of(who);
         match action {
             Action::Equip { item, slot } | Action::EquipOn { item, slot, .. } => {
                 let facts = self
                     .items
                     .get(&item)
                     .filter(|carried| {
-                        carried.holder == PARTY && carried.slot.is_none() && !carried.non_equippable
+                        carried.holder == pack && carried.slot.is_none() && !carried.non_equippable
                     })
                     .and_then(|carried| {
                         let facts = self.item_facts(catalog, &carried.template)?;
@@ -1407,9 +1448,9 @@ impl State {
                 // One of a stack, split off as a copy (`one_of`), so the
                 // upgrades fitted to the stack stay on the item worn.
                 let one = self.one_of(ObjectId(item)).ok_or(Notice::CannotEquip)?;
-                self.equip(catalog, out, one, who, slot, PARTY);
+                self.equip(catalog, out, one, who, slot, pack);
                 if let Some(off) = unpaired {
-                    self.stow(catalog, out, off, PARTY);
+                    self.stow(catalog, out, off, pack);
                 }
             }
             Action::Unequip(slot) | Action::UnequipFrom { slot, .. } => {
@@ -1419,7 +1460,7 @@ impl State {
                     .find(|set| set[0] == slot)
                     .and_then(|&[_, left]| self.in_slot(who, left));
                 for worn in self.in_slot(who, slot).into_iter().chain(off) {
-                    self.stow(catalog, out, worn, PARTY);
+                    self.stow(catalog, out, worn, pack);
                 }
             }
             _ => {}

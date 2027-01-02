@@ -268,6 +268,7 @@ fn extract_ja(discovery: &Discovery, name: &str, out: Option<PathBuf>) -> ExitCo
     let target = out.join(&name);
     let written = target
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .map_or(Ok(()), std::fs::create_dir_all)
         .and_then(|()| std::fs::write(&target, &bytes));
     if let Err(error) = written {

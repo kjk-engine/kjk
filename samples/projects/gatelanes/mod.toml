@@ -1,0 +1,54 @@
+[mod]
+id = "gatelanes"
+name = "Gate Lanes (Sample Project)"
+version = "0.1.0"
+schema_version = 1
+redistributable = true
+game = "tsl"
+tier = 2
+engine_api = "0.2"
+authors = ["kjk-engine"]
+description = "Four small sectors that are joined by gates. Factories make goods, 60 groups of traders carry them, and patrols and raiders fight on the way. Carriers launch their fighters when somebody attacks them."
+
+# The parts of the engine that the script uses.
+[requires]
+interfaces = ["kjk.store@1", "kjk.interop@1", "kjk.world@1", "kjk.vehicle@1"]
+
+[capabilities]
+scripts = true
+records = true
+kv = true
+
+[kv]
+max_bytes = 256
+max_keys = 4
+all_peers_max_bytes = 0
+
+# The carriers whose fighters are in space, each with the time at which they were launched.
+[tables.launched]
+key = "u64"
+value = "var:24"
+max_rows = 256
+
+[scripts]
+entry = "scripts/gatelanes.rhai"
+priority = 0
+
+[events.subscribe]
+"vehicle.damaged" = true
+"vehicle.disabled" = true
+"vehicle.created" = true
+
+# One player with a company. Friends can fly along in the turrets of the player's ships.
+[session]
+seats = 3
+guests = "companion"
+clock = "agreed"
+conversations = "stop_place"
+pause = "anyone"
+defeat = "load_save"
+save_every_min = 10
+
+# The code works when players are in several areas at once.
+[streaming]
+multi_cell = true

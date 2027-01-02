@@ -51,7 +51,7 @@ pub fn standalone_path(name: &str) -> Option<PathBuf> {
 /// The standalone layouts that the game's own screens draw, as they were
 /// when this was built. A build that runs away from its checkout has no
 /// folder of layout files, and reads these copies instead.
-const BUILT_IN: [(&str, &str); 3] = [
+const BUILT_IN: [(&str, &str); 4] = [
     (
         "graphics_datapad",
         include_str!("../../../data/ui/layouts/graphics_datapad.toml"),
@@ -63,6 +63,10 @@ const BUILT_IN: [(&str, &str); 3] = [
     (
         "layout_test",
         include_str!("../../../data/ui/layouts/layout_test.toml"),
+    ),
+    (
+        "vehicle",
+        include_str!("../../../data/ui/layouts/vehicle.toml"),
     ),
 ];
 
@@ -534,7 +538,7 @@ impl<'a> Reader<'a> {
             return Ok(None);
         };
         crate::bus::canonical_event(&raw).map(Some).ok_or(self.fail(format!(
-            "`{key}` is {raw:?}; expected \"<sim_mod_id>:<input_id>\", \"view:<input_id>:<number>\", or a built-in \"@dialog:*\" or \"@hud:*\" action"
+            "`{key}` is {raw:?}; expected \"<sim_mod_id>:<input_id>\", \"view:<input_id>:<number>\", or a built-in \"@dialog:*\", \"@hud:*\" or \"@screen:*\" action"
         )))
     }
 
@@ -1370,6 +1374,15 @@ fn numbered(table: &mut toml_edit::Table, copy: usize) {
 /// The layout file `text`, named `file` in messages.
 pub fn parse(file: &str, text: &str, tokens: &Tokens) -> Result<File, String> {
     let document: DocumentMut = text.parse().map_err(|error| format!("{file}: {error}"))?;
+    read_document(file, &document, tokens)
+}
+
+/// The layout file `document`, already parsed as TOML.
+pub(crate) fn read_document(
+    file: &str,
+    document: &DocumentMut,
+    tokens: &Tokens,
+) -> Result<File, String> {
     let top = Reader {
         file,
         what: "the file".to_string(),
@@ -1378,7 +1391,7 @@ pub fn parse(file: &str, text: &str, tokens: &Tokens) -> Result<File, String> {
     top.known(&[&[
         "override", "layout", "frame", "dock", "root", "control", "repeat",
     ]])?;
-    let controls = controls(&document, file, tokens)?;
+    let controls = controls(document, file, tokens)?;
     match (top.text("override")?, top.text("layout")?) {
         (Some(_), Some(_)) => Err(top.fail("`override` and `layout` are both given")),
         (None, None) => Err(top.fail(

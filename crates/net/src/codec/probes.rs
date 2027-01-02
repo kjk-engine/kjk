@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
+use sim::craft::CraftShot;
 use sim::determinism::{self, Run, Setup};
 use sim::{EntityPart, Parts, SimId, SimRng, Snapshot, SnapshotHash, Stash, StepReason};
 
@@ -26,6 +27,7 @@ use super::{
     OP_KEEP, OP_NEW, Rebuilt, ServerRing, Stepped, decode, decode_frame, encode, encode_frame,
     put_varint,
 };
+use crate::session::drawn_probes;
 
 /// One check: what it expects, what it found, and whether that passes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -520,12 +522,17 @@ fn made_up(records: &[(u32, usize)], seed: u64) -> Parts {
             })
             .collect(),
         tail: bytes(40),
+        crafts: Vec::new(),
+        shots: vec![0; 2],
+        tail_end: bytes(3),
         tail_cold: Default::default(),
         mod_components: sim::components::empty_sections_bytes(),
         mod_kv: sim::kv::empty_kv_bytes(),
         authority_components: sim::components::empty_sections_bytes(),
         authority_kv: sim::kv::empty_kv_bytes(),
         deferred_mod_events: sim::kv::empty_deferred_events_bytes(),
+        contacts: Parts::default().contacts,
+        mod_data: Default::default(),
         stash: Stash::default(),
     }
 }
@@ -583,6 +590,16 @@ pub fn synthetic() -> Probes {
         "3 bytes inserted after the tail's first: head (1) + end (1) + spliced (7) + 7 cold tail + mod_components (1) + mod_kv (1) + stash (1)",
         format!("{} bytes, rebuilt {same}", delta.len()),
         same && delta.len() == 7 + 12,
+    );
+
+    let mut now = base.clone();
+    now.tail_end[1] ^= 1;
+    let (delta, same) = round_trip(Some(&base), &now);
+    probes.check(
+        "end of the tail",
+        "a byte of it changed: its masks and the byte (4), a byte each for the crafts and the shots before it, plus the 13 of an unchanged snapshot",
+        format!("{} bytes, rebuilt {same}", delta.len()),
+        same && delta.len() == 13 + 2 + 4,
     );
 
     let edits: [(&str, &[(u32, usize)]); 7] = [
@@ -659,6 +676,7 @@ pub fn synthetic() -> Probes {
         mod_components: Vec::new(),
         authority_components: Vec::new(),
         awaited: Vec::new(),
+        crafts: Vec::new(),
     }]);
     let mut digest_delta = Vec::new();
     encode(Some(&base), &stashed, &mut digest_delta);
@@ -689,6 +707,34 @@ pub fn synthetic() -> Probes {
         "Parts::hash and Parts::bytes match Snapshot::hash and Snapshot::encode byte for byte",
         format!("hash={hash_matches}, bytes={bytes_match}"),
         hash_matches && bytes_match,
+    );
+
+    // Six ships fight. Some shots of the first snapshot are gone in the second one.
+    let fight = |tick: u64| {
+        let mut snapshot = Snapshot::clone(&sim_run.last);
+        snapshot.tick = tick;
+        drawn_probes::fight(&mut snapshot, 6);
+        let parts = snapshot.split();
+        let is_whole = parts.shots.len() == 2 + snapshot.shots.len() * CraftShot::BYTES;
+        (snapshot.shots.len(), is_whole, parts)
+    };
+    let ((before, first_is_whole, earlier), (after, last_is_whole, now)) = (fight(900), fight(950));
+    let mut found = Vec::new();
+    for from in [None, Some(&earlier)] {
+        let mut delta = Vec::new();
+        encode(from, &now, &mut delta);
+        let same = decode(from, &delta).is_ok_and(|parts| parts.hash() == now.hash());
+        found.push((delta.len(), same));
+    }
+    probes.check(
+        "ships and shots",
+        "a shot takes CraftShot::BYTES, and ships with shots are rebuilt from nothing and from an earlier snapshot",
+        format!("{before} and {after} shots, whole {first_is_whole} and {last_is_whole}; bytes and rebuilt: {found:?}"),
+        before > 0
+            && after > 0
+            && first_is_whole
+            && last_is_whole
+            && found.iter().all(|(_, same)| *same),
     );
 
     frame_errors(&mut probes);
@@ -771,6 +817,39 @@ fn frame_errors(probes: &mut Probes) {
             && delta == Ok(131)
             && again == Ok(131)
             && held == Some(131),
+    );
+
+    // A client with a small ring could not answer for a while. The host made all snapshots of that
+    // time from the newest one that the client had confirmed.
+    let mut client = ClientRing::new(0, 4);
+    frame.clear();
+    encode_frame(0, stepped(9), None, &mut frame);
+    let first = client.receive(&frame).map(|rebuilt| rebuilt.tick);
+    let mut rebuilt = Vec::new();
+    for tick in 10..=20 {
+        frame.clear();
+        encode_frame(0, stepped(tick), Some(stepped(9)), &mut frame);
+        rebuilt.push(client.receive(&frame).map(|rebuilt| rebuilt.tick));
+    }
+    let kept: Vec<u64> = client.after(0).map(|held| held.tick).collect();
+    frame.clear();
+    encode_frame(0, stepped(17), Some(stepped(9)), &mut frame);
+    let late = client.receive(&frame).map(|rebuilt| rebuilt.tick);
+    for tick in 21..=24 {
+        frame.clear();
+        encode_frame(0, stepped(tick), Some(stepped(20)), &mut frame);
+        rebuilt.push(client.receive(&frame).map(|rebuilt| rebuilt.tick));
+    }
+    let then: Vec<u64> = client.after(0).map(|held| held.tick).collect();
+    probes.check(
+        "many frames on one baseline",
+        "a ring of 4 rebuilds ticks 10 to 20 against 9 and keeps 9, 18, 19 and 20; 17 is then Stale; with 21 to 24 against 20 it keeps 20, 22, 23 and 24",
+        format!("{first:?}, {rebuilt:?}, held {kept:?}, 17 {late:?}, then held {then:?}"),
+        first == Ok(9)
+            && rebuilt == (10..=24).map(Ok).collect::<Vec<_>>()
+            && kept == [9, 18, 19, 20]
+            && late == Err(CodecError::Stale { tick: 17 })
+            && then == [20, 22, 23, 24],
     );
 
     // A client that computed an install itself keeps that state as the
@@ -891,6 +970,13 @@ fn decoder_errors(probes: &mut Probes, base: &Parts) {
             "keep without baseline",
             "a keep in a keyframe: Invalid",
             vec![2, 0, ((1 << 3) | OP_KEEP) as u8, 0, 2, 0],
+            false,
+            "invalid",
+        ),
+        refused(
+            "keyframe without its end",
+            "a keyframe whose tail does not say that crafts, shots and the tail's end follow: Invalid",
+            [2, 0, 0, 2, 0].into_iter().chain([0; 10]).collect(),
             false,
             "invalid",
         ),

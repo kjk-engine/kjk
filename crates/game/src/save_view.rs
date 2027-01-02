@@ -9,6 +9,7 @@
 //! of another host's save is listed under its own name, marked with whose
 //! it is (`SaveView::from`).
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::{Mutex, mpsc};
 
@@ -188,7 +189,7 @@ fn shown_name(id: &str, name: String, damaged: bool) -> String {
 }
 
 /// The screens that list the saves.
-const LISTING: [&str; 4] = ["solo", "host", "save", "load"];
+const LISTING: [&str; 5] = ["solo", "host", "bring", "save", "load"];
 
 /// The campaign the menu or the game is on now. With no screens' assets,
 /// KOTOR 1.
@@ -484,8 +485,9 @@ impl Plugin for SaveViewPlugin {
 }
 
 /// What a save made now would be: the area's name, its module; none where
-/// the world is another's, or not a module's. Also keeps `vm.new_game` in
-/// sync with the active campaign when `solo` or `host` is open, cached per
+/// the world is another's, or not a module's. In a campaign with flights it can
+/// also be a place in space (`campaign_host::title_in_space`). Also keeps
+/// `vm.new_game` in sync with the active campaign when `solo` or `host` is open, cached per
 /// game so switching campaigns on the main menu does no synchronous disk I/O.
 /// When the campaign changes, the screens' list is made again of the new
 /// campaign's saves (`show`), from the saves already read.
@@ -494,6 +496,10 @@ fn here(
     world: Option<Res<WorldHere>>,
     swap: Option<Res<SceneSwap>>,
     made: Option<Res<crate::character::Made>>,
+    (joined, own): (
+        Option<Res<crate::net_join::Joined>>,
+        Option<Res<crate::sim_host::OwnView>>,
+    ),
     mut cached: Local<[Option<SaveView>; 2]>,
     mut key: Local<Option<(ui::intent::CharacterDesc, String)>>,
 ) {
@@ -518,8 +524,18 @@ fn here(
     }
     let vm = &mut ui.vm;
     vm.load_in_play = world.is_some();
-    let module = swap.filter(|_| world.is_some());
-    let module = module.as_ref().and_then(|swap| swap.level.module());
+    let swap = swap.as_deref().filter(|_| world.is_some());
+    let place = swap.and_then(|swap| match swap.level.module() {
+        Some(module) => Some((module.name.as_str(), Cow::from(&module.area_title))),
+        // A campaign with flights can be saved in space too. A stage cannot be saved.
+        None => {
+            joined.as_ref().filter(|joined| joined.has_campaign())?;
+            let at = own.as_ref().and_then(|own| Some(own.place.as_ref()?.told));
+            let resolver = swap.resolver.as_deref();
+            let title = crate::campaign_host::title_in_space(&swap.level, at.as_ref(), resolver)?;
+            Some((swap.level.name(), Cow::from(title)))
+        }
+    });
     // The character played: the save screens open on its saves. Its key
     // is worked out again only when the character changes.
     let made = made.as_deref().and_then(|made| made.0.as_ref());
@@ -527,22 +543,21 @@ fn here(
         *key = made.map(|made| (made.clone(), saves::character_key(made)));
     }
     let character = key.as_ref().map(|(_, key)| key.as_str());
-    if vm
-        .here
-        .as_ref()
-        .map(|here| (here.module.as_str(), here.character.as_deref()))
-        == module.map(|module| (module.name.as_str(), character))
-    {
+    let had = (vm.here.as_ref()).map(|here| {
+        let place = (here.module.as_str(), here.area.as_str());
+        (place, here.character.as_deref())
+    });
+    if had == (place.as_ref()).map(|(module, area)| ((*module, area.as_ref()), character)) {
         return;
     }
-    vm.here = module.map(|module| SaveView {
+    vm.here = place.map(|(module, area)| SaveView {
         // A new save is named after the planet alone, as the area's name
         // shows under the save's picture.
-        name: ui::screens::save_groups::planet_and_area(&module.area_title)
+        name: ui::screens::save_groups::planet_and_area(&area)
             .0
             .to_string(),
-        area: module.area_title.clone(),
-        module: module.name.clone(),
+        area: area.into_owned(),
+        module: module.to_string(),
         character: character.map(String::from),
         pc: made.map_or_else(String::new, |made| made.name.trim().to_string()),
         ..SaveView::default()

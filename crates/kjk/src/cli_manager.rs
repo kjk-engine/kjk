@@ -776,9 +776,14 @@ fn in_ai_tool() -> bool {
     access::in_ai_tool(|name| std::env::var(name).ok())
 }
 
+/// Whether an AI reads the answer of a command without an `--actor`.
+pub(crate) fn an_ai_reads() -> bool {
+    who(None).reads_as_ai(in_ai_tool())
+}
+
 /// The time of a `kjk mod check` that this command runs.
 pub(crate) fn check_time() -> CheckTime {
-    crate::mod_time::check_time(who(None).reads_as_ai(in_ai_tool()))
+    crate::mod_time::check_time(an_ai_reads())
 }
 
 /// Whether the player types this command in a terminal

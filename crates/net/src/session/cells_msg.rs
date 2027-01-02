@@ -23,7 +23,7 @@
 //!                                                         (host to client)
 //!         31 = cell varint, epoch u16, entity varint (+ 1, 0 none), action
 //!                                                         (client to host)
-//!         32 = cell varint, epoch u16, message 11, 12, 15 or 24
+//!         32 = cell varint, epoch u16, message 11, 12, 15, 24, 33 or 34
 //!                                                         (host to client)
 //! CELLS         = universe, piece*
 //! universe      = tick varint, since varint, every u8, time varint (ms),
@@ -54,10 +54,10 @@
 //!   names. The number of a visitor that left the cell is used again, and the
 //!   host drops an action for another object than the player saw
 //!   (`CellAction::admit`).
-//! - Message 32 says in which cell a screen, a sound, an explosion or a mod's
-//!   notice is. A client that does not have the cell with that epoch drops it
-//!   (`CellNotice::admit`). The messages 11, 12, 15 and 24 alone have no cell
-//!   and are only for the classic form.
+//! - Message 32 says in which cell a screen, a sound, an explosion, a mod's
+//!   notice or a craft with its contacts is. A client that does not have the
+//!   cell with that epoch drops it (`CellNotice::admit`). The messages 11, 12,
+//!   15, 24 and 33 alone have no cell and are only for the classic form.
 //! - Message 14 stops the world. In the cell form it has only the tick
 //!   (`msg::cells_hold`). The last state of every cell that the client has goes
 //!   before it in message 29, as a difference or as a keyframe.
@@ -70,7 +70,7 @@
 use std::borrow::Cow;
 
 use sim::action::{Action, ActionRoute, TargetRef};
-use sim::{Announcement, CellFrame, CellId, Kind, Portal, SimId, Snapshot};
+use sim::{Announcement, CellFrame, CellId, InternId, Kind, Portal, SimId, Snapshot};
 
 use super::msg::{
     CommandRun, InstallRequest, MAX_FRAGMENTS, Message, announcement, can_be_of_a_cell,
@@ -78,9 +78,7 @@ use super::msg::{
 use super::parts::Fragments;
 use crate::MAX_DATAGRAM;
 use crate::codec::Check;
-use crate::wire::{
-    HEADER_LEN, Reader, WireError, put_text, put_u16, put_varint, put_zigzag, varint_len,
-};
+use crate::wire::{HEADER_LEN, Reader, WireError, put_text, put_u16, put_varint, varint_len};
 
 /// The most cells in one player's set.
 pub const MAX_CELLS: usize = 4;
@@ -151,10 +149,86 @@ fn option(input: &mut Reader<'_>, what: &'static str) -> Result<Option<u32>, Wir
 pub enum CellPlace {
     /// A module of a game.
     Module(InstallRequest),
-    /// An entry of the catalog, such as a ship's inside.
+    /// An entry of the catalog, such as the port of a server.
     Record(String),
-    /// A sector of a star system. It has no files.
-    Space { system: String, sector: [i64; 3] },
+    /// Open space. It has no files. Its level is that of `like` with nothing in it
+    /// (`Level::as_open_space`), and `like` is a module or a record. A host whose players
+    /// have only the level of space sends none.
+    Space { like: Option<Box<CellPlace>> },
+    /// The room inside of a ship. It has no files either. Its level is made from the record
+    /// `ship` of the ship and from the level of `like` (`Level::inside_of`).
+    Inside {
+        ship: InternId,
+        like: Option<Box<CellPlace>>,
+    },
+}
+
+/// The number of open space among the kinds of places.
+const SPACE: u8 = 2;
+/// The number of the room inside of a ship among them.
+const INSIDE: u8 = 3;
+/// The number that says that a place without files is like no other place.
+const NOTHING: u8 = 255;
+
+impl CellPlace {
+    fn put(&self, out: &mut Vec<u8>) {
+        match self {
+            CellPlace::Module(request) => {
+                out.push(0);
+                request.put(out);
+            }
+            CellPlace::Record(key) => {
+                out.push(1);
+                put_text(out, key);
+            }
+            CellPlace::Space { like } => {
+                out.push(SPACE);
+                Self::put_like(like.as_deref(), out);
+            }
+            CellPlace::Inside { ship, like } => {
+                out.push(INSIDE);
+                out.extend_from_slice(&ship.0.to_le_bytes());
+                Self::put_like(like.as_deref(), out);
+            }
+        }
+    }
+
+    fn put_like(like: Option<&CellPlace>, out: &mut Vec<u8>) {
+        match like.filter(|like| like.has_files()) {
+            None => out.push(NOTHING),
+            Some(like) => like.put(out),
+        }
+    }
+
+    fn read_like(input: &mut Reader<'_>) -> Result<Option<Box<CellPlace>>, WireError> {
+        match input.u8("place like this one")? {
+            NOTHING => Ok(None),
+            kind => Ok(Some(Box::new(CellPlace::with_files(kind, input)?))),
+        }
+    }
+
+    /// Whether the place itself has files.
+    fn has_files(&self) -> bool {
+        matches!(self, CellPlace::Module(_) | CellPlace::Record(_))
+    }
+
+    /// Reads a place of a kind that has files.
+    fn with_files(kind: u8, input: &mut Reader<'_>) -> Result<CellPlace, WireError> {
+        match kind {
+            0 => Ok(CellPlace::Module(InstallRequest::read(input)?)),
+            1 => Ok(CellPlace::Record(input.text("catalog key")?)),
+            got => Err(WireError::Kind { what: "place", got }),
+        }
+    }
+
+    /// The place with files that a game loads for this one. There is none for a place
+    /// without files that is like no other one.
+    pub fn files(&self) -> Option<&CellPlace> {
+        match self {
+            CellPlace::Space { like } | CellPlace::Inside { like, .. } => like.as_deref(),
+            place => Some(place),
+        }
+    }
 }
 
 /// Message 26: a cell that the player may need. It can come again for the
@@ -171,23 +245,7 @@ impl CellPrepare {
     pub fn put(&self, out: &mut Vec<u8>) {
         put_varint(out, u64::from(self.cell.0));
         out.push(u8::from(self.urgent));
-        match &self.place {
-            CellPlace::Module(request) => {
-                out.push(0);
-                request.put(out);
-            }
-            CellPlace::Record(key) => {
-                out.push(1);
-                put_text(out, key);
-            }
-            CellPlace::Space { system, sector } => {
-                out.push(2);
-                put_text(out, system);
-                for axis in sector {
-                    put_zigzag(out, *axis);
-                }
-            }
-        }
+        self.place.put(out);
     }
 
     pub fn read(input: &mut Reader<'_>) -> Result<CellPrepare, WireError> {
@@ -195,17 +253,14 @@ impl CellPrepare {
             cell: cell(input)?,
             urgent: input.flag("urgency")?,
             place: match input.u8("place")? {
-                0 => CellPlace::Module(InstallRequest::read(input)?),
-                1 => CellPlace::Record(input.text("catalog key")?),
-                2 => CellPlace::Space {
-                    system: input.text("system")?,
-                    sector: [
-                        input.zigzag("sector")?,
-                        input.zigzag("sector")?,
-                        input.zigzag("sector")?,
-                    ],
+                SPACE => CellPlace::Space {
+                    like: CellPlace::read_like(input)?,
                 },
-                got => return Err(WireError::Kind { what: "place", got }),
+                INSIDE => CellPlace::Inside {
+                    ship: InternId(input.u64("ship")?),
+                    like: CellPlace::read_like(input)?,
+                },
+                kind => CellPlace::with_files(kind, input)?,
             },
         })
     }
@@ -389,7 +444,7 @@ impl CellAction {
 pub struct CellNotice<'a> {
     pub cell: CellId,
     pub epoch: u16,
-    /// Message 11, 12, 15 or 24. No other one can be here.
+    /// Message 11, 12, 15, 24, 33, 34 or 35. No other one can be here.
     pub message: Box<Message<'a>>,
 }
 
@@ -512,11 +567,14 @@ impl CellAction {
 
 /// Refuses the actions that no client may send. `Action::route` returns the cell
 /// that an action names before it looks at the action inside, so no client may
-/// name one that way. And only the host knows which cells a client has.
+/// name one that way. And only the host knows which cells a client has, and what the project
+/// says about a trade.
 fn not_for_clients(action: &Action) -> Result<(), ActionRefusal> {
     match action {
         Action::InCell { .. } => Err(ActionRefusal::Nested),
-        Action::CellReady { .. } => Err(ActionRefusal::HostOnly),
+        Action::CellReady { .. } | Action::AnswerTrade { .. } | Action::Host(_) => {
+            Err(ActionRefusal::HostOnly)
+        }
         _ => Ok(()),
     }
 }

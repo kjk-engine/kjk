@@ -65,6 +65,9 @@ pub enum SessionIntent {
     /// keys and panel in a partly lit KOTOR hall), played alone; the main
     /// menu options' Debug button.
     Sandbox,
+    /// The space stage, whose ships fly to other planets and star systems, played alone or with
+    /// room for other players (`is_hosted`). The main menu options' Space button plays it alone.
+    Space { is_hosted: bool },
     /// A new game in `module`, played alone with the quick character,
     /// arriving at `arrival` (its entry without): the console's `warp` at
     /// the main menu.
@@ -186,6 +189,9 @@ pub enum GameAction {
     ReturnToShip,
     /// The galaxy map's Accept: travel to a planet (`planetary.2da` row).
     Travel(u8),
+    /// The galaxy map's Accept on a site that a mod added: travel there. It is
+    /// the id of the site's record.
+    TravelTo(String),
     /// Call a break (P10).
     Break,
     /// End the break.
@@ -205,6 +211,61 @@ pub enum GameAction {
     ModInput {
         mod_id: String,
         input_id: String,
+    },
+    /// What the player does on the screen of a mod that is open
+    /// (`screens::mod_screen`).
+    Screen(ScreenAct),
+    /// An order from the screen for a vehicle (`screens::vehicle`).
+    Vehicle(VehicleAct),
+    /// An event for the view mods, as a HUD control with `on_press =
+    /// "view:<input_id>:<arg>"` sends it.
+    ViewEvent {
+        input_id: String,
+        arg: i32,
+    },
+}
+
+/// An order that a player gives on the screen for a vehicle (`sim::action::CraftOrder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VehicleAct {
+    /// One ship of the own squad gets the order, or all of them when `ship` is `None`.
+    Squad {
+        ship: Option<u32>,
+        order: SquadOrder,
+    },
+    /// The companion `who` takes the seat, or gets out when there is none. A seat is named by
+    /// the number that the game gave it (`vm::VehicleSeatView::id`).
+    Crew { who: u32, seat: Option<u64> },
+    /// The workshop puts the part into the place, or takes the old one out when there is none.
+    Part { place: u64, part: Option<u64> },
+}
+
+/// What the ships of a squad do (`sim::action::WingOrder`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SquadOrder {
+    /// They attack the enemy that the pilot of the first ship aims at.
+    Attack,
+    /// Each of them picks its own enemies.
+    Free,
+    Follow,
+    Hold,
+}
+
+/// What a player does on the screen of a mod (`sim::action::ScreenUse`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScreenAct {
+    /// The screen shows a table and wants `rows` rows of it from `first` on.
+    Ask {
+        table: String,
+        first: u32,
+        rows: u16,
+    },
+    /// The player pressed a control. `row` is the table and the key of the
+    /// row that is chosen.
+    Press {
+        control: String,
+        row: Option<(String, i64)>,
+        number: i32,
     },
 }
 
@@ -360,6 +421,15 @@ pub enum LobbyIntent {
     Leave,
 }
 
+/// The character of a guest in a game whose guests play characters of their own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GuestCharacter {
+    /// Character creation made it.
+    Made(CharacterDesc),
+    /// The main character of the player's own save with this id.
+    Saved(String),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Intent {
     /// Play an interface sound (the stack hands it to the game in
@@ -383,6 +453,8 @@ pub enum Intent {
     Session(SessionIntent),
     /// Something a player did in the co-op lobby (`screens::lobby`).
     Lobby(LobbyIntent),
+    /// A guest chose the character to play in the running game.
+    Character(GuestCharacter),
     /// The screens read `game`'s data from now on (the menu's New Game of
     /// one campaign: its character creation's tables and art).
     Campaign(vfs::Game),

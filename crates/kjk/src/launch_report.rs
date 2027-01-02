@@ -23,8 +23,8 @@ fn launch(stage: &str) -> Result<Launch, String> {
         .args(["play", "--stage", stage, "--headless", "--cmds", SCRIPT])
         .output()
         .map_err(|error| error.to_string())?;
-    let text = String::from_utf8_lossy(&output.stdout).into_owned()
-        + &String::from_utf8_lossy(&output.stderr);
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
     let folder = text
         .lines()
         .find_map(|line| line.strip_prefix("run folder: "))

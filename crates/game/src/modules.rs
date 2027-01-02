@@ -11,77 +11,8 @@ use fmt_odyssey::tlk::Tlk;
 use vfs::resolver::{Resolver, TextureQuality};
 use vfs::{DirIndex, Discovery, Game};
 
-pub(crate) fn saber_style_row(s: &vfs::profile::SaberStyle) -> asset_odyssey::module::StyleRow {
-    asset_odyssey::module::StyleRow {
-        id: s.id.clone(),
-        base: s.base.clone(),
-        skeleton: s.skeleton.clone(),
-        moves: [
-            s.damage_permille,
-            s.swing_time_permille,
-            s.block_cost_permille,
-        ],
-        player: s.player,
-        templates: s.templates.clone(),
-        tags: s.tags.clone(),
-        unlock_feats: s.unlock_feats.clone(),
-        display_name: s.display_name.clone(),
-        hud_color: s.hud_color,
-        by: s.by.clone(),
-        load_index: s.load_index,
-    }
-}
-
-pub struct ResolverSource<'a>(pub &'a Resolver);
-
-impl Source for ResolverSource<'_> {
-    fn read(&self, resref: &str, restype: ResType) -> Option<Vec<u8>> {
-        self.0.find(resref, restype)?.location.read().ok()
-    }
-
-    fn lent_script(&self, resref: &str) -> bool {
-        vfs::lent::lent_script(self.0, resref)
-    }
-
-    fn door_tag_from_git(&self) -> bool {
-        self.0.game == vfs::Game::Kotor2
-    }
-
-    fn lent_icon_map(&self) -> BTreeMap<u16, u16> {
-        self.0.lent_icon_map()
-    }
-
-    fn power_shapes(&self) -> Vec<(String, String, u8)> {
-        self.0.power_shape_rows()
-    }
-
-    fn saber_styles(&self) -> Vec<asset_odyssey::module::StyleRow> {
-        self.0.saber_styles().iter().map(saber_style_row).collect()
-    }
-
-    fn exists(&self, resref: &str, restype: ResType) -> bool {
-        self.0.find(resref, restype).is_some()
-    }
-    fn names(&self, restype: ResType) -> Vec<String> {
-        self.0.names(restype)
-    }
-
-    fn own_names(&self, restype: ResType) -> Vec<String> {
-        self.0.module_names(restype)
-    }
-
-    fn override_names(&self, restype: ResType) -> Vec<String> {
-        self.0.override_names(restype)
-    }
-
-    fn voice(&self, resref: &str) -> Option<Vec<u8>> {
-        self.0.voice(resref)?.read().ok()
-    }
-
-    fn talk(&self) -> Option<std::sync::Arc<Tlk>> {
-        self.0.talk.get()
-    }
-}
+pub use server_port::files::ResolverSource;
+pub(crate) use server_port::files::saber_style_row;
 
 fn mdl_type() -> ResType {
     ResType::MDL

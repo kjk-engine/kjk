@@ -47,7 +47,7 @@ use bevy::prelude::*;
 use sim::combat::Fighter;
 use sim::combat::death::DIE;
 use sim::combat::fighter::Fists;
-use sim::combat::idle::{Acting, FIRE_AND_FORGET};
+use sim::combat::idle::{Acting, ActingOrigin, FIRE_AND_FORGET};
 use sim::combat::saber::Change;
 use sim::script::effects::blows;
 
@@ -107,9 +107,11 @@ pub fn clips() -> impl Iterator<Item = (u16, &'static str)> {
 
 /// Whether `animation` plays its clip once to its end, whatever its time:
 /// a fire-and-forget constant or an engine clip below
-/// `creature::LOOPED`; the rest loop for their time.
+/// `creature::LOOPED`, or an animation of a mod that does not loop; the rest
+/// loop for their time.
 fn plays_once(animation: u16) -> bool {
     (FIRE_AND_FORGET..asset_odyssey::creature::LOOPED).contains(&animation)
+        || kjk_anim::plays_once(animation)
 }
 
 /// How long (ms) a body shows `acting`, a clip of `length` with its
@@ -171,6 +173,65 @@ pub fn or_talk(
         Some(acting) if acting.playing(ms as u64) && !done(&acting) => Some(acting),
         _ => Some(talk),
     }
+}
+
+/// `ANIMATION_LOOPING_SIT_CHAIR`: how a character sits in a seat whose pose the
+/// character's model does not have.
+const SIT_CHAIR: u16 = 36;
+
+/// What a character in the seat of a vehicle plays: the clip of `bound` with the
+/// name `pose`. The clips are those that scripts can play, those of
+/// `animations.2da`, and the animations of mods by their ids.
+pub fn riding(bound: &Bound, pose: &str) -> Acting {
+    let named = bound
+        .iter()
+        .find(|(_, clip)| clip.name().eq_ignore_ascii_case(pose));
+    Acting {
+        animation: named.map_or(SIT_CHAIR, |(animation, _)| *animation),
+        since: 0,
+        ms: u32::MAX,
+        origin: Default::default(),
+    }
+}
+
+/// What a character in a seat plays at `ms`, which has the animation `playing` and in the seat the
+/// animation `seat`. A script's animation shows in the seat too. So does the one of a character that
+/// is stunned. The moves of a fight show a character that stands: in KOTOR's mode somebody on a
+/// speeder bike stood up when an enemy attacked. They do not show in a seat. The simulation keeps an
+/// animation that is over, and it can name one that the body with the clips `bound` and the wield
+/// number `wield` does not have. The character sits then.
+pub fn in_seat(
+    playing: Option<Acting>,
+    seat: Acting,
+    bound: &Bound,
+    (wield, ms): (u8, f64),
+) -> Acting {
+    let is_shown = |acting: &Acting| {
+        let clip = clip_for(bound, acting.animation, wield);
+        clip.is_some_and(|clip| {
+            let lasts = match plays_once(acting.animation) {
+                true => once_ms(acting, clip.length()),
+                false => f64::from(acting.ms),
+            };
+            acting.animation == DIE || ms < acting.since as f64 + lasts
+        })
+    };
+    playing
+        .filter(|playing| playing.origin != ActingOrigin::Combat && is_shown(playing))
+        .unwrap_or(seat)
+}
+
+/// What a character plays that gets into the seat of a vehicle or out of it: the clip of `bound`
+/// with the name `name`, which began at `since` and shows for `ms`. The character stays in the
+/// last pose of a clip that is shorter. There is nothing for a body without the clip.
+pub fn getting(bound: &Bound, name: &str, since: u64, ms: u32) -> Option<Acting> {
+    let (animation, _) = (bound.iter()).find(|(_, clip)| clip.name().eq_ignore_ascii_case(name))?;
+    Some(Acting {
+        animation: *animation,
+        since,
+        ms,
+        origin: Default::default(),
+    })
 }
 
 /// A whirlwind's victim spinning (`EffectWhirlWind`), `animations.2da`

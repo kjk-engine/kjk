@@ -404,7 +404,11 @@ impl Table {
             }];
             let picks =
                 choose_rows(&mut rows, OWN_BYTES[0], &mut Estimates::default()).swap_remove(0);
-            let view = now.view(None, &picks, world.redacted(&secret).as_ref());
+            let view = now.view(
+                None,
+                &picks,
+                world.redacted(&secret, &BTreeSet::new()).as_ref(),
+            );
             cell.large.start(Sender {
                 cell: cell.running.id.0,
                 epoch: cell.epoch,
@@ -564,7 +568,7 @@ impl Table {
         let made = (cell.ring)
             .receive_cell(id.0, payload.header, payload.packed, &waiting)
             .map(|made| {
-                let faults = host.map(|host| host.past.faults(made, 0, hidden));
+                let faults = host.map(|host| host.past.faults(made, 0, None, hidden));
                 (made.state.check, faults.unwrap_or(vec!["an unknown cell"]))
             })
             .map_err(|error| error.kind());

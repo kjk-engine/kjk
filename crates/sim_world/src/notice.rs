@@ -8,6 +8,10 @@ use std::collections::BTreeMap;
 use bevy_ecs::prelude::*;
 
 use crate::input::Seat;
+use crate::kv::{decode_kv_value, encode_kv_value};
+use sim_core::InternId;
+use sim_core::cold_cx::KvValue;
+use sim_core::screens::Page;
 use sim_core::wire::{ByteReader as Reader, DecodeError, Writer};
 
 pub use sim_core::hooks::ModNotice;
@@ -69,6 +73,15 @@ pub enum CheatOutcome {
     Protected,
     /// The order works only on arena test levels.
     ArenaOnly,
+    /// The vehicle that the order names does not fit anywhere near the
+    /// player's character.
+    NoRoom,
+    /// The vehicle that the order names cannot move where the player's character
+    /// is. It is a spaceship on a planet, or a ground vehicle in space.
+    WrongPlace,
+    /// The parts that the order names are not for the vehicle that the player's
+    /// character sits in, or the character sits in none.
+    WrongVehicle,
 }
 
 /// Per-tick collector enforcing hard count and byte limits on discrete
@@ -206,11 +219,15 @@ pub enum Screen {
     /// for one no row can be, as K1's `k_pebn_galaxy` asks with -1 where
     /// it knows no planet for `K_CURRENT_PLANET`: Yavin Station's 55), and
     /// the planets the scripts made available and selectable then (bit n:
-    /// row n); the host travels with `Action::Travel`.
+    /// row n); the host travels with `Action::Travel`. `sites` are the
+    /// sites of the star systems of mods that the map offers beside them, by
+    /// the numbers of their records; the host travels there with
+    /// `Action::TravelTo`.
     GalaxyMap {
         planet: Option<u8>,
         available: u32,
         selectable: u32,
+        sites: Vec<InternId>,
     },
     /// `EndGame(FALSE)`: the game is over, without the death screen: the
     /// main menu, once credits rolling have rolled (K1's ending, after its
@@ -228,6 +245,74 @@ pub enum Screen {
     /// The Debug Mode map's terminal, used by the seat's body
     /// (`world::arena`): the page that changes a party member.
     DebugTerminal,
+    /// A screen of a mod opens or closes, or there is something new on it.
+    OfMod(ModScreen),
+}
+
+/// What a mod shows to a player on a screen of its own (`kjk.view_tables@1`,
+/// `docs/modding-sdk/screens.md`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModScreen {
+    /// The name has the mod in front, such as `my-mod:market_terminal`.
+    Open { screen: String },
+    /// The screen of a mod that is open closes.
+    Close,
+    /// The screens of the mod show the value where they name it, such as `mod:my-mod:credits`.
+    Value {
+        mod_id: String,
+        key: String,
+        value: KvValue,
+    },
+    /// Rows of a table (`mod_abi::screens::Page`).
+    Page { mod_id: String, page: Box<[u8]> },
+}
+
+impl ModScreen {
+    fn encode(&self, out: &mut Writer) {
+        match self {
+            Self::Open { screen } => {
+                out.u8(0);
+                out.string(screen);
+            }
+            Self::Close => out.u8(1),
+            Self::Value { mod_id, key, value } => {
+                out.u8(2);
+                out.string(mod_id);
+                out.string(key);
+                encode_kv_value(value, out);
+            }
+            Self::Page { mod_id, page } => {
+                out.u8(3);
+                out.string(mod_id);
+                out.section(page);
+            }
+        }
+    }
+
+    fn decode(input: &mut Reader) -> Result<Self, DecodeError> {
+        let at = input.at();
+        Ok(match input.u8()? {
+            0 => Self::Open {
+                screen: input.string()?,
+            },
+            1 => Self::Close,
+            2 => Self::Value {
+                mod_id: input.string()?,
+                key: input.string()?,
+                value: decode_kv_value(input)?,
+            },
+            3 => {
+                let mod_id = input.string()?;
+                let page = input.section()?;
+                Page::read(page).ok_or_else(|| input.invalid("page of a table", at))?;
+                Self::Page {
+                    mod_id,
+                    page: page.into(),
+                }
+            }
+            _ => return Err(input.invalid("screen of a mod", at)),
+        })
+    }
 }
 
 /// A workbench or lab station a script opened (`Screen::Workbench`): the
@@ -282,6 +367,8 @@ const GALAXY_MAP: u8 = 8;
 /// A galaxy map's planet byte when it opens on none (no `planetary.2da`
 /// has that many rows).
 const NO_PLANET: u8 = u8::MAX;
+/// The most sites that a galaxy map shows. Their count is one byte.
+const MOST_SITES: usize = u8::MAX as usize;
 const END: u8 = 9;
 const CREDITS: u8 = 10;
 const PAZAAK: u8 = 11;
@@ -290,6 +377,7 @@ const TUTORIAL: u8 = 13;
 const DATAPAD: u8 = 14;
 const SWOOP_UPGRADE: u8 = 15;
 const DEBUG_TERMINAL: u8 = 16;
+const OF_MOD: u8 = 17;
 
 /// The most companions a party selection screen shows (KOTOR 2's twelve;
 /// KOTOR 1 has nine).
@@ -609,6 +697,10 @@ impl Screen {
                 roster.encode(&mut out);
             }
             Screen::Death => out.u8(DEATH),
+            Screen::OfMod(ref news) => {
+                out.u8(OF_MOD);
+                news.encode(&mut out);
+            }
             Screen::MessageBox { strref } => {
                 out.u8(MESSAGE_BOX);
                 out.u32(strref as u32);
@@ -635,11 +727,17 @@ impl Screen {
                 planet,
                 available,
                 selectable,
+                ref sites,
             } => {
                 out.u8(GALAXY_MAP);
                 out.u8(planet.unwrap_or(NO_PLANET));
                 out.u32(available);
                 out.u32(selectable);
+                let sites = &sites[..sites.len().min(MOST_SITES)];
+                out.u8(sites.len() as u8);
+                for site in sites {
+                    site.encode(&mut out);
+                }
             }
             Screen::End => out.u8(END),
             Screen::Credits => out.u8(CREDITS),
@@ -693,6 +791,7 @@ impl Screen {
             TUTORIAL => Screen::Tutorial { row: input.u8()? },
             SWOOP_UPGRADE => Screen::SwoopUpgrade,
             DEBUG_TERMINAL => Screen::DebugTerminal,
+            OF_MOD => Screen::OfMod(ModScreen::decode(&mut input)?),
             DATAPAD => Screen::Datapad {
                 template: input.string()?,
             },
@@ -704,6 +803,12 @@ impl Screen {
                 planet: Some(input.u8()?).filter(|planet| *planet != NO_PLANET),
                 available: input.u32()?,
                 selectable: input.u32()?,
+                sites: {
+                    let count = input.u8()?;
+                    (0..count)
+                        .map(|_| InternId::decode(&mut input))
+                        .collect::<Result<_, _>>()?
+                },
             },
             _ => return Err(input.invalid("screen", at)),
         };
@@ -927,6 +1032,29 @@ pub enum Notice {
     /// Not used (`Action::UseItem`): no such item, none of its uses left,
     /// not for this character, or not on that target.
     CannotUse,
+    /// The player's ship cannot travel there now (`Action::OrderTravel`).
+    CannotTravel(crate::travel::Refusal),
+    /// The seat or the dock port is only for members of a faction, and the character is none or
+    /// has a lower rank than it needs.
+    NotAMember,
+    /// The ship is at a port of a station that the story of the game keeps shut now.
+    PortShut,
+    /// A mod has shut the port between the craft and the other side, so nobody gets through.
+    PortLocked,
+    /// The ship is on its way between space and an area. Nobody leaves it in an escape pod or
+    /// without one, because they would stay behind where no other ship can come.
+    StaysAboard,
+    /// The vehicle is not at a station with a workshop, so nobody can change its parts
+    /// (`CraftOrder::Part`).
+    NoWorkshop,
+    /// The time cannot be skipped now (`Action::SkipTime`).
+    CannotWait,
+    /// The player of `by` wants to rest or wait. The clock goes on as soon as the host and
+    /// somebody in each of the players' areas want it too.
+    WantsToWait {
+        by: Seat,
+        seconds: u32,
+    },
     /// Not fitted or taken out (`Action::Fit`, `Unfit`): the item does not
     /// take that upgrade, its kind is full, or the upgrade is not there.
     CannotUpgrade,

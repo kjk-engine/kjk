@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use sim::action::Action;
 use sim::{
-    Announcement, CellFrame, CellId, Level, Portal, Presented, RigidXform, Seat, Snapshot,
+    Announcement, CellFrame, CellId, Level, Opening, Portal, Presented, RigidXform, Seat, Snapshot,
     TickInput, TickRate,
 };
 
@@ -46,9 +46,11 @@ use super::super::cells_msg::{
 };
 use super::super::crossings::ClientCrossings;
 use super::super::doorways::{Doorways, REST, Room};
+use super::super::drawn::{self, Tracks};
 use super::super::msg::{CommandRun, Commands, Message, Payload};
 use super::super::parts::{Assembly, CellPart, MAX_PARTS, PART};
-use super::super::spots::{Framed, FramesAhead, Spot, moved};
+use super::super::spots::{Framed, FramesAhead, Joints, Spot, moved};
+use super::openings::{Openings, openings};
 use super::pictures::{CellPicture, Known, Pictures};
 use super::{
     Client, ClientEvent, ClientStats, Failure, Kept, Memory, REBUILDS, RebaseOn, Session, State,
@@ -139,9 +141,11 @@ struct Work {
     base: Option<CellRebuilt>,
     /// The seat commands of the base.
     commands: TickInput,
+    /// The crafts of the cell as the client knows them until then.
+    tracks: Arc<Tracks>,
 }
 
-type Made = Result<(CellRebuilt, TickInput), CodecError>;
+type Made = Result<(CellRebuilt, TickInput, Tracks), CodecError>;
 
 /// A snapshot that nobody can rebuild.
 const WRONG: CodecError = CodecError::Invalid {
@@ -154,10 +158,13 @@ impl Work {
         let header = &self.whole.header;
         let payload =
             Payload::read_cell(header.epoch, header.tick, &self.whole.bytes).map_err(|_| WRONG)?;
-        let (commands, waiting) = payload.read_behind(&self.commands).map_err(|_| WRONG)?;
+        let behind = payload.read_all(&self.commands).map_err(|_| WRONG)?;
+        let (commands, waiting, places) = behind;
+        let places = drawn::read(places).map_err(|_| WRONG)?;
         let base = self.base.as_ref();
-        let rebuilt = rebuild_state(self.cell.0, header, payload.packed, base, &waiting)?;
-        Ok((rebuilt, commands))
+        let mut rebuilt = rebuild_state(self.cell.0, header, payload.packed, base, &waiting)?;
+        let tracks = (self.tracks.follow(&mut rebuilt, base, &places)).map_err(|_| WRONG)?;
+        Ok((rebuilt, commands, tracks))
     }
 }
 
@@ -181,6 +188,7 @@ pub(super) struct Stay {
     pub(super) ring: ClientRing<CellRebuilt>,
     /// The seat commands of the snapshots in `ring`.
     pub(super) commands: VecDeque<(u64, TickInput)>,
+    tracks: Arc<Tracks>,
     join: CellJoin,
     parts: Assembly<u64>,
     /// The classic snapshots of the cell still count (`Session::adopt`).
@@ -208,6 +216,7 @@ impl Stay {
             announced: told.level.map(Box::new).filter(|_| !told.adopt),
             ring: ClientRing::new(told.epoch, CELL_RING),
             commands: VecDeque::new(),
+            tracks: Arc::default(),
             join: CellJoin::new(told.epoch),
             parts: Assembly::default(),
             adopting: told.adopt,
@@ -258,7 +267,7 @@ impl Stay {
     }
 
     /// What rebuilds `whole`, or nothing when its snapshot is in `ring`.
-    fn work(&self, cell: CellId, whole: &Whole) -> Result<Option<Work>, CodecError> {
+    fn work(&mut self, cell: CellId, whole: &Whole) -> Result<Option<Work>, CodecError> {
         let Begun::New { header, base, .. } = self.ring.begin(whole.header, &[])? else {
             return Ok(None);
         };
@@ -273,6 +282,7 @@ impl Stay {
             whole: whole.clone(),
             base,
             commands,
+            tracks: self.tracks.clone(),
         }))
     }
 
@@ -318,9 +328,10 @@ impl Stay {
     /// needs a keyframe. Returns the snapshot's check.
     fn keep(&mut self, whole: &Whole, made: Made, stats: &mut ClientStats) -> Option<Check> {
         let header = &whole.header;
-        let kept = made.and_then(|(rebuilt, commands)| {
+        let kept = made.and_then(|(rebuilt, commands, tracks)| {
             let check = self.ring.keep_cell(rebuilt)?.state.check;
             keep_commands(&mut self.commands, header.tick, commands);
+            self.tracks = Arc::new(tracks);
             Ok(check)
         });
         match kept {
@@ -425,6 +436,8 @@ pub(super) struct CellSet {
     active: bool,
     records: Vec<Record>,
     pub(super) crossings: ClientCrossings,
+    /// The ways through the openings between two cells of the set.
+    joints: Joints,
     /// The host's word on the whole session in the newest datagram.
     pub(super) universe: UniversePart,
     home: Option<Home>,
@@ -441,6 +454,8 @@ pub(super) struct CellSet {
     /// Something came since `Session::follow_cells`.
     changed: bool,
     pub(super) pictures: Pictures,
+    /// The doorways out of the cell that is shown, at the time of `pictures`.
+    openings: Openings,
     /// The picture that the caller got last (`Kept::rebuilt`), if it is in the
     /// frame that is shown now.
     given: Option<[Arc<Snapshot>; 2]>,
@@ -589,8 +604,10 @@ impl CellSet {
             rate,
             rings: rings(&self.records),
             crossings: &self.crossings,
+            joints: &self.joints,
         };
         self.pictures.draw(&known, self.news, us, view);
+        self.openings = openings(&self.records, &known, us, view);
         let (Some(kept), Some(ends)) = (kept, self.pictures.of(view)) else {
             return;
         };
@@ -702,7 +719,7 @@ impl Session {
     /// classic form there is only that cell.
     pub(super) fn authority(&self) -> Option<&Arc<Snapshot>> {
         match self.cells() {
-            Some(set) => set.home.as_ref().map(|home| &home.made.snapshot),
+            Some(set) => set.home.as_ref().map(|home| &home.made.shown),
             None => self.bases.ring.newest().map(|newest| &newest.snapshot),
         }
     }
@@ -735,7 +752,7 @@ impl Session {
         }
         let set = self.cells()?;
         let [from, to] = [from, to].map(|spot| set.known_spot(spot));
-        FramesAhead::of(self.rate, &rings(&set.records)).way(from, to, tick)
+        FramesAhead::of(self.rate, &rings(&set.records), &set.joints).way(from, to, tick)
     }
 
     /// Shows everything in the frame `spot` from now on, and converts what is
@@ -778,7 +795,9 @@ impl Session {
             kept.predicted = ends.cloned().chain(kept_ticks).collect();
             kept.rebuilt.clear();
             kept.drop_earlier = true;
-            kept.moved = kept.moved.then(way.unwrap_or(RigidXform::IDENTITY));
+            if let Some(moved) = way.and_then(|way| kept.moved.then(way)) {
+                kept.moved = moved;
+            }
         }
         let is_known = shown.is_some();
         if let Some(shown) = shown {
@@ -831,7 +850,7 @@ impl Session {
         let crossed = own.and_then(|own| set.crossings.last(own, home.made.state.tick));
         Some(Box::new(Doorways {
             own,
-            ahead: FramesAhead::of(self.rate, &rings(&set.records)),
+            ahead: FramesAhead::of(self.rate, &rings(&set.records), &set.joints),
             rooms,
             here,
             rests_until: crossed.map_or(0, |tick| tick + REST),
@@ -902,6 +921,12 @@ impl Session {
     /// The cells besides the one that is shown, as they are drawn.
     pub(super) fn other_pictures(&self) -> &[CellPicture] {
         self.cells().map_or(&[], |set| &set.pictures.others)
+    }
+
+    /// The doorways out of the cell that is shown: those that are open, and those that are shut.
+    pub(super) fn openings(&self) -> [&[Opening]; 2] {
+        self.cells()
+            .map_or([&[]; 2], |set| [&set.openings.open, &set.openings.shut])
     }
 
     /// Rises with everything that the client can confirm to the host. In the
@@ -1006,6 +1031,8 @@ impl Session {
             if let Some(commands) = commands
                 && stay.ring.keep(adopted).is_ok()
             {
+                let steps = stay.frame.moved_steps;
+                stay.tracks = Arc::new(Tracks::of(&made.snapshot, steps));
                 keep_commands(&mut stay.commands, made.tick, commands.clone());
                 set.news += 1;
                 set.newest = set.newest.max(made.tick);
@@ -1023,6 +1050,9 @@ impl Session {
         let level = self.level.clone();
         let set = self.cells.get_or_insert_default();
         let fits = told.frame.id == cell && set.believes(tick) && !(adopt && set.active);
+        if fits {
+            set.joints.learn(&told.portals);
+        }
         let Some(record) = set.record_or_new(cell).filter(|_| fits) else {
             return false;
         };
@@ -1075,6 +1105,7 @@ impl Session {
             return false;
         };
         set.records.remove(at);
+        set.joints.forget(gone.cell);
         set.news += 1;
         set.changed = true;
         self.control_queue.retain(|message| {
@@ -1199,7 +1230,7 @@ impl Session {
         }
         set.advance(drawn);
         let is_new = set.find_home(seat);
-        let home = (set.home.as_ref()).map(|home| (home.cell, home.made.snapshot.clone()));
+        let home = (set.home.as_ref()).map(|home| (home.cell, home.made.shown.clone()));
         let held = set
             .hold
             .take_if(|tick| (home.as_ref()).is_some_and(|(_, home)| home.tick == *tick));
@@ -1308,6 +1339,12 @@ impl Client {
         self.session()?.cells()?.stay(cell)?.ring.get(tick)
     }
 
+    /// The level that the client plays `cell` with.
+    #[cfg(feature = "probes")]
+    pub fn cell_level(&self, cell: CellId) -> Option<&Level> {
+        self.session()?.cells()?.record(cell)?.level()
+    }
+
     /// From now on every piece of `cell` in a datagram gets lost, although the
     /// rest of the datagram arrives.
     #[cfg(feature = "probes")]
@@ -1390,6 +1427,11 @@ impl Client {
                 session.stats.other_epoch_notices += notices.len() as u64;
                 return;
             }
+            Some(Message::SeatPlace(place)) => ClientEvent::Place(place),
+            Some(Message::SeatPorts(crafts)) => ClientEvent::Ports(crafts),
+            Some(Message::SeatContacts(contacts)) if Some(contacts.epoch) == epoch => {
+                ClientEvent::Contacts(contacts)
+            }
             _ => return,
         };
         self.events.push_back(match shown == Some(cell) {
@@ -1468,5 +1510,138 @@ impl Client {
             }
         }
         true
+    }
+}
+
+#[cfg(feature = "probes")]
+pub mod probes {
+    use sim::contacts::ContactLevel;
+    use sim::{CellFrame, SimId};
+
+    use super::*;
+    use crate::Peer;
+    use crate::handshake::Credentials;
+    use crate::session::client::ClientConfig;
+    use crate::session::contacts::SeatContacts;
+    use crate::wire::{ClientModsSummary, PeerTarget};
+
+    fn test_client() -> Client {
+        let credentials = Credentials {
+            build: "test".to_string(),
+            rules_edition: 0,
+            combat_modes: Vec::new(),
+            sync_capable: false,
+            games: Vec::new(),
+            name: "pilot".to_string(),
+            reconnect: None,
+            client_mods: ClientModsSummary::default(),
+            target: PeerTarget::default(),
+        };
+        let mut client = Client::connect(
+            credentials,
+            Peer::Local(0),
+            1,
+            NetTime(0),
+            ClientConfig::default(),
+        )
+        .expect("connect");
+        client.accepted(NetTime(0), 1, Some(10_000));
+        assert!(matches!(
+            client.poll_event(),
+            Some(ClientEvent::Accepted { .. })
+        ));
+        client
+    }
+
+    fn activate(client: &mut Client, cell: CellId, epoch: u16, adopt: bool) {
+        client.take_cell_message(
+            NetTime(0),
+            Message::CellActivate(Box::new(CellActivate {
+                cell,
+                epoch,
+                adopt,
+                tick: 1,
+                frame: CellFrame::root(cell),
+                portals: Vec::new(),
+                level: None,
+            })),
+        );
+    }
+
+    pub fn cell_notice_delivers_seat_contacts_for_shown_and_other_cells() {
+        let mut client = test_client();
+        let home = CellId(0);
+        let other = CellId(1);
+        activate(&mut client, home, 2, true);
+        activate(&mut client, other, 3, false);
+
+        // Contacts for the shown home cell arrive as `ClientEvent::Contacts`.
+        let home_contacts = SeatContacts {
+            epoch: 2,
+            craft: Some(SimId(10)),
+            found: vec![(SimId(20), ContactLevel::Identified)],
+        };
+        client.take_cell_message(
+            NetTime(1),
+            Message::CellNotice(CellNotice {
+                cell: home,
+                epoch: 2,
+                message: Box::new(Message::SeatContacts(home_contacts.clone())),
+            }),
+        );
+        assert_eq!(
+            client.poll_event(),
+            Some(ClientEvent::Contacts(home_contacts))
+        );
+
+        // Contacts for another active cell are wrapped in `ClientEvent::InCell`.
+        let other_contacts = SeatContacts {
+            epoch: 3,
+            craft: Some(SimId(30)),
+            found: vec![(SimId(40), ContactLevel::Scanned)],
+        };
+        client.take_cell_message(
+            NetTime(2),
+            Message::CellNotice(CellNotice {
+                cell: other,
+                epoch: 3,
+                message: Box::new(Message::SeatContacts(other_contacts.clone())),
+            }),
+        );
+        assert_eq!(
+            client.poll_event(),
+            Some(ClientEvent::InCell {
+                cell: other,
+                event: Box::new(ClientEvent::Contacts(other_contacts)),
+            })
+        );
+
+        // Mismatched notice epoch or inner SeatContacts epoch is dropped.
+        let wrong_inner = SeatContacts {
+            epoch: 99,
+            craft: Some(SimId(10)),
+            found: Vec::new(),
+        };
+        client.take_cell_message(
+            NetTime(3),
+            Message::CellNotice(CellNotice {
+                cell: home,
+                epoch: 2,
+                message: Box::new(Message::SeatContacts(wrong_inner)),
+            }),
+        );
+        client.take_cell_message(
+            NetTime(4),
+            Message::CellNotice(CellNotice {
+                cell: home,
+                epoch: 99,
+                message: Box::new(Message::SeatContacts(SeatContacts {
+                    epoch: 99,
+                    craft: Some(SimId(10)),
+                    found: Vec::new(),
+                })),
+            }),
+        );
+        assert_eq!(client.poll_event(), None);
     }
 }

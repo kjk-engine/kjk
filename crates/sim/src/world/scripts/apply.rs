@@ -41,6 +41,9 @@ pub(in crate::world) fn apply(
         ResMut<crate::world::shut_in::DoorShut>,
     ),
 ) {
+    if !scripts.seat_asks.is_empty() {
+        commands.queue(crate::world::craft_seats::let_in);
+    }
     // The doors as they stand, for a jump's place.
     let states = level.0.states(
         objects
@@ -456,6 +459,18 @@ pub(in crate::world) fn apply(
                     }
                 }
             }
+            // It looks for a free place in the whole cell, so it waits until the
+            // other changes are in.
+            Change::CallVehicle(called) => commands.queue(move |world: &mut World| {
+                crate::world::craft_spawn::call_in(world, &called);
+            }),
+            Change::Refit(asked) => commands.queue(move |world: &mut World| {
+                crate::world::craft_spawn::refit(world, &asked);
+            }),
+            Change::Craft(request) => commands.queue(move |world: &mut World| {
+                let request = sim_core::campaign::Request::Craft(request);
+                crate::world::mod_campaign::ask_for_scripts(world, request);
+            }),
             Change::Halt { who } => {
                 if let Some((_, mut player)) = players.iter_mut().find(|(id, _)| id.0.0 == who.0) {
                     let ps = &mut player.0;
@@ -626,7 +641,9 @@ pub(in crate::world) fn apply(
                 if let Some((_, mut fighting)) = fighters.iter_mut().find(|(id, _)| id.0.0 == who.0)
                 {
                     let fighter = &mut fighting.0;
-                    if !fighter.acting.is_some_and(Acting::outlives_a_clear) {
+                    let is_shown = fighter.lock.is_some()
+                        || fighter.acting.is_some_and(Acting::outlives_a_clear);
+                    if !is_shown {
                         fighter.acting = None;
                     }
                     fighter.mind.last_seen = None;
