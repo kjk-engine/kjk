@@ -7,7 +7,10 @@
 //! `sim_host` and `play_view` move them. A turn handed to the character
 //! turns the view, unless a walk to a target steers the character in its
 //! place (`target_view::steer`). The walk then turns the view to the
-//! target. The mouse turns only the camera's heading. The camera reports
+//! target. The mouse turns the camera's heading, and while the character
+//! attacks (`Orbit::facing`) the view as well. In a saber lock the sim undoes
+//! every turn of the view, and `play_view::keep_camera` is told how far. The
+//! camera reports
 //! how far its heading lies from the view (`View::free_orbit`) once no
 //! handed turn is still being caught up with.
 
@@ -493,8 +496,8 @@ fn walk_meanwhile(wheel: bool) -> Result<String, String> {
 
 /// `held` pressed on a walk to a target, with the camera turned 90 degrees
 /// around the character. The button Block shares with the alternate attack
-/// attacks if `shared_attacks`, and blocks if not.
-fn walk_frame(held: &[Action], shared_attacks: bool) -> Result<Orbit, String> {
+/// blocks if the character can block (`blocks`), and attacks if not.
+fn walk_frame(held: &[Action], blocks: bool) -> Result<Orbit, String> {
     let mut world = Scene::new().world;
     world.insert_resource(Autopilot {
         command: Some(sim::Command::default()),
@@ -511,7 +514,7 @@ fn walk_frame(held: &[Action], shared_attacks: bool) -> Result<Orbit, String> {
         free: true,
         may_stand: true,
         loose: true,
-        shared_attacks,
+        blocks,
         yaw: 90.0,
         ..default()
     });
@@ -550,6 +553,29 @@ fn aimed_frame(held: &[Action]) -> Result<Orbit, String> {
         .ok_or_else(|| "no orbit".into())
 }
 
+/// Block held by a character that stands with the camera turned 90 degrees
+/// around it. `blocks` is whether it can block with what it has in hand.
+fn block_frame(blocks: bool) -> Result<Orbit, String> {
+    let mut world = Scene::new().world;
+    let mut actions = Actions::default();
+    actions.set_held(Action::Block, true);
+    world.insert_resource(actions);
+    world.insert_resource(Orbit {
+        free: true,
+        may_stand: true,
+        loose: true,
+        blocks,
+        yaw: 90.0,
+        ..default()
+    });
+    world
+        .run_system_once(steer)
+        .map_err(|error| format!("steer did not run: {error}"))?;
+    world
+        .remove_resource::<Orbit>()
+        .ok_or_else(|| "no orbit".into())
+}
+
 /// The view cuts to the own eyes while the character runs along `key` with
 /// Always Face Forward off. The next `steer` must hand it no turn.
 fn cut_while_running(key: Action, yaw: f32) -> Result<String, String> {
@@ -563,6 +589,36 @@ fn cut_while_running(key: Action, yaw: f32) -> Result<String, String> {
         loose: true,
         running: true,
         yaw,
+        ..default()
+    };
+    orbit.drop_turn();
+    world.insert_resource(orbit);
+    world
+        .run_system_once(steer)
+        .map_err(|error| format!("steer did not run: {error}"))?;
+    let orbit = world.resource::<Orbit>();
+    check(
+        orbit.hand == Vec2::ZERO && orbit.yaw == 0.0,
+        format!(
+            "handed {:.0} degrees, turned {:.0}",
+            orbit.hand.x, orbit.yaw
+        ),
+    )
+}
+
+/// A glide ends in the own eyes while the player is locked on, with the
+/// lock-on's camera turned 15 degrees around the character. The next `steer`
+/// must not turn the head aside by it.
+fn into_eyes_locked_on() -> Result<String, String> {
+    let mut world = Scene::new().world;
+    world.insert_resource(crate::hud_api::ActionLockState {
+        on: true,
+        orbit: Some(15.0),
+        ..default()
+    });
+    let mut orbit = Orbit {
+        free: true,
+        yaw: 15.0,
         ..default()
     };
     orbit.drop_turn();
@@ -684,6 +740,10 @@ pub fn turn_probes() -> Checks {
             cut_while_running(Action::Left, -90.0),
         ),
         (
+            "a glide into the eyes while locked on ends looking at the enemy",
+            into_eyes_locked_on(),
+        ),
+        (
             "a cut to first person while running back turns nothing",
             cut_while_running(Action::Backward, 180.0),
         ),
@@ -696,24 +756,32 @@ pub fn turn_probes() -> Checks {
             walk_meanwhile(false),
         ),
         (
+            "a block turns the character to the camera",
+            block_frame(true).and_then(handed),
+        ),
+        (
+            "Block held with a blaster keeps the camera free",
+            block_frame(false).and_then(kept),
+        ),
+        (
             "a block on a walk to a target keeps the camera's turn",
-            walk_frame(&[Action::Block], false).and_then(kept),
+            walk_frame(&[Action::Block], true).and_then(kept),
         ),
         (
             "the shared button blocking on a walk keeps the camera's turn",
-            walk_frame(&[Action::AltAttack, Action::Block], false).and_then(kept),
+            walk_frame(&[Action::AltAttack, Action::Block], true).and_then(kept),
         ),
         (
             "the shared button attacking on a walk turns the character",
-            walk_frame(&[Action::AltAttack, Action::Block], true).and_then(handed),
+            walk_frame(&[Action::AltAttack, Action::Block], false).and_then(handed),
         ),
         (
             "a pad's own alternate attack on a walk turns the character",
-            walk_frame(&[Action::AltAttack], false).and_then(handed),
+            walk_frame(&[Action::AltAttack], true).and_then(handed),
         ),
         (
             "an attack on a walk turns the character",
-            walk_frame(&[Action::Attack], false).and_then(handed),
+            walk_frame(&[Action::Attack], true).and_then(handed),
         ),
         (
             "a Force power under way turns the character to the camera",

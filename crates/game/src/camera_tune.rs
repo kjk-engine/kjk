@@ -126,8 +126,8 @@ pub(crate) const SWAY: &str = "camera.sway";
 /// still while the camera turns around it until it moves (`false`:
 /// `Orbit::standing`). The melee camera (`MELEE_FACE_FORWARD`) and the
 /// guns' camera (`GUN_FACE_FORWARD`) each have their own, whether or not
-/// they use the default camera's settings. Locked on, or with a grenade
-/// readied, the character always faces where the camera looks.
+/// they use the default camera's settings. Locked on, the character always
+/// faces the enemy. With a grenade readied, it faces where the camera looks.
 pub(crate) const FACE_FORWARD: &str = "camera.face_forward";
 /// Always Face Forward while a melee weapon or the fists are readied.
 pub(crate) const MELEE_FACE_FORWARD: &str = "camera.melee.face_forward";
@@ -806,10 +806,11 @@ pub struct Orbit {
     /// frame, with no movement key or stick held. It drops any turn handed
     /// to the character (`target_view::steer`).
     pub(crate) piloted: bool,
-    /// The button Block shares with the alternate attack makes the attack,
-    /// not a block (`sim_host::InHand::blocks`), which ends a walk.
-    /// `play_view` says so while a walk is under way.
-    pub(crate) shared_attacks: bool,
+    /// The character can block with what it has in hand
+    /// (`sim_host::InHand::blocks`). Without that, Block held does nothing,
+    /// and the button Block shares with the alternate attack makes the
+    /// attack. `play_view` says so while the character may stand.
+    pub(crate) blocks: bool,
     /// The character faces where the camera looks this frame although it may
     /// stand: it attacks or did a moment ago (`attacking`), or aims
     /// (`aimed`). Never with the orbit key held, which turns nothing.
@@ -855,8 +856,8 @@ impl Orbit {
     ) {
         let pilot = pilot.filter(|_| self.piloted);
         let attacking = match pilot {
-            Some(pilot) => ends_walk(actions, bar, pilot.breaks, self.shared_attacks),
-            None => attacks(actions, bar),
+            Some(pilot) => ends_walk(actions, bar, pilot.breaks, self.blocks),
+            None => attacks(actions, bar, self.blocks),
         };
         if attacking {
             self.attacking = ATTACK_FACING;
@@ -913,8 +914,11 @@ impl Orbit {
 
     /// Drops the camera's turn around the character as the view cuts to the
     /// own eyes. The character keeps its facing, so the next frame's `steer`
-    /// hands it nothing, also while it runs.
+    /// hands it nothing, also while it runs. The orbit is the head's free look
+    /// from that frame on, so a lock-on's turn of the third-person camera does
+    /// not reach it.
     pub(crate) fn drop_turn(&mut self) {
+        self.first = true;
         self.yaw = 0.0;
         self.pitch = 0.0;
         self.free = false;
@@ -991,8 +995,13 @@ pub(crate) fn moving(actions: &crate::pad::Actions, walking: bool) -> bool {
 /// Whether the player attacks, blocks, aims, or uses a Force power or the
 /// wrist launcher this frame (`bar`: the action bar's and the power wheel's
 /// use), which turns a character standing free of the camera to face where
-/// the camera looks.
-fn attacks(actions: &crate::pad::Actions, bar: Option<&crate::hud_api::BarUse>) -> bool {
+/// the camera looks. Block counts only for a character that can block
+/// (`blocks`).
+fn attacks(
+    actions: &crate::pad::Actions,
+    bar: Option<&crate::hud_api::BarUse>,
+    blocks: bool,
+) -> bool {
     use crate::settings::Action;
     let keys = [
         Action::Attack,
@@ -1000,30 +1009,29 @@ fn attacks(actions: &crate::pad::Actions, bar: Option<&crate::hud_api::BarUse>) 
         Action::Aim,
         Action::Kick,
         Action::DuelAltAttack,
-        Action::Block,
     ];
     let used = bar.is_some_and(|bar| {
         bar.buttons & sim::input::buttons::FORCE_POWER != 0 || bar.holds & sim::holds::LAUNCHER != 0
     });
-    used || keys.into_iter().any(|key| actions.held(key))
+    used || blocks && actions.held(Action::Block) || keys.into_iter().any(|key| actions.held(key))
 }
 
 /// Whether an attack ends a walk to a target or a revive's hold this frame
 /// (`sim::target::steer`): the attack keys do, and what the action bar uses
 /// of the buttons that end it (`breaks`). The alternate attack's key does
 /// not while it blocks instead (`sim_host::share_button`): shared with
-/// Block, it attacks only with `shared_attacks`.
+/// Block, it attacks only for a character that cannot block (`blocks`).
 fn ends_walk(
     actions: &crate::pad::Actions,
     bar: Option<&crate::hud_api::BarUse>,
     breaks: u16,
-    shared_attacks: bool,
+    blocks: bool,
 ) -> bool {
     use crate::settings::Action;
     let shared = actions.block_shared && actions.held(Action::Block);
     actions.held(Action::Attack)
         || actions.held(Action::DuelAltAttack)
-        || actions.held(Action::AltAttack) && (shared_attacks || !shared)
+        || actions.held(Action::AltAttack) && (!blocks || !shared)
         || bar.is_some_and(|bar| bar.buttons & breaks != 0)
 }
 

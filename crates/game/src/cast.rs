@@ -1535,7 +1535,8 @@ pub struct Figure {
     /// Its weapons readied for a fight as last steered (`weapons::armed`,
     /// alive), not only carried.
     readied: bool,
-    /// It was steered at least once, so `readied` is known.
+    /// It was alive as last steered, so `readied` says whether its weapons
+    /// are readied. A body just back on its feet is steered once more first.
     steered: bool,
     /// A fight is near it: it is a party member that the sim's own
     /// in-combat test counts as embattled (`embattled`). Its gun stays in
@@ -4414,8 +4415,8 @@ impl Cast {
         self.figure(id).is_some_and(|figure| figure.readied)
     }
 
-    /// Whether `id` was drawn at least once since it came into this place, so
-    /// that `readied` is known.
+    /// Whether `id` was alive as it was last drawn in this place, so that
+    /// `readied` is known.
     pub fn steered(&self, id: SimId) -> bool {
         self.figure(id).is_some_and(|figure| figure.steered)
     }
@@ -6092,7 +6093,7 @@ impl Cast {
                 .map_or([None; 2], Wielded::holsters);
             let readied = armed && at.alive;
             member.figure.readied = readied;
-            member.figure.steered = true;
+            member.figure.steered = at.alive;
             member.figure.embattled = self
                 .embattled_cache
                 .as_ref()

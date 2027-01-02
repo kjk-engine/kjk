@@ -257,9 +257,12 @@ walker going round a body it overlapped stopped and started step by step). `moti
   the enemy. A swing, a shot, Block or Aim held, a Force power or the wrist
   launcher in use, or a grenade readied turns it to face where the camera
   looks, whatever the camera's option says (`camera_tune::Orbit::facing`).
-  On a walk to a target only an attack does, as it ends the walk. After an attack button is let
-  go it keeps facing there for 0.6 s (`ATTACK_FACING`), so the swing or
-  the shot ends where it was aimed. Moving and jumping alone still turn it
+  Block does so only for a character that can block with what it has in
+  hand (`sim_host::InHand::blocks`). On a walk to a target only an attack
+  does, as it ends the walk. After an attack button is let go it keeps
+  facing there for 0.6 s (`ATTACK_FACING`), so the swing or the shot ends
+  where it was aimed. An instant Force power keeps it facing there for about
+  1 second, as long as the power counts as in use. Moving and jumping alone still turn it
   the way it goes, and a run after any of these goes where the camera
   looks. The
   crosshair follows the Reticle page (UI.md) in either setting.

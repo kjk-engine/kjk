@@ -3090,10 +3090,10 @@ fn view_keys(
             && view.tuned
             && view.tune.stands_free(view.kind, locked);
         orbit.aimed = view.grenade || view.casting;
-        orbit.shared_attacks = orbit.piloted
+        orbit.blocks = orbit.may_stand
             && (view.history.last()).is_some_and(|newest| {
                 let hand = crate::sim_host::InHand::of(newest, &view.level, view.cast.seat);
-                !hand.blocks()
+                hand.blocks()
             });
         // A turn just handed to the character is not in `free_orbit` until the
         // view has taken it (`third_person`), which on a break is not before
