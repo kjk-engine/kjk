@@ -1227,7 +1227,9 @@ Running and checking:
   - A mod adds presets to a mode of the game's (`[[controls.presets]]` with a
     `mode`, `ModInputs::mode_presets`), listed under "From mods"
     (`SetPreset::from`). Share on a saved preset's page writes it as such a mod
-    (`game::control_share`, `key_mapping::PAD_PRESET_SHARE`), and the menu's
+    (`game::control_share`, `key_mapping::PAD_PRESET_SHARE`), which requires the
+    mod whose combat mode it is for (probe `a preset shared from a mod's combat
+    mode`), and the menu's
     note names the file (`PadSaved::Shared`). What the bindings come from is
     kept with the preset's title (`pad_base = "set_2:Lefty"`), as a mod added
     or taken out numbers the others anew. Probe `a mod's presets for the game's

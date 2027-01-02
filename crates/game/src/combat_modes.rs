@@ -3373,6 +3373,10 @@ pub fn control_set_probes() -> sim::probe::Checks {
             "a mod's presets for the game's own modes",
             crate::control_share::probe(),
         ),
+        (
+            "a preset shared from a mod's combat mode",
+            crate::control_share::probe_modded(),
+        ),
     ]
 }
 

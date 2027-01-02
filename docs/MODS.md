@@ -390,6 +390,11 @@ that folder. Another player adds the file under **Mods** in the launcher
 ("Installing a mod", above). The preset is then in the menu's list under
 "From mods", in the mode it was saved in.
 
+A preset saved in the combat mode of a mod needs that mod. Share writes the
+mod's ID into `[requires]`. When a player adds the preset without that mod, the
+launcher says which mod is missing. The game leaves out the preset and loads the
+player's other mods.
+
 By hand it is a `mod.toml` with nothing but the presets, each with the `mode` it
 is for:
 
@@ -415,11 +420,19 @@ the names of Classic's own controls beside the game's (`queue_clear`,
 Default. `modifier` is the button of the chord modifier; Share writes it
 where the player moved it, with every chord on the new button.
 
+A preset for the combat mode of a mod should also require that mod:
+
+```toml
+[requires]
+mods = ["zed.duels"]      # The same ID as in `mode`
+```
+
 Adding the mod changes no one's buttons: the player picks the preset. A player
 who uses it and then takes the mod out keeps the buttons, as Custom bindings. It
 counts as graphics and sound only, so saves and co-op do not need it. `kjk mod
 check` warns of a control, a button or a mode the game does not know, and of two
-controls the preset puts on one button.
+controls the preset puts on one button. It also warns when a preset is for the
+combat mode of a mod that `[requires]` does not name.
 
 The name may have 32 characters. `game = "both"` puts the mod in either game's
 profile; it is refused in a mod with anything but such presets.

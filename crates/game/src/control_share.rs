@@ -2,6 +2,8 @@
 //! controller menu writes it as a mod (`[[controls.presets]]` in a `mod.toml`,
 //! packed as a `.kjkmod`), which another player adds in the launcher as any
 //! mod. It is then a preset of the mode it was saved in, under "From mods".
+//! One for another mod's combat mode requires that mod (`[requires].mods`), so
+//! the launcher names the mod to a player who does not have it.
 //!
 //! The mod holds the preset's name and buttons and nothing about the player.
 
@@ -67,14 +69,25 @@ pub fn shared(settings: &Settings, number: usize) -> Result<SharedPreset, String
         quoted(record::BOTH_GAMES),
         quoted(record::CONTROLS_ENGINE_API),
     );
+    let toml = match mode_mod(&preset.mode) {
+        Some(needed) => format!("{toml}\n[requires]\nmods = [{}]\n", quoted(needed)),
+        None => toml,
+    };
     let file = record::package_name(&record::ModManifest::from_toml(&toml)?)?;
     Ok(SharedPreset { file, toml })
+}
+
+/// The mod whose combat mode a preset's `mode` names
+/// (`record::ControlPreset::mode`). None for the game's own modes.
+fn mode_mod(mode: &str) -> Option<&str> {
+    (![record::CONTROL_MODE_JA, record::CONTROL_MODE_CLASSIC].contains(&mode)).then_some(mode)
 }
 
 /// What is wrong with the presets of `manifest` for the game's own modes, among
 /// the sets of controls `sets`, for `kjk mod check`: a mode there is not, a
 /// control or a button the game does not know (which the game leaves out), and
-/// two controls on one button that the mode's Default has apart.
+/// two controls on one button that the mode's Default has apart. A preset for
+/// another mod's mode should require that mod.
 pub fn mistakes(manifest: &record::ModManifest, sets: &[ui::vm::PadSet]) -> Vec<String> {
     let mut found = Vec::new();
     let presets = (manifest.controls.iter())
@@ -85,7 +98,15 @@ pub fn mistakes(manifest: &record::ModManifest, sets: &[ui::vm::PadSet]) -> Vec<
         let id = crate::combat_modes::control_mode_id(&preset.mode);
         let Some(set) = sets.iter().find(|set| set.binds && set.id == id) else {
             // Another mod's mode has its ID, and that mod may be missing here.
-            if !preset.mode.contains(['.', '-']) {
+            if manifest.requires_mods.contains(&preset.mode) {
+                continue;
+            }
+            if preset.mode.contains(['.', '-']) {
+                found.push(format!(
+                    "{of} is for the combat mode of the mod {0:?}: add `mods = [{0:?}]` to `[requires]`, so that the launcher tells a player who does not have that mod",
+                    preset.mode
+                ));
+            } else {
                 found.push(format!(
                     "{of} is for the mode {:?}, which kjk does not have: use {:?}, {:?} or the ID of a mod's combat mode",
                     preset.mode,
@@ -249,7 +270,8 @@ pub fn round_trip(
 ///   modifier too;
 /// - what the bindings come from is found by its title after another mod's
 ///   preset takes its number, and is Default once the mod is gone;
-/// - `mistakes` says what the game would leave out, and a clash.
+/// - `mistakes` says what the game would leave out, a clash, and a mod that a
+///   preset needs and does not require.
 #[cfg(feature = "probes")]
 pub(crate) fn probe() -> Result<String, String> {
     use crate::combat_modes::PAD_SET_JA;
@@ -420,5 +442,148 @@ pub(crate) fn probe() -> Result<String, String> {
         && said(&["crouch", "Fire", "no button"])
         && said(&["jump", "kick", "South"])
         && said(&["clasic", "does not have"]);
-    sim::probe::check(ok, format!("{found:?}"))
+    // For another mod's mode: what it needs is asked for once.
+    let other = "mode = \"zed.duels\"";
+    let unsaid = read(&preset("Duelist", other, "jump = \"LS\""))?;
+    let asked = mistakes(&unsaid, &sets);
+    let said = read(&format!(
+        "{}\n[requires]\nmods = [\"zed.duels\"]\n",
+        preset("Duelist", other, "jump = \"LS\"")
+    ))?;
+    let quiet = mistakes(&said, &sets);
+    let ok = ok
+        && asked.len() == 1
+        && asked[0].contains("zed.duels")
+        && asked[0].contains("[requires]")
+        && quiet.is_empty();
+    sim::probe::check(ok, format!("{found:?}, {asked:?}, {quiet:?}"))
+}
+
+/// A preset saved in the combat mode of a mod, shared:
+/// - it binds the same for a player who has that mod, a control of the game's,
+///   one of the mod's own and a button for guns alike;
+/// - it requires that mod, and one for Jedi Academy or Classic requires none;
+/// - with that mod it loads after it. Without it, it alone is paused, for the
+///   missing mod, and changes nothing two players must agree on;
+/// - its preset is in that mode's list alone.
+#[cfg(feature = "probes")]
+pub(crate) fn probe_modded() -> Result<String, String> {
+    use ui::screens::key_mapping::PAD_PRESET_SAVE;
+    let mode = record::ModManifest::from_toml(
+        r#"[mod]
+id = "zed.duels"
+name = "Zed's Duels"
+version = "1.0.0"
+game = "k1"
+engine_api = "0.5"
+
+[capabilities]
+inputs = true
+sim_replace = true
+
+[sim]
+replaces = ["combat.action"]
+switchable = true
+
+[inputs.taunt]
+name = "Taunt"
+kind = "action"
+tag = 1
+
+[controls]
+set = "Duels"
+leaves_out = []
+guns = true
+"#,
+    )?;
+    let solved = |manifest: &record::ModManifest| record::SolvedMod {
+        manifest: manifest.clone(),
+        root: PathBuf::from("."),
+        profile_index: None,
+    };
+    let inputs = session::mod_hooks::resolve_inputs(&[solved(&mode)])?;
+    let sets = crate::combat_modes::builtin_pad_sets(&inputs, &[]);
+    let mut settings = Settings::defaults();
+    settings.note_pad_sets(&sets);
+    settings.apply(PAD_PRESET_SAVE, "custom_1");
+    let plain = shared(&settings, 1)?;
+    settings.apply(crate::settings::PAD_LIVE, &mode.id);
+    if settings.pad_set() != mode.id {
+        return Err(format!("the controls in use are {:?}", settings.pad_set()));
+    }
+    settings.apply("pad.jump", "LeftThumb");
+    settings.apply("modpad.zed.duels.taunt", "RightThumb");
+    // As the menu's Replace leaves what had the two sticks' clicks.
+    settings.apply("pad.stealth", "none");
+    settings.apply("pad.lock_on", "none");
+    settings.apply("pad_gun.aim", "DPadUp");
+    settings.apply(PAD_PRESET_SAVE, "custom_2");
+    let made = round_trip(&settings, 2, &inputs, &[])?;
+    for bind in [
+        "mode = \"zed.duels\"",
+        "jump = \"LeftThumb\"",
+        "taunt = \"RightThumb\"",
+        "[controls.presets.gamepad_guns]",
+        "aim = \"DPadUp\"",
+    ] {
+        if !made.contains(bind) {
+            return Err(format!("no {bind} in {made}"));
+        }
+    }
+    let preset = record::ModManifest::from_toml(&made)?;
+    let own = record::ModManifest::from_toml(&plain.toml)?;
+    if preset.requires_mods != [mode.id.clone()] || !own.requires_mods.is_empty() {
+        return Err(format!(
+            "requires {:?}, and Jedi Academy's {:?}",
+            preset.requires_mods, own.requires_mods
+        ));
+    }
+    if record::classify_mod_sim_impact(&preset, Path::new("no-such-mod"), None).is_sim_affecting() {
+        return Err("a preset changes the simulation".into());
+    }
+    let wrong = mistakes(&preset, &sets);
+    if !wrong.is_empty() {
+        return Err(format!("`kjk mod check` of it: {wrong:?}"));
+    }
+    // The preset is first in the player's list, and loads after the mod still.
+    let engine = record::EngineInterfaces::new(vfs::Game::Kotor1, vfs::profile::JediAcademy::On);
+    let solve = |mods: &[&record::ModManifest]| {
+        let entries: Vec<record::ModEntry> = (mods.iter().enumerate())
+            .map(|(at, manifest)| record::ModEntry {
+                manifest: (*manifest).clone(),
+                root: PathBuf::from("."),
+                profile_index: Some(at),
+            })
+            .collect();
+        record::solve_order_pausing(&entries, Some(vfs::Game::Kotor1), &engine)
+    };
+    let (order, pauses) = solve(&[&preset, &mode]);
+    let ids: Vec<&str> = (order.mods.iter())
+        .map(|solved| solved.manifest.id.as_str())
+        .collect();
+    if ids != [&mode.id, &preset.id] || !pauses.is_empty() {
+        return Err(format!("with the mod, loads {ids:?} and pauses {pauses:?}"));
+    }
+    let (without, pauses) = solve(&[&preset, &own]);
+    let missing = record::SolveError::MissingDependency {
+        mod_id: preset.id.clone(),
+        requires: mode.id.clone(),
+    };
+    if without.mods.len() != 1
+        || without.mods[0].manifest.id != own.id
+        || pauses.len() != 1
+        || pauses[0].error != missing
+    {
+        return Err(format!("without the mod, pauses {pauses:?}"));
+    }
+    let both = session::mod_hooks::resolve_inputs(&order.mods)?;
+    let listed: Vec<(String, usize)> = crate::combat_modes::builtin_pad_sets(&both, &[])
+        .into_iter()
+        .map(|set| (set.id, set.presets.len()))
+        .collect();
+    let wanted = [
+        (crate::combat_modes::PAD_SET_JA.to_string(), 0),
+        (mode.id.clone(), 1),
+    ];
+    sim::probe::check(listed == wanted, format!("listed in {listed:?}"))
 }
